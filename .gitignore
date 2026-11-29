@@ -1,0 +1,24 @@
+# OS & Editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Dependencies & Build Outputs
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+*cookies*.json
+*session*.json
+
+# Local Operational DB & Private Player Data (NEVER commit to Public Repo)
+data/sf6_stats.db
+data/sf6_stats.db-wal
+data/sf6_stats.db-shm
+data/inbox/
+data/private/

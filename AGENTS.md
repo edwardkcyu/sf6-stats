@@ -1,0 +1,21 @@
+# Workspace Rules (`sf6-stats`)
+
+## 1. Mandatory Git & GitHub Account (`edwardkcyu`)
+- Always commit and push in this repository as **`edwardkcyu <edwardkcyu@gmail.com>`** using SSH key `~/.ssh/github_edwardkcyu`.
+- Never use or commit the machine's global work email, and **never run `gh auth switch`** globally (it affects other workspaces).
+- For any `gh` CLI operation in this repo, run `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh <args>`.
+- Before every commit, ensure local git config is locked (`./.agents/skills/git-pr-workflow/scripts/ensure-git-identity.sh`) and run `./.agents/skills/git-pr-workflow/scripts/check-public-safety.sh`.
+
+## 2. Public Repository Privacy Invariants (`edwardkcyu/sf6-stats`)
+- This is a **Public GitHub repository** (`https://github.com/edwardkcyu/sf6-stats`). Treat every committed file as world-readable.
+- **Never commit**: Capcom ID cookies/session tokens, `.env*` files, `data/sf6_stats.db*`, `data/inbox/`, or `data/private/` (personal rival/tilt notes).
+- Committed match telemetry (`data/archive/phase_XX.jsonl`) and web exports (`data/export/matches.parquet`, `data/export/summary.json`) must contain strictly objective match data with all personal `notes` stripped.
+
+## 3. Architecture, Stack & SF6 Domain Rules
+- **Source of Truth**: Follow `spec/PLAN.md` and implement sequentially via the small scoped PRs (`PR #1` – `PR #12`) defined in Section 9.
+- **Pure Bun Stack**: Use Bun built-ins exclusively — `bun:sqlite` (WAL mode), `Bun.serve()`, `Bun.file()` / `Bun.write()`, `bun test`, `bun build`, and `bun.lock`. Do not introduce `npm`, `pnpm`, `yarn`, `better-sqlite3`, or `express`.
+- **Target Profile**: CFN User Code `1155748759`, primary character `ryu` (`character_id: 1`).
+- **Domain Invariants**:
+  - Deduplicate idempotently using `replay_id` as `PRIMARY KEY`.
+  - Compute `mr_delta` strictly within the same `phase_id` (never across 3-month Phase resets).
+  - Never build headless credential scrapers or anti-bot/CAPTCHA bypasses against Buckler's Boot Camp; use the user-authenticated browser capture flow.
