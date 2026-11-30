@@ -77,4 +77,27 @@ describe("PR #1 workspace bootstrap", () => {
     expect(stdout).toContain("1155748759");
     expect(stdout).toContain("ryu");
   });
+
+  test("workspace skills and .coderabbit.yaml exist with valid frontmatter", async () => {
+    const coderabbitCfg = await Bun.file(new URL(".coderabbit.yaml", WORKTREE_ROOT)).text();
+    expect(coderabbitCfg).toContain("schema.v2.json");
+    expect(coderabbitCfg).toContain("AGENTS.md");
+
+    const skillNames = [
+      "git-pr-workflow",
+      "sf6-buckler-domain",
+      "bun-sqlite-perf",
+      "pr-review",
+      "coderabbit-triage",
+    ] as const;
+
+    for (const skill of skillNames) {
+      const content = await Bun.file(
+        new URL(`.agents/skills/${skill}/SKILL.md`, WORKTREE_ROOT),
+      ).text();
+      expect(content.startsWith("---\n")).toBe(true);
+      expect(content).toContain(`name: ${skill}`);
+      expect(content).toContain("description:");
+    }
+  });
 });

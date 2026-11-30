@@ -24,3 +24,6 @@ Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alte
    - Push via SSH (`git push -u origin <branch>`).
 5. **Create / Inspect PRs via `edwardkcyu` Token**:
    Use [gh-edwardkcyu.sh](./scripts/gh-edwardkcyu.sh) (e.g., `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr create --fill`).
+6. **Run AI PR Reviews & Triage**:
+   - Run the blind subagent review workflow in [pr-review](../pr-review/SKILL.md) to post a structured `P0`/`P1`/`P2` review onto the PR.
+   - Check and triage any external CodeRabbit bot feedback using [coderabbit-triage](../coderabbit-triage/SKILL.md).

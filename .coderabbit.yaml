@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+early_access: false
+tone_instructions: "Be concise, high-signal, and focus on correctness, SQLite performance at 100k rows, TypeScript strictness, and public-repo privacy."
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  request_changes_workflow: false
+  auto_review:
+    enabled: true
+    drafts: false
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+  path_filters:
+    - "!bun.lock"
+    - "!node_modules/**"
+    - "!dist/**"
+    - "!data/export/**"
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Enforce all rules in AGENTS.md and spec/PLAN.md:
+        - Public repository safety: flag any committed cookies, tokens, work emails, SQLite .db files, or personal player/rival notes.
+        - Pure Bun stack only (bun:sqlite, Bun.serve, Bun.file, bun:test, bun build). Flag any npm/pnpm/better-sqlite3/express usage.
+    - path: "packages/**/*.ts"
+      instructions: |
+        Verify strict TypeScript (noUncheckedIndexedAccess, verbatimModuleSyntax), replay_id idempotency, and that mr_delta is never computed across SF6 phase_id boundaries.
+    - path: ".github/workflows/**/*.yml"
+      instructions: |
+        Verify least-privilege GITHUB_TOKEN permissions, deterministic bun install --frozen-lockfile, and public-repo Actions safety.
+
+chat:
+  auto_reply: true
