@@ -1,0 +1,80 @@
+import { describe, expect, test } from "bun:test";
+import {
+  SF6_STATS_VERSION,
+  resolvePhaseForTimestamp,
+  type PhaseDefinition,
+  type PlayerConfig,
+} from "@sf6-stats/shared";
+
+const WORKTREE_ROOT = new URL("../../../", import.meta.url);
+
+async function readJson<T>(relativePath: string): Promise<T> {
+  return (await Bun.file(new URL(relativePath, WORKTREE_ROOT)).json()) as T;
+}
+
+describe("PR #1 workspace bootstrap", () => {
+  test("config/player.json is pre-configured for CFN 1155748759 Ryu", async () => {
+    const player = await readJson<PlayerConfig>("config/player.json");
+
+    expect(player.cfnId).toBe(1155748759);
+    expect(player.mainChar).toBe("ryu");
+    expect(player.mainCharId).toBe(1);
+    expect(player.defaultControlType).toBe("classic");
+    expect(player.locale).toBe("en");
+    expect(player.bucklerProfileUrl).toBe(
+      "https://www.streetfighter.com/6/buckler/en/profile/1155748759",
+    );
+  });
+
+  test("config/phases.json defines contiguous phases 0..14", async () => {
+    const phases = await readJson<PhaseDefinition[]>("config/phases.json");
+
+    expect(phases).toHaveLength(15);
+    expect(phases[0]?.phaseId).toBe(0);
+    expect(phases[14]?.phaseId).toBe(14);
+    expect(phases[14]?.endsAt).toBeNull();
+
+    for (let i = 0; i < phases.length; i++) {
+      const current = phases[i];
+      expect(current).toBeDefined();
+      expect(current?.phaseId).toBe(i);
+
+      if (i > 0) {
+        const previous = phases[i - 1];
+        expect(previous?.endsAt).toBe(current?.startsAt);
+      }
+    }
+  });
+
+  test("resolvePhaseForTimestamp handles boundaries including Phase 7 shift and active Phase 14", async () => {
+    const phases = await readJson<PhaseDefinition[]>("config/phases.json");
+
+    const preLaunch = Math.floor(Date.parse("2023-06-01T23:59:59Z") / 1000);
+    const launch = Math.floor(Date.parse("2023-06-02T00:00:00Z") / 1000);
+    const beforePhase7 = Math.floor(Date.parse("2025-02-04T23:59:59Z") / 1000);
+    const atPhase7 = Math.floor(Date.parse("2025-02-05T00:00:00Z") / 1000);
+    const activePhase14 = Math.floor(Date.parse("2026-11-30T00:00:00Z") / 1000);
+
+    expect(resolvePhaseForTimestamp(phases, preLaunch)).toBeNull();
+    expect(resolvePhaseForTimestamp(phases, launch)?.phaseId).toBe(0);
+    expect(resolvePhaseForTimestamp(phases, beforePhase7)?.phaseId).toBe(6);
+    expect(resolvePhaseForTimestamp(phases, atPhase7)?.phaseId).toBe(7);
+    expect(resolvePhaseForTimestamp(phases, activePhase14)?.phaseId).toBe(14);
+  });
+
+  test("sf6 CLI --version prints version and configured CFN profile", async () => {
+    const proc = Bun.spawn(["bun", "run", "packages/cli/src/index.ts", "--version"], {
+      cwd: WORKTREE_ROOT.pathname,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const stdout = await new Response(proc.stdout).text();
+    const exitCode = await proc.exited;
+
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain(SF6_STATS_VERSION);
+    expect(stdout).toContain("1155748759");
+    expect(stdout).toContain("ryu");
+  });
+});

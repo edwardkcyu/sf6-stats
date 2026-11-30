@@ -3,6 +3,7 @@
 *.swp
 .idea/
 .vscode/
+.worktrees/
 
 # Dependencies & Build Outputs
 node_modules/
