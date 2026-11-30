@@ -3,7 +3,7 @@
   "compilerOptions": {
     "paths": {
       "@sf6-stats/shared": ["./packages/shared/src/index.ts"],
-      "@sf6-stats/shared/*": ["./packages/shared/src/*"]
+      "@sf6-stats/shared/*": ["./packages/shared/src/*.ts"]
     }
   },
   "include": [

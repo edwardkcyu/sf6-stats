@@ -18,19 +18,29 @@ import sys
 gh_wrapper, pr_number = sys.argv[1], sys.argv[2]
 repo = "edwardkcyu/sf6-stats"
 
-def run_gh(args):
+def run_gh_json(args):
     out = subprocess.check_output([gh_wrapper, *args], text=True).strip()
     return json.loads(out) if out else []
 
-pr_meta = run_gh(["pr", "view", pr_number, "--repo", repo, "--json", "statusCheckRollup"])
+def run_gh_paginated(endpoint):
+    pages = run_gh_json(["api", "--paginate", "--slurp", endpoint])
+    items = []
+    for entry in pages:
+        if isinstance(entry, list):
+            items.extend(entry)
+        else:
+            items.append(entry)
+    return items
+
+pr_meta = run_gh_json(["pr", "view", pr_number, "--repo", repo, "--json", "statusCheckRollup"])
 checks = [
     c for c in (pr_meta.get("statusCheckRollup") or [])
     if "coderabbit" in (c.get("name") or c.get("context") or "").lower()
 ]
 
-issue_comments = run_gh(["api", "--paginate", f"repos/{repo}/issues/{pr_number}/comments"])
-reviews = run_gh(["api", "--paginate", f"repos/{repo}/pulls/{pr_number}/reviews"])
-inline_comments = run_gh(["api", "--paginate", f"repos/{repo}/pulls/{pr_number}/comments"])
+issue_comments = run_gh_paginated(f"repos/{repo}/issues/{pr_number}/comments")
+reviews = run_gh_paginated(f"repos/{repo}/pulls/{pr_number}/reviews")
+inline_comments = run_gh_paginated(f"repos/{repo}/pulls/{pr_number}/comments")
 
 def is_coderabbit(item):
     login = ((item.get("user") or {}).get("login") or "").lower()
@@ -44,7 +54,9 @@ print(f"=== CodeRabbit Status for {repo} PR #{pr_number} ===")
 if checks:
     for chk in checks:
         name = chk.get("name") or chk.get("context")
-        print(f"- Check: {name} | status={chk.get('status')} | conclusion={chk.get('conclusion')}")
+        status = chk.get("status") or chk.get("state")
+        conclusion = chk.get("conclusion") or "N/A"
+        print(f"- Check: {name} | status={status} | conclusion={conclusion}")
 else:
     print("- No CodeRabbit check runs recorded yet.")
 

@@ -19,12 +19,13 @@ GH_WRAPPER="$SCRIPT_DIR/../../git-pr-workflow/scripts/gh-edwardkcyu.sh"
 MARKER="<!-- sf6-antigravity-pr-review -->"
 
 EXISTING_ID="$(
-  "$GH_WRAPPER" api --paginate "repos/edwardkcyu/sf6-stats/issues/${PR_NUMBER}/comments" \
+  "$GH_WRAPPER" api --paginate --slurp "repos/edwardkcyu/sf6-stats/issues/${PR_NUMBER}/comments" \
     | python3 -c '
 import json, sys
 marker = sys.argv[1]
 raw = sys.stdin.read().strip()
-comments = json.loads(raw) if raw else []
+pages = json.loads(raw) if raw else []
+comments = [item for entry in pages for item in (entry if isinstance(entry, list) else [entry])]
 for c in comments:
     if marker in (c.get("body") or ""):
         print(c["id"])

@@ -7,9 +7,28 @@ import {
 } from "@sf6-stats/shared";
 
 const WORKTREE_ROOT = new URL("../../../", import.meta.url);
+const WORKTREE_CWD = Bun.fileURLToPath(WORKTREE_ROOT);
 
 async function readJson<T>(relativePath: string): Promise<T> {
   return (await Bun.file(new URL(relativePath, WORKTREE_ROOT)).json()) as T;
+}
+
+async function runSf6Cli(args: readonly string[]): Promise<{
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}> {
+  const proc = Bun.spawn(["bun", "run", "packages/cli/src/index.ts", ...args], {
+    cwd: WORKTREE_CWD,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { exitCode, stdout, stderr };
 }
 
 describe("PR #1 workspace bootstrap", () => {
@@ -62,20 +81,21 @@ describe("PR #1 workspace bootstrap", () => {
     expect(resolvePhaseForTimestamp(phases, activePhase14)?.phaseId).toBe(14);
   });
 
-  test("sf6 CLI --version prints version and configured CFN profile", async () => {
-    const proc = Bun.spawn(["bun", "run", "packages/cli/src/index.ts", "--version"], {
-      cwd: WORKTREE_ROOT.pathname,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+  test("sf6 CLI supports --version, --help, and rejects unknown flags", async () => {
+    const versionRes = await runSf6Cli(["--version"]);
+    expect(versionRes.exitCode).toBe(0);
+    expect(versionRes.stdout).toContain(SF6_STATS_VERSION);
+    expect(versionRes.stdout).toContain("1155748759");
+    expect(versionRes.stdout).toContain("ryu");
 
-    const stdout = await new Response(proc.stdout).text();
-    const exitCode = await proc.exited;
+    const helpRes = await runSf6Cli(["--help"]);
+    expect(helpRes.exitCode).toBe(0);
+    expect(helpRes.stdout).toContain("Usage:");
+    expect(helpRes.stdout).toContain("CFN 1155748759");
 
-    expect(exitCode).toBe(0);
-    expect(stdout).toContain(SF6_STATS_VERSION);
-    expect(stdout).toContain("1155748759");
-    expect(stdout).toContain("ryu");
+    const unknownRes = await runSf6Cli(["--unknown-flag"]);
+    expect(unknownRes.exitCode).toBe(1);
+    expect(unknownRes.stderr).toContain("Unknown command or flag");
   });
 
   test("workspace skills and .coderabbit.yaml exist with valid frontmatter", async () => {
