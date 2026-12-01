@@ -42,10 +42,15 @@ export function openDatabase(options: OpenDatabaseOptions = {}): Database {
   }
 
   const db = new Database(dbPath, { create: true });
-  applyPragmas(db);
+  try {
+    applyPragmas(db);
 
-  if (options.applySchema !== false) {
-    db.exec(SCHEMA_SQL);
+    if (options.applySchema !== false) {
+      db.exec(SCHEMA_SQL);
+    }
+  } catch (error) {
+    db.close();
+    throw error;
   }
 
   return db;

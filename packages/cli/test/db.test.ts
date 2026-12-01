@@ -243,24 +243,43 @@ describe("PR #3 bun:sqlite WAL client & schema", () => {
     }
   });
 
-  test("EXPLAIN QUERY PLAN confirms all 5 match queries use composite indexes", async () => {
+  test("EXPLAIN QUERY PLAN confirms all 6 composite indexes are used without full-table scans", async () => {
     const dir = await makeTempDir();
     const db = openDatabase({ path: join(dir, "sf6_stats.db") });
 
     try {
-      const queries = [
-        "SELECT replay_id FROM matches WHERE my_char_id = 'ryu' AND phase_id = 14 ORDER BY played_at DESC",
-        "SELECT result, COUNT(*) FROM matches WHERE my_char_id = 'ryu' AND phase_id = 14 AND opp_char_id = 'ken' AND opp_control_type = 'classic' GROUP BY result",
-        "SELECT replay_id FROM matches WHERE opp_cfn_id = 2948103741 ORDER BY played_at DESC",
-        "SELECT replay_id FROM matches WHERE session_id = 'sess_1' ORDER BY played_at ASC",
-        "SELECT my_side, result FROM matches WHERE my_char_id = 'ryu' AND phase_id = 14 AND my_side = 1",
-      ] as const;
+      const queries: Array<{ table: "matches" | "sets"; sql: string }> = [
+        {
+          table: "matches",
+          sql: "SELECT replay_id FROM matches WHERE my_char_id = 'ryu' AND phase_id = 14 ORDER BY played_at DESC",
+        },
+        {
+          table: "matches",
+          sql: "SELECT result, COUNT(*) FROM matches WHERE my_char_id = 'ryu' AND phase_id = 14 AND opp_char_id = 'ken' AND opp_control_type = 'classic' GROUP BY result",
+        },
+        {
+          table: "matches",
+          sql: "SELECT replay_id FROM matches WHERE opp_cfn_id = 2948103741 ORDER BY played_at DESC",
+        },
+        {
+          table: "matches",
+          sql: "SELECT replay_id FROM matches WHERE session_id = 'sess_1' ORDER BY played_at ASC",
+        },
+        {
+          table: "matches",
+          sql: "SELECT my_side, result FROM matches WHERE my_char_id = 'ryu' AND phase_id = 14 AND my_side = 1",
+        },
+        {
+          table: "sets",
+          sql: "SELECT set_outcome, COUNT(*) FROM sets WHERE my_char_id = 'ryu' AND phase_id = 14 AND opp_char_id = 'ken' AND opp_control_type = 'classic' GROUP BY set_outcome",
+        },
+      ];
 
-      for (const sql of queries) {
+      for (const { table, sql } of queries) {
         const plan = db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all();
         const details = plan.map((row) => row.detail).join(" | ");
-        expect(details).toContain("SEARCH matches USING");
-        expect(details).not.toContain("SCAN matches");
+        expect(details).toContain(`SEARCH ${table} USING`);
+        expect(details).not.toContain(`SCAN ${table}`);
       }
     } finally {
       db.close();
@@ -302,6 +321,15 @@ describe("PR #3 JSONL phase archiver & streaming reader", () => {
     const loaded = await readArchiveMatches(archiveDir);
     expect(loaded.map((m) => m.replay_id)).toEqual(["P08_001", "P14_001", "P14_002"]);
 
+    // Archive-wide replay_id deduplication: a replay already stored in phase 8 is skipped in phase 14
+    const crossPhaseDup = buildArchiveMatch({ replay_id: "P08_001", phase_id: 14 });
+    const third = await appendMatchesToArchive([crossPhaseDup], { archiveDir });
+    expect(third.appendedCount).toBe(0);
+    expect(third.skippedCount).toBe(1);
+    expect(await readArchiveReplayIds(getPhaseArchivePath(14, archiveDir))).toEqual(
+      new Set(["P14_001", "P14_002"]),
+    );
+
     // Strictly reject personal notes or unknown fields before writing
     const matchWithNotes = { ...buildArchiveMatch({ replay_id: "LEAK_01" }), notes: "private salt" };
     await expect(
@@ -310,6 +338,23 @@ describe("PR #3 JSONL phase archiver & streaming reader", () => {
     expect(await readArchiveReplayIds(getPhaseArchivePath(14, archiveDir))).toEqual(
       new Set(["P14_001", "P14_002"]),
     );
+  });
+
+  test("appendMatchesToArchive inserts missing newline before appending after an unterminated final record", async () => {
+    const dir = await makeTempDir();
+    const archiveDir = join(dir, "archive");
+    const m1 = buildArchiveMatch({ replay_id: "NO_NL_01", phase_id: 14, played_at: 1795730400 });
+    const m2 = buildArchiveMatch({ replay_id: "NO_NL_02", phase_id: 14, played_at: 1795730800 });
+
+    const targetPath = getPhaseArchivePath(14, archiveDir);
+    await Bun.write(targetPath, JSON.stringify(m1));
+
+    const result = await appendMatchesToArchive([m2], { archiveDir });
+    expect(result.appendedCount).toBe(1);
+    expect(result.appendedReplayIds).toEqual(["NO_NL_02"]);
+
+    const loaded = await readArchiveMatches(archiveDir);
+    expect(loaded.map((m) => m.replay_id)).toEqual(["NO_NL_01", "NO_NL_02"]);
   });
 
   test("listArchiveFiles sorts numerically and streamArchiveDirectory handles CRLF, large chunks, knownReplayIds, and bad lines", async () => {
@@ -356,6 +401,14 @@ describe("PR #3 JSONL phase archiver & streaming reader", () => {
     expect(streamedWithoutSkipped[0]?.replay_id).toBe("P02_B");
     expect(streamedWithoutSkipped.some((m) => m.replay_id === "P10_000")).toBe(false);
     expect(mPhase10.phase_id).toBe(10);
+
+    // Early break cleans up reader cleanly
+    const firstOnly: string[] = [];
+    for await (const match of streamArchiveDirectory(archiveDir)) {
+      firstOnly.push(match.replay_id);
+      break;
+    }
+    expect(firstOnly).toEqual(["P02_A"]);
 
     // Corrupt line reports file path and line number
     const corruptPath = getPhaseArchivePath(14, archiveDir);

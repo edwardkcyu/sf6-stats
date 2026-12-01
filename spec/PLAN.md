@@ -604,7 +604,7 @@ flowchart LR
   - Open `data/sf6_stats.db` via `bun:sqlite` with WAL mode, foreign keys, and all Section 5 tables & composite indexes.
   - Implement append-only `phase_XX.jsonl` writer (`Bun.write` / file append) and line-streaming reader (`Bun.file`) skipping known `replay_id`s.
   - Load optional local-only `data/private/notes.json` overlay without ever touching `data/archive/`.
-- **Verification**: `bun test packages/cli/src/db`
+- **Verification**: `bun test packages/cli/test/db.test.ts`
 
 #### PR #4: `perf(cli): add sf6 rebuild command and 100k synthetic benchmark`
 - **Scope**: ~250 LOC | **Files**: `packages/cli/src/commands/rebuild.ts`, `packages/cli/src/bench/seed100k.ts`, `test/bench.test.ts`

@@ -87,20 +87,15 @@ function parseArchiveLine(rawLine: string, filePath: string, lineNumber: number)
   }
 }
 
-/**
- * Streams and validates canonical match records from a single `.jsonl` archive file,
- * skipping empty lines and any `replay_id` present in `knownReplayIds` or already seen.
- */
-export async function* streamArchiveFile(
+async function* streamArchiveFileWithSeen(
   filePath: string,
-  options: StreamArchiveOptions = {},
+  seen: Set<string>,
 ): AsyncGenerator<ArchiveMatch> {
   const file = Bun.file(filePath);
   if (!(await file.exists())) {
     return;
   }
 
-  const seen = new Set<string>(options.knownReplayIds);
   const reader = file.stream().getReader();
   const decoder = new TextDecoder("utf-8");
 
@@ -141,8 +136,21 @@ export async function* streamArchiveFile(
       }
     }
   } finally {
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+/**
+ * Streams and validates canonical match records from a single `.jsonl` archive file,
+ * skipping empty lines and any `replay_id` present in `knownReplayIds` or already seen.
+ */
+export async function* streamArchiveFile(
+  filePath: string,
+  options: StreamArchiveOptions = {},
+): AsyncGenerator<ArchiveMatch> {
+  const seen = new Set<string>(options.knownReplayIds);
+  yield* streamArchiveFileWithSeen(filePath, seen);
 }
 
 /**
@@ -157,10 +165,7 @@ export async function* streamArchiveDirectory(
   const seen = new Set<string>(options.knownReplayIds);
 
   for (const filePath of files) {
-    for await (const match of streamArchiveFile(filePath, { knownReplayIds: seen })) {
-      seen.add(match.replay_id);
-      yield match;
-    }
+    yield* streamArchiveFileWithSeen(filePath, seen);
   }
 }
 
@@ -220,9 +225,8 @@ export async function appendMatchesToArchive(
   }
 
   const knownIds = new Set<string>(options.knownReplayIds);
-  const touchedPhases = new Set<number>(validatedMatches.map((match) => match.phase_id));
-  for (const phaseId of touchedPhases) {
-    const existingIds = await readArchiveReplayIds(getPhaseArchivePath(phaseId, archiveDir));
+  for (const existingFile of await listArchiveFiles(archiveDir)) {
+    const existingIds = await readArchiveReplayIds(existingFile);
     for (const id of existingIds) {
       knownIds.add(id);
     }
@@ -267,7 +271,15 @@ export async function appendMatchesToArchive(
       continue;
     }
     const targetPath = getPhaseArchivePath(phaseId, archiveDir);
-    const payload = `${batch.map((match) => JSON.stringify(match)).join("\n")}\n`;
+    let prefix = "";
+    const existingFile = Bun.file(targetPath);
+    if ((await existingFile.exists()) && existingFile.size > 0) {
+      const lastByte = await existingFile.slice(existingFile.size - 1, existingFile.size).text();
+      if (lastByte !== "\n") {
+        prefix = "\n";
+      }
+    }
+    const payload = `${prefix}${batch.map((match) => JSON.stringify(match)).join("\n")}\n`;
     await appendFile(targetPath, payload, "utf8");
     filesWritten.push(targetPath);
   }
