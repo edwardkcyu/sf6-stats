@@ -28,4 +28,4 @@ Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alte
    - Keep `spec/PLAN.md` synchronized using [spec-status](../spec-status/SKILL.md) (`👀 In Review` once opened, `✅ Done` with PR link and merge SHA once merged).
 6. **Run AI PR Reviews & Triage**:
    - Run the blind subagent review workflow in [pr-review](../pr-review/SKILL.md) to post a structured `P0`/`P1`/`P2` review onto the PR.
-   - Check and triage any external CodeRabbit bot feedback using [coderabbit-triage](../coderabbit-triage/SKILL.md).
+   - Monitor CI + CodeRabbit, auto-address valid feedback, and re-monitor until all checks are green via [coderabbit-triage](../coderabbit-triage/SKILL.md), then stop for final human review before merging.
