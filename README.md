@@ -1,0 +1,17 @@
+# sf6-stats
+
+Local-first, `$0/month` **Street Fighter 6** Ranked match tracker and **Ryu** competitive analytics stack. Built on pure Bun (`bun:sqlite` WAL mode), phase-partitioned `.jsonl` backups, and static Parquet / DuckDB-WASM exports for GitHub Pages.
+
+## Quick Start
+
+```bash
+bun install
+bun run typecheck
+bun test
+bun run sf6 --help
+```
+
+## Documentation
+
+- [Architecture & 12-PR Implementation Plan](./spec/PLAN.md) — system design, SQLite schema, 100k-match scale targets, and live PR progress tracker
+- [Workspace Rules & Privacy Invariants](./AGENTS.md) — public-repo safety guardrails, pure Bun stack constraints, and SF6 domain rules

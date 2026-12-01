@@ -1,0 +1,389 @@
+import { describe, expect, test } from "bun:test";
+import {
+  ArchiveMatchSchema,
+  BucklerRawMatchSchema,
+  CHARACTER_DISPLAY_NAMES,
+  CHARACTER_ID_TO_SLUG,
+  CHARACTER_SLUGS,
+  DEFAULT_CFN_ID,
+  DEFAULT_MAIN_CHAR,
+  DEFAULT_MAIN_CHAR_ID,
+  MATCH_RESULT,
+  PrivateNotesSchema,
+  RANK_CODE,
+  RANK_CODE_LABELS,
+  SLUG_TO_CHARACTER_ID,
+  controlTypeFromBucklerInput,
+  getCharacterIdBySlug,
+  getCharacterSlugById,
+  getRankLabel,
+  isMasterRankCode,
+  normalizeCharacterSlug,
+  resolveCharacterSlug,
+  resolveMasterRankCode,
+} from "../src";
+
+describe("SF6 constants & domain helpers", () => {
+  test("character ID <-> slug maps are bijective and cover display names", () => {
+    expect(DEFAULT_CFN_ID).toBe(1155748759);
+    expect(DEFAULT_MAIN_CHAR).toBe("ryu");
+    expect(DEFAULT_MAIN_CHAR_ID).toBe(1);
+    expect(CHARACTER_ID_TO_SLUG[1]).toBe("ryu");
+    expect(SLUG_TO_CHARACTER_ID.ryu).toBe(1);
+
+    const idEntries = Object.entries(CHARACTER_ID_TO_SLUG);
+    expect(CHARACTER_SLUGS).toHaveLength(idEntries.length);
+
+    for (const [rawId, slug] of idEntries) {
+      const numericId = Number(rawId);
+      expect<number>(SLUG_TO_CHARACTER_ID[slug]).toBe(numericId);
+      expect(getCharacterSlugById(numericId)).toBe(slug);
+      expect<number | null>(getCharacterIdBySlug(slug)).toBe(numericId);
+      expect(CHARACTER_DISPLAY_NAMES[slug]).toBeDefined();
+      expect(CHARACTER_DISPLAY_NAMES[slug].length).toBeGreaterThan(0);
+    }
+
+    expect(getCharacterSlugById(999)).toBeNull();
+    expect(getCharacterSlugById(1.5)).toBeNull();
+    expect(getCharacterIdBySlug("unknown_char")).toBeNull();
+  });
+
+  test("normalizeCharacterSlug and resolveCharacterSlug handle aliases and fallbacks", () => {
+    expect(normalizeCharacterSlug("gouki")).toBe("akuma");
+    expect(normalizeCharacterSlug("vega")).toBe("bison");
+    expect(normalizeCharacterSlug("Chun-Li")).toBe("chunli");
+    expect(normalizeCharacterSlug("  A.K.I. ")).toBe("aki");
+    expect(normalizeCharacterSlug("toString")).toBeNull();
+    expect(normalizeCharacterSlug("")).toBeNull();
+
+    expect(resolveCharacterSlug(22, "gouki")).toBe("akuma");
+    expect(resolveCharacterSlug(1)).toBe("ryu");
+    expect(resolveCharacterSlug(99, "new_dlc_fighter")).toBe("new_dlc_fighter");
+    expect(resolveCharacterSlug(999, null)).toBe("unknown_999");
+    expect(resolveCharacterSlug(999, "bad slug!")).toBe("unknown_999");
+  });
+
+  test("rank codes, labels, Master bands, and Buckler control types behave accurately", () => {
+    expect(RANK_CODE.UNRANKED).toBe(0);
+    expect(RANK_CODE.ROOKIE_1).toBe(1);
+    expect(RANK_CODE.DIAMOND_5).toBe(35);
+    expect(RANK_CODE.MASTER).toBe(36);
+    expect(RANK_CODE.HIGH_MASTER).toBe(37);
+    expect(RANK_CODE.GRAND_MASTER).toBe(38);
+    expect(RANK_CODE.ULTIMATE_MASTER).toBe(39);
+    expect(RANK_CODE.LEGEND).toBe(40);
+    expect(Object.keys(RANK_CODE_LABELS)).toHaveLength(41);
+
+    expect(getRankLabel(RANK_CODE.UNRANKED)).toBe("Unranked");
+    expect(getRankLabel(RANK_CODE.ROOKIE_1)).toBe("Rookie 1");
+    expect(getRankLabel(RANK_CODE.DIAMOND_5)).toBe("Diamond 5");
+    expect(getRankLabel(RANK_CODE.MASTER)).toBe("Master");
+    expect(getRankLabel(RANK_CODE.LEGEND)).toBe("Legend");
+    expect(getRankLabel(99)).toBe("Unknown");
+    expect(getRankLabel(-1)).toBe("Unknown");
+
+    expect(isMasterRankCode(RANK_CODE.DIAMOND_5)).toBe(false);
+    expect(isMasterRankCode(RANK_CODE.MASTER)).toBe(true);
+    expect(isMasterRankCode(RANK_CODE.LEGEND)).toBe(true);
+    expect(isMasterRankCode(41)).toBe(false);
+
+    expect(resolveMasterRankCode(1490)).toBe(RANK_CODE.MASTER);
+    expect(resolveMasterRankCode(1599)).toBe(RANK_CODE.MASTER);
+    expect(resolveMasterRankCode(1600)).toBe(RANK_CODE.HIGH_MASTER);
+    expect(resolveMasterRankCode(1700)).toBe(RANK_CODE.GRAND_MASTER);
+    expect(resolveMasterRankCode(1800)).toBe(RANK_CODE.ULTIMATE_MASTER);
+    expect(resolveMasterRankCode(2150, true)).toBe(RANK_CODE.LEGEND);
+    expect(() => resolveMasterRankCode(Number.NaN)).toThrow(RangeError);
+    expect(() => resolveMasterRankCode(Number.POSITIVE_INFINITY)).toThrow(RangeError);
+
+    expect(controlTypeFromBucklerInput(0)).toBe("classic");
+    expect(controlTypeFromBucklerInput(1)).toBe("modern");
+    expect(controlTypeFromBucklerInput(2)).toBe("dynamic");
+    expect(controlTypeFromBucklerInput(9)).toBeNull();
+  });
+});
+
+describe("ArchiveMatchSchema", () => {
+  const canonicalMrMatch = {
+    v: 1 as const,
+    replay_id: "3N8K9P2QX",
+    played_at: 1795730400,
+    phase_id: 14,
+    my_cfn_id: 1155748759,
+    my_char_id: "ryu",
+    my_control_type: "classic" as const,
+    my_side: 1 as const,
+    result: 1 as const,
+    rounds_won: 2,
+    rounds_lost: 1,
+    round_finishes: ["W:KO", "L:OD", "W:CA"],
+    rating_type: "MR" as const,
+    my_mr_reported: 1684,
+    my_lp_reported: null,
+    my_rank_code: 37,
+    opp_cfn_id: 2948103741,
+    opp_name: "KenMainJP",
+    opp_char_id: "ken",
+    opp_control_type: "classic" as const,
+    opp_mr: 1702,
+    opp_lp: null,
+    opp_rank_code: 38,
+    raw_source: "buckler-ext" as const,
+    ingested_at: 1795731200,
+  };
+
+  test("parses canonical MR archive record and valid LP match", () => {
+    expect(ArchiveMatchSchema.parse(canonicalMrMatch)).toEqual(canonicalMrMatch);
+
+    const lpMatch = {
+      ...canonicalMrMatch,
+      replay_id: "7K2LP99AA",
+      my_side: null,
+      result: MATCH_RESULT.LOSS,
+      rounds_won: 1,
+      rounds_lost: 2,
+      round_finishes: null,
+      rating_type: "LP" as const,
+      my_mr_reported: null,
+      my_lp_reported: 24500,
+      my_rank_code: RANK_CODE.DIAMOND_5,
+      opp_mr: null,
+      opp_lp: 24800,
+      opp_rank_code: RANK_CODE.DIAMOND_5,
+    };
+
+    expect(ArchiveMatchSchema.parse(lpMatch)).toEqual(lpMatch);
+  });
+
+  test("rejects personal notes or unknown keys in public archive records", () => {
+    const withNotes = { ...canonicalMrMatch, notes: "salty rival note" };
+    expect(ArchiveMatchSchema.safeParse(withNotes).success).toBe(false);
+
+    const withExtra = { ...canonicalMrMatch, session_id: "sess_123" };
+    expect(ArchiveMatchSchema.safeParse(withExtra).success).toBe(false);
+  });
+
+  test("enforces MR vs LP separation, round consistency, and distinct opponents", () => {
+    // MR match with missing or zero MR
+    expect(
+      ArchiveMatchSchema.safeParse({ ...canonicalMrMatch, my_mr_reported: null }).success,
+    ).toBe(false);
+    expect(ArchiveMatchSchema.safeParse({ ...canonicalMrMatch, my_mr_reported: 0 }).success).toBe(
+      false,
+    );
+
+    // LP match missing LP or conflating MR + LP
+    expect(
+      ArchiveMatchSchema.safeParse({
+        ...canonicalMrMatch,
+        rating_type: "LP",
+        my_mr_reported: null,
+        my_lp_reported: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      ArchiveMatchSchema.safeParse({
+        ...canonicalMrMatch,
+        rating_type: "LP",
+        my_mr_reported: 1500,
+        my_lp_reported: 24500,
+      }).success,
+    ).toBe(false);
+
+    // Contradictory result vs round counts
+    expect(
+      ArchiveMatchSchema.safeParse({
+        ...canonicalMrMatch,
+        result: MATCH_RESULT.WIN,
+        rounds_won: 0,
+        rounds_lost: 2,
+      }).success,
+    ).toBe(false);
+    expect(
+      ArchiveMatchSchema.safeParse({
+        ...canonicalMrMatch,
+        result: MATCH_RESULT.LOSS,
+        rounds_won: 2,
+        rounds_lost: 0,
+      }).success,
+    ).toBe(false);
+
+    // Same CFN ID for self and opponent
+    expect(
+      ArchiveMatchSchema.safeParse({ ...canonicalMrMatch, opp_cfn_id: canonicalMrMatch.my_cfn_id })
+        .success,
+    ).toBe(false);
+
+    // Malformed round finish token
+    expect(
+      ArchiveMatchSchema.safeParse({
+        ...canonicalMrMatch,
+        round_finishes: ["X:KO"],
+      }).success,
+    ).toBe(false);
+    expect(
+      ArchiveMatchSchema.safeParse({
+        ...canonicalMrMatch,
+        round_finishes: ["W:INVALID"],
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("BucklerRawMatchSchema", () => {
+  const validRawMatch = {
+    replay_id: "3N8K9P2QX",
+    replay_battle_type: 1,
+    uploaded_at: 1795730400,
+    extra_top_field: "ignored",
+    player1_info: {
+      allow_cross_play: true,
+      player: {
+        short_id: 1155748759,
+        fighter_id: "EdRyuMain",
+        platform_name: "Steam",
+      },
+      character_id: 1,
+      character_name: "Ryu",
+      character_tool_name: "ryu",
+      battle_input_type: 0 as const,
+      master_rating: 1684,
+      master_rating_ranking: 0,
+      league_point: 38210,
+      league_rank: 37,
+      round_results: [1, 0, 5],
+    },
+    player2_info: {
+      allow_cross_play: true,
+      player: {
+        short_id: 2948103741,
+        fighter_id: "KenMainJP",
+      },
+      character_id: 10,
+      character_tool_name: "ken",
+      battle_input_type: 0 as const,
+      master_rating: 1702,
+      league_point: 41200,
+      league_rank: 38,
+      round_results: [0, 3, 0],
+    },
+  };
+
+  test("parses Buckler battlelog match and strips cosmetic extra fields", () => {
+    const parsed = BucklerRawMatchSchema.parse(validRawMatch);
+    expect(parsed.replay_id).toBe("3N8K9P2QX");
+    expect(parsed.player1_info.player.short_id).toBe(1155748759);
+    expect("extra_top_field" in parsed).toBe(false);
+    expect("allow_cross_play" in parsed.player1_info).toBe(false);
+
+    const nullableFieldsMatch = {
+      ...validRawMatch,
+      player2_info: {
+        ...validRawMatch.player2_info,
+        character_name: null,
+        character_tool_name: null,
+        master_rating_ranking: null,
+        league_rank: null,
+      },
+    };
+    const parsedNullable = BucklerRawMatchSchema.parse(nullableFieldsMatch);
+    expect(parsedNullable.player2_info.character_tool_name).toBeNull();
+    expect(parsedNullable.player2_info.league_rank).toBeNull();
+  });
+
+  test("rejects missing replay_id, invalid battle_input_type, or identical players", () => {
+    expect(BucklerRawMatchSchema.safeParse({ ...validRawMatch, replay_id: "" }).success).toBe(
+      false,
+    );
+    expect(
+      BucklerRawMatchSchema.safeParse({
+        ...validRawMatch,
+        player1_info: { ...validRawMatch.player1_info, battle_input_type: 9 },
+      }).success,
+    ).toBe(false);
+    expect(
+      BucklerRawMatchSchema.safeParse({
+        ...validRawMatch,
+        player2_info: {
+          ...validRawMatch.player2_info,
+          player: { short_id: 1155748759, fighter_id: "Clone" },
+        },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("PrivateNotesSchema", () => {
+  test("parses empty object with defaults and full overlay object", () => {
+    expect(PrivateNotesSchema.parse({})).toEqual({
+      v: 1,
+      players: {},
+      sessions: {},
+      matches: {},
+    });
+
+    const fullOverlay = {
+      v: 1 as const,
+      players: {
+        "2948103741": {
+          is_rival: true,
+          notes: "Always wakes up OD DP after throw tech",
+        },
+      },
+      sessions: {
+        sess_20261202_1100_abcd: {
+          focus_goal: "Crosscut DP vs Ken jump-ins",
+          notes: "Tired after game 22",
+        },
+      },
+      matches: {
+        "3N8K9P2QX": {
+          tags: ["anti-air-drop", "burnout-win"],
+          notes: "Missed SA3 confirm in round 2",
+        },
+      },
+    };
+
+    expect(PrivateNotesSchema.parse(fullOverlay)).toEqual(fullOverlay);
+  });
+
+  test("rejects non-numeric CFN ID keys and unknown fields", () => {
+    expect(
+      PrivateNotesSchema.safeParse({
+        players: {
+          "not-a-cfn": { is_rival: true },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PrivateNotesSchema.safeParse({
+        players: {
+          "0": { is_rival: true },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PrivateNotesSchema.safeParse({
+        players: {
+          "012345": { is_rival: true },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PrivateNotesSchema.safeParse({
+        unknown_top_key: {},
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PrivateNotesSchema.safeParse({
+        players: {
+          "2948103741": { is_rival: true, unexpected: 123 },
+        },
+      }).success,
+    ).toBe(false);
+  });
+});
