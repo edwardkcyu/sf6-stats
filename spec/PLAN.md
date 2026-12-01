@@ -562,13 +562,13 @@ flowchart LR
 
 ### Implementation Progress Tracker
 
-> **Spec Progress**: 2 / 12 PRs merged (PR #3 in progress) · Last updated: 2026-12-02
+> **Spec Progress**: 2 / 12 PRs merged (PR #3 in review) · Last updated: 2026-12-02
 
 | PR | Phase | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PR #1 | Phase 1 | `chore: bootstrap Bun workspace, configs, and GitHub Actions CI` | ✅ Done | [#1](https://github.com/edwardkcyu/sf6-stats/pull/1) (`27950da`) | Merged to `main`; Bun 1.4.5, root `tsconfig.json`, native `bun check` CI, review/triage skills. |
 | PR #2 | Phase 1 | `feat(shared): add SF6 constants, Zod schemas, and Elo math` | ✅ Done | [#2](https://github.com/edwardkcyu/sf6-stats/pull/2) (`65d72b2`) | Merged to `main`; `@sf6-stats/shared` constants, Zod v4 schemas, Elo math, `spec-status` & auto-triage skills, root `README.md`. |
-| PR #3 | Phase 1 | `feat(cli): implement bun:sqlite WAL database and JSONL archiver` | 🚧 In Progress | `pr-03-sqlite-jsonl` | Active worktree; `bun:sqlite` WAL client, phase JSONL archiver, private notes overlay. |
+| PR #3 | Phase 1 | `feat(cli): implement bun:sqlite WAL database and JSONL archiver` | 👀 In Review | [#3](https://github.com/edwardkcyu/sf6-stats/pull/3) (`pr-03-sqlite-jsonl`) | Active worktree; `bun:sqlite` WAL client, phase JSONL archiver, private notes overlay. |
 | PR #4 | Phase 1 | `perf(cli): add sf6 rebuild command and 100k synthetic benchmark` | ⬜ Not Started | — | — |
 | PR #5 | Phase 2 | `feat(cli): implement sessionizer, FT2 set builder, and MR delta calculator` | ⬜ Not Started | — | — |
 | PR #6 | Phase 2 | `feat(cli): add Buckler normalizer, inbox watcher, and Bun.serve() ingest server` | ⬜ Not Started | — | — |
