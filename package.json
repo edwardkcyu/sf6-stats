@@ -8,11 +8,10 @@
   ],
   "scripts": {
     "sf6": "bun run packages/cli/src/index.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "test": "bun test"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
-    "typescript": "^7.0.2"
+    "@types/bun": "^1.4.5"
   }
 }
