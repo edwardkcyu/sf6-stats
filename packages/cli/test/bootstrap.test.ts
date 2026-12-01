@@ -70,12 +70,16 @@ describe("PR #1 workspace bootstrap", () => {
 
     const preLaunch = Math.floor(Date.parse("2023-06-01T23:59:59Z") / 1000);
     const launch = Math.floor(Date.parse("2023-06-02T00:00:00Z") / 1000);
+    const beforePhase2 = Math.floor(Date.parse("2023-11-01T06:59:59Z") / 1000);
+    const atPhase2 = Math.floor(Date.parse("2023-11-01T07:00:00Z") / 1000);
     const beforePhase7 = Math.floor(Date.parse("2025-02-04T23:59:59Z") / 1000);
     const atPhase7 = Math.floor(Date.parse("2025-02-05T00:00:00Z") / 1000);
     const activePhase14 = Math.floor(Date.parse("2026-11-30T00:00:00Z") / 1000);
 
     expect(resolvePhaseForTimestamp(phases, preLaunch)).toBeNull();
     expect(resolvePhaseForTimestamp(phases, launch)?.phaseId).toBe(0);
+    expect(resolvePhaseForTimestamp(phases, beforePhase2)?.phaseId).toBe(1);
+    expect(resolvePhaseForTimestamp(phases, atPhase2)?.phaseId).toBe(2);
     expect(resolvePhaseForTimestamp(phases, beforePhase7)?.phaseId).toBe(6);
     expect(resolvePhaseForTimestamp(phases, atPhase7)?.phaseId).toBe(7);
     expect(resolvePhaseForTimestamp(phases, activePhase14)?.phaseId).toBe(14);

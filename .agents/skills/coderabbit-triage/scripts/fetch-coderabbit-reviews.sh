@@ -44,7 +44,7 @@ inline_comments = run_gh_paginated(f"repos/{repo}/pulls/{pr_number}/comments")
 
 def is_coderabbit(item):
     login = ((item.get("user") or {}).get("login") or "").lower()
-    return "coderabbit" in login
+    return login == "coderabbitai[bot]"
 
 cr_issue = [c for c in issue_comments if is_coderabbit(c)]
 cr_reviews = [r for r in reviews if is_coderabbit(r)]

@@ -15,18 +15,18 @@
     "name": "Phase 1",
     "patchVersion": "1.00",
     "startsAt": 1690848000,
-    "endsAt": 1698796800,
+    "endsAt": 1698822000,
     "startsAtIso": "2023-08-01T00:00:00Z",
-    "endsAtIso": "2023-11-01T00:00:00Z"
+    "endsAtIso": "2023-11-01T07:00:00Z"
   },
   {
     "phaseId": 2,
     "season": 1,
     "name": "Phase 2",
     "patchVersion": "1.02",
-    "startsAt": 1698796800,
+    "startsAt": 1698822000,
     "endsAt": 1706745600,
-    "startsAtIso": "2023-11-01T00:00:00Z",
+    "startsAtIso": "2023-11-01T07:00:00Z",
     "endsAtIso": "2024-02-01T00:00:00Z"
   },
   {

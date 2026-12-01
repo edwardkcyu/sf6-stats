@@ -16,7 +16,7 @@
 
 ## Required Markdown Output Template
 
-Return the report in this exact format (keep the HTML marker on line 1 so `post-pr-review.sh` updates the existing comment cleanly on re-runs):
+Return the report in this exact format (keep the HTML marker on line 1 so `post-pr-review.sh` updates the existing comment cleanly on re-runs). Only mark `- [x] Typecheck & unit tests verified` when `bun run typecheck` and `bun test` were executed on the reviewed commit; otherwise leave it `- [ ]` and note `(not run)`:
 
 ```markdown
 <!-- sf6-antigravity-pr-review -->

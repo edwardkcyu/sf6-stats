@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE_REF="${1:-main}"
+BASE_REF="${1:-origin/main}"
 
 echo "=== Worktree & Branch ==="
 pwd
