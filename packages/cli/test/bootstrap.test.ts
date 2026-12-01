@@ -124,4 +124,23 @@ describe("PR #1 workspace bootstrap", () => {
       expect(content).toContain("description:");
     }
   });
+
+  test("collect-pr-context.sh accepts explicit base ref and worktree path", async () => {
+    const proc = Bun.spawn(
+      ["./.agents/skills/pr-review/scripts/collect-pr-context.sh", "HEAD", WORKTREE_CWD],
+      {
+        cwd: WORKTREE_CWD,
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [stdout, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      proc.exited,
+    ]);
+
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain("=== Worktree & Branch ===");
+    expect(stdout).toContain("=== Diff Stat (HEAD...HEAD) ===");
+  });
 });
