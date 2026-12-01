@@ -1,0 +1,12 @@
+{
+  "name": "@sf6-stats/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "sf6": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sf6-stats/shared": "workspace:*"
+  }
+}

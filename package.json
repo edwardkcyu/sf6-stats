@@ -1,0 +1,17 @@
+{
+  "name": "sf6-stats",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "sf6": "bun run packages/cli/src/index.ts",
+    "typecheck": "bun check",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5"
+  }
+}
