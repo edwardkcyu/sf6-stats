@@ -352,6 +352,9 @@ export function getRankLabel(rankCode: number): string {
 
 /** Resolves a Master League MR value (and optional Legend status) to its numeric `RankCode`. */
 export function resolveMasterRankCode(mr: number, isLegend = false): RankCode {
+  if (!Number.isFinite(mr)) {
+    throw new RangeError(`mr must be a finite number, received ${mr}`);
+  }
   if (isLegend) {
     return RANK_CODE.LEGEND;
   }

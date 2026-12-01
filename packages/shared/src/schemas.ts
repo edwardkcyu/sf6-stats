@@ -39,6 +39,7 @@ export const ArchiveMatchSchema = z
     round_finishes: z.array(RoundFinishSchema).max(7).nullable(),
     rating_type: z.enum(RATING_TYPES),
     my_mr_reported: z.number().int().min(0).nullable(),
+    // Master players may retain a cumulative LP snapshot or null when rating_type is MR; LP matches require my_mr_reported === null.
     my_lp_reported: z.number().int().min(0).nullable(),
     my_rank_code: z.number().int().min(MIN_RANK_CODE).max(MAX_RANK_CODE),
     opp_cfn_id: z.number().int().positive(),
@@ -119,13 +120,13 @@ export const BucklerPlayerIdentitySchema = z.object({
 export const BucklerPlayerInfoSchema = z.object({
   player: BucklerPlayerIdentitySchema,
   character_id: z.number().int().positive(),
-  character_name: z.string().optional(),
-  character_tool_name: z.string().min(1).optional(),
+  character_name: z.string().nullish(),
+  character_tool_name: z.string().min(1).nullish(),
   battle_input_type: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   master_rating: z.number().int().min(0),
-  master_rating_ranking: z.number().int().min(0).optional(),
+  master_rating_ranking: z.number().int().min(0).nullish(),
   league_point: z.number().int().min(0),
-  league_rank: z.number().int().min(MIN_RANK_CODE).max(MAX_RANK_CODE).optional(),
+  league_rank: z.number().int().min(MIN_RANK_CODE).max(MAX_RANK_CODE).nullish(),
   round_results: z.array(z.number().int().min(0)),
 });
 
@@ -176,7 +177,7 @@ export const MatchNoteEntrySchema = z
 export const PrivateNotesSchema = z
   .object({
     v: z.literal(1).default(1),
-    players: z.record(z.string().regex(/^\d+$/), PlayerNoteEntrySchema).default({}),
+    players: z.record(z.string().regex(/^[1-9]\d*$/), PlayerNoteEntrySchema).default({}),
     sessions: z.record(z.string().min(1), SessionNoteEntrySchema).default({}),
     matches: z.record(z.string().min(1), MatchNoteEntrySchema).default({}),
   })

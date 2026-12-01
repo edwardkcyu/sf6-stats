@@ -93,6 +93,8 @@ describe("SF6 constants & domain helpers", () => {
     expect(resolveMasterRankCode(1700)).toBe(RANK_CODE.GRAND_MASTER);
     expect(resolveMasterRankCode(1800)).toBe(RANK_CODE.ULTIMATE_MASTER);
     expect(resolveMasterRankCode(2150, true)).toBe(RANK_CODE.LEGEND);
+    expect(() => resolveMasterRankCode(Number.NaN)).toThrow(RangeError);
+    expect(() => resolveMasterRankCode(Number.POSITIVE_INFINITY)).toThrow(RangeError);
 
     expect(controlTypeFromBucklerInput(0)).toBe("classic");
     expect(controlTypeFromBucklerInput(1)).toBe("modern");
@@ -273,6 +275,20 @@ describe("BucklerRawMatchSchema", () => {
     expect(parsed.player1_info.player.short_id).toBe(1155748759);
     expect("extra_top_field" in parsed).toBe(false);
     expect("allow_cross_play" in parsed.player1_info).toBe(false);
+
+    const nullableFieldsMatch = {
+      ...validRawMatch,
+      player2_info: {
+        ...validRawMatch.player2_info,
+        character_name: null,
+        character_tool_name: null,
+        master_rating_ranking: null,
+        league_rank: null,
+      },
+    };
+    const parsedNullable = BucklerRawMatchSchema.parse(nullableFieldsMatch);
+    expect(parsedNullable.player2_info.character_tool_name).toBeNull();
+    expect(parsedNullable.player2_info.league_rank).toBeNull();
   });
 
   test("rejects missing replay_id, invalid battle_input_type, or identical players", () => {
@@ -336,6 +352,22 @@ describe("PrivateNotesSchema", () => {
       PrivateNotesSchema.safeParse({
         players: {
           "not-a-cfn": { is_rival: true },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PrivateNotesSchema.safeParse({
+        players: {
+          "0": { is_rival: true },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PrivateNotesSchema.safeParse({
+        players: {
+          "012345": { is_rival: true },
         },
       }).success,
     ).toBe(false);

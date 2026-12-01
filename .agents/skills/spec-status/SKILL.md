@@ -41,7 +41,7 @@ Keep the implementation roadmap in [spec/PLAN.md](../../../spec/PLAN.md) synchro
    ```bash
    ./.agents/skills/spec-status/scripts/check-spec-status.sh
    ```
-2. From a **trusted `main` checkout**, cross-check live GitHub PR state against `spec/PLAN.md`:
+2. Cross-check live GitHub PR state against `spec/PLAN.md` via the public GitHub REST API (unauthenticated read-only check; requires no GitHub credentials):
    ```bash
    ./.agents/skills/spec-status/scripts/check-spec-status.sh --github
    ```

@@ -48,7 +48,7 @@ ACTUAL_TOTAL="$(printf '%s\n' "$TRACKER_SECTION" | grep -cE '^\| PR #[0-9]+ \|' 
 
 echo "=== Spec Status Summary ==="
 printf '%s\n\n' "$PROGRESS_LINE"
-printf '%s\n' "$TRACKER_SECTION" | grep -E '^\|'
+printf '%s\n' "$TRACKER_SECTION" | grep -E '^\|' || true
 echo ""
 
 if [[ "$REPORTED_DONE" -ne "$ACTUAL_DONE" || "$REPORTED_TOTAL" -ne "$ACTUAL_TOTAL" ]]; then
@@ -73,10 +73,23 @@ fi
 if [[ "$CHECK_GITHUB" -eq 1 ]]; then
   echo ""
   echo "=== Live GitHub PR States (edwardkcyu/sf6-stats) ==="
-  "$REPO_ROOT/.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh" \
-    pr list \
-    --repo edwardkcyu/sf6-stats \
-    --state all \
-    --limit 20 \
-    --json number,title,state,headRefName,mergedAt
+  bun -e '
+    const res = await fetch(
+      "https://api.github.com/repos/edwardkcyu/sf6-stats/pulls?state=all&per_page=20",
+      { headers: { Accept: "application/vnd.github+json", "User-Agent": "sf6-stats-spec-status" } }
+    );
+    if (!res.ok) {
+      console.error(`GitHub API error: ${res.status} ${res.statusText}`);
+      process.exit(1);
+    }
+    const pulls = await res.json();
+    const rows = pulls.map((pr) => ({
+      number: pr.number,
+      title: pr.title,
+      state: pr.merged_at ? "MERGED" : String(pr.state).toUpperCase(),
+      headRefName: pr.head?.ref ?? "",
+      mergedAt: pr.merged_at ?? null,
+    }));
+    console.log(JSON.stringify(rows, null, 2));
+  '
 fi
