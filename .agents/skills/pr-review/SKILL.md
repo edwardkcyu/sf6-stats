@@ -11,19 +11,20 @@ description: >-
 Run an independent, zero-bias code review on any pull request using Antigravity's `research` subagent (or `run_workflow` for large multi-package PRs) and publish the structured report onto GitHub.
 
 > **Trust & Isolation Rules**:
-> - Always execute `collect-pr-context.sh` and `post-pr-review.sh` from a **trusted `main` checkout** (never execute scripts from an untrusted fork checkout with local credentials available).
+> - Always run `gh-edwardkcyu.sh` and `post-pr-review.sh` from a **trusted `main` checkout** (never execute scripts from an untrusted fork checkout with local credentials available).
 > - Never run `bun install`, `bun run typecheck`, or `bun test` on untrusted third-party fork code directly on the reviewer's host. Run fork verification **only** in an isolated sandbox/container with **no outbound network access** and **no access to reviewer credentials** (`~/.ssh`, `~/.config/gh`, env tokens), or leave the test checklist item unchecked and cite isolated CI results.
 
 ## Steps
 
-1. **Resolve Actual PR Base Branch & Collect Diff Context**:
-   - Determine the PR's actual base branch `<base_branch>` (e.g., `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr view <pr_number> --repo edwardkcyu/sf6-stats --json baseRefName --jq .baseRefName`, defaulting to `main` before opening a PR).
-   - Fetch the remote base ref (`git -C "<pr_worktree>" fetch origin "<base_branch>"`) and run [collect-pr-context.sh](./scripts/collect-pr-context.sh) from the **trusted `main` checkout** against the PR worktree:
-     `./.agents/skills/pr-review/scripts/collect-pr-context.sh "origin/<base_branch>" "<pr_worktree>"`
+1. **Collect PR Metadata & Diff via `gh`**:
+   From the **trusted `main` checkout**, fetch the PR's metadata and exact base-to-head diff directly from GitHub:
+   - `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr view <pr_number> --repo edwardkcyu/sf6-stats --json title,baseRefName,headRefName,commits,files,additions,deletions`
+   - `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr diff <pr_number> --repo edwardkcyu/sf6-stats --exclude 'bun.lock'`
+   *(Before opening a PR, inspect `git -C "<pr_worktree>" diff "origin/<base_branch>...HEAD"` locally instead.)*
 2. **Spawn a Blind `research` Subagent Reviewer**:
    Call `invoke_subagent` with `TypeName: "research"`, `Model: "inherit"`, and `Role: "Blind PR Reviewer"`. Instruct the subagent to:
    - Read `AGENTS.md`, the matching PR section in `spec/PLAN.md`, and [review-rubric.md](./references/review-rubric.md).
-   - Inspect `git -C "<pr_worktree>" diff "origin/<base_branch>...HEAD"` and read all added/modified files in full.
+   - Inspect the PR diff (`gh pr diff` output or `git -C "<pr_worktree>" diff "origin/<base_branch>...HEAD"`) and read all added/modified files in full.
    - Return a complete Markdown review following the exact template in [review-rubric.md](./references/review-rubric.md) (starting with `<!-- sf6-antigravity-pr-review -->`).
    *(For multi-package PRs > 300 LOC such as PR #6, #10, or #11, optionally use `run_workflow` to fan out 3 parallel reviewers: Spec & SF6 Domain, Bun/SQLite Perf, and Public-Repo Privacy.)*
 3. **Run Verification & Fix `P0` / `P1` Findings**:

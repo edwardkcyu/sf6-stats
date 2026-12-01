@@ -125,22 +125,33 @@ describe("PR #1 workspace bootstrap", () => {
     }
   });
 
-  test("collect-pr-context.sh accepts explicit base ref and worktree path", async () => {
-    const proc = Bun.spawn(
-      ["./.agents/skills/pr-review/scripts/collect-pr-context.sh", "HEAD", WORKTREE_CWD],
-      {
+  test("skill shell scripts pass bash -n without Python dependencies", async () => {
+    const scripts = [
+      ".agents/skills/git-pr-workflow/scripts/ensure-git-identity.sh",
+      ".agents/skills/git-pr-workflow/scripts/check-public-safety.sh",
+      ".agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh",
+      ".agents/skills/pr-review/scripts/post-pr-review.sh",
+      ".agents/skills/coderabbit-triage/scripts/fetch-coderabbit-reviews.sh",
+    ] as const;
+
+    for (const relPath of scripts) {
+      const proc = Bun.spawn(["bash", "-n", relPath], {
         cwd: WORKTREE_CWD,
         stdout: "pipe",
         stderr: "pipe",
-      },
-    );
-    const [stdout, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      proc.exited,
-    ]);
+      });
+      const exitCode = await proc.exited;
+      expect(exitCode).toBe(0);
+    }
 
-    expect(exitCode).toBe(0);
-    expect(stdout).toContain("=== Worktree & Branch ===");
-    expect(stdout).toContain("=== Diff Stat (HEAD...HEAD) ===");
+    const postScript = await Bun.file(
+      new URL(".agents/skills/pr-review/scripts/post-pr-review.sh", WORKTREE_ROOT),
+    ).text();
+    const fetchScript = await Bun.file(
+      new URL(".agents/skills/coderabbit-triage/scripts/fetch-coderabbit-reviews.sh", WORKTREE_ROOT),
+    ).text();
+
+    expect(postScript).not.toContain("python3");
+    expect(fetchScript).not.toContain("python3");
   });
 });

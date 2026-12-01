@@ -18,40 +18,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH_WRAPPER="$SCRIPT_DIR/../../git-pr-workflow/scripts/gh-edwardkcyu.sh"
 MARKER="<!-- sf6-antigravity-pr-review -->"
 
-# Ensure every published report starts with the marker so future updates remain discoverable.
-BODY_FILE="$BODY_FILE" MARKER="$MARKER" bun -e '
-  const text = await Bun.file(Bun.env.BODY_FILE!).text();
-  if (!text.trimStart().startsWith(Bun.env.MARKER!)) {
-    console.error("ERROR: Review file must start with marker: " + Bun.env.MARKER);
-    process.exit(1);
-  }
-'
+FIRST_LINE="$(awk '{ sub(/^[[:space:]]+/, ""); if (length) { print; exit } }' "$BODY_FILE")"
+if [[ "$FIRST_LINE" != "$MARKER"* ]]; then
+  echo "ERROR: Review file must start with marker: $MARKER" >&2
+  exit 1
+fi
 
 AUTHOR_LOGIN="$("$GH_WRAPPER" api user --jq '.login')"
-COMMENTS_JSON="$("$GH_WRAPPER" api --paginate --slurp "repos/edwardkcyu/sf6-stats/issues/${PR_NUMBER}/comments")"
+if [[ ! "$AUTHOR_LOGIN" =~ ^[A-Za-z0-9-]+$ ]]; then
+  echo "ERROR: Unexpected GitHub login format: $AUTHOR_LOGIN" >&2
+  exit 1
+fi
 
-MATCH_IDS_RAW="$(
-  printf '%s' "$COMMENTS_JSON" | MARKER="$MARKER" AUTHOR_LOGIN="$AUTHOR_LOGIN" bun -e '
-    const marker = Bun.env.MARKER!;
-    const author = Bun.env.AUTHOR_LOGIN!;
-    const raw = (await Bun.stdin.text()).trim();
-    const pages = raw ? (JSON.parse(raw) as unknown[]) : [];
-    const comments = pages.flatMap((p) => (Array.isArray(p) ? p : [p])) as Array<{
-      id?: number;
-      body?: string;
-      user?: { login?: string };
-    }>;
-    for (const c of comments) {
-      if (
-        c.id !== undefined &&
-        (c.user?.login ?? "") === author &&
-        (c.body ?? "").trimStart().startsWith(marker)
-      ) {
-        console.log(c.id);
-      }
-    }
-  '
-)"
+JQ_FILTER='.[] | select(.user.login == "'"$AUTHOR_LOGIN"'" and ((.body // "") | sub("^[[:space:]]+"; "") | startswith("'"$MARKER"'"))) | .id'
+MATCH_IDS_RAW="$("$GH_WRAPPER" api --paginate "repos/edwardkcyu/sf6-stats/issues/${PR_NUMBER}/comments" --jq "$JQ_FILTER")"
 
 MATCH_IDS=()
 while IFS= read -r line; do
@@ -60,12 +40,9 @@ done <<< "$MATCH_IDS_RAW"
 
 if [[ ${#MATCH_IDS[@]} -gt 0 ]]; then
   PRIMARY_ID="${MATCH_IDS[0]}"
-  BODY_FILE="$BODY_FILE" bun -e '
-    const body = await Bun.file(Bun.env.BODY_FILE!).text();
-    console.log(JSON.stringify({ body }));
-  ' | "$GH_WRAPPER" api --method PATCH \
+  "$GH_WRAPPER" api --method PATCH \
     "repos/edwardkcyu/sf6-stats/issues/comments/${PRIMARY_ID}" \
-    --input - >/dev/null
+    -F "body=@${BODY_FILE}" >/dev/null
   echo "Updated existing review comment #${PRIMARY_ID} on PR #${PR_NUMBER}."
 
   for dup_id in "${MATCH_IDS[@]:1}"; do
