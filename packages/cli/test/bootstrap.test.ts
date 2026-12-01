@@ -113,6 +113,7 @@ describe("PR #1 workspace bootstrap", () => {
       "bun-sqlite-perf",
       "pr-review",
       "coderabbit-triage",
+      "spec-status",
     ] as const;
 
     for (const skill of skillNames) {
@@ -132,6 +133,7 @@ describe("PR #1 workspace bootstrap", () => {
       ".agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh",
       ".agents/skills/pr-review/scripts/post-pr-review.sh",
       ".agents/skills/coderabbit-triage/scripts/fetch-coderabbit-reviews.sh",
+      ".agents/skills/spec-status/scripts/check-spec-status.sh",
     ] as const;
 
     for (const relPath of scripts) {
@@ -150,8 +152,12 @@ describe("PR #1 workspace bootstrap", () => {
     const fetchScript = await Bun.file(
       new URL(".agents/skills/coderabbit-triage/scripts/fetch-coderabbit-reviews.sh", WORKTREE_ROOT),
     ).text();
+    const specStatusScript = await Bun.file(
+      new URL(".agents/skills/spec-status/scripts/check-spec-status.sh", WORKTREE_ROOT),
+    ).text();
 
     expect(postScript).not.toContain("python3");
     expect(fetchScript).not.toContain("python3");
+    expect(specStatusScript).not.toContain("python3");
   });
 });
