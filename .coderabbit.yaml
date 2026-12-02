@@ -1,15 +1,18 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 language: "en-US"
 early_access: false
-tone_instructions: "Be concise, high-signal, and focus on correctness, SQLite performance at 100k rows, TypeScript strictness, and public-repo privacy."
+tone_instructions: "Be concise, high-signal, and focus strictly on real bugs, data loss, SQLite 100k performance regressions, TypeScript errors, and public-repo privacy leaks."
 
 reviews:
-  profile: "chill"
+  profile: "quiet"
   high_level_summary: true
+  collapse_walkthrough: true
+  poem: false
   request_changes_workflow: false
   auto_review:
     enabled: true
     drafts: false
+    auto_pause_after_reviewed_commits: 2
     ignore_title_keywords:
       - "WIP"
       - "DO NOT MERGE"
@@ -19,17 +22,24 @@ reviews:
     - "!dist/**"
     - "!data/export/**"
   path_instructions:
-    - path: "**"
+    - path: "**/*"
       instructions: |
-        Enforce all rules in AGENTS.md and spec/PLAN.md:
-        - Public repository safety: flag any committed cookies, tokens, work emails, SQLite .db files, or personal player/rival notes.
-        - Pure Bun stack only (bun:sqlite, Bun.serve, Bun.file, bun:test, bun build). Flag any npm/pnpm/better-sqlite3/express usage.
+        Report only Critical/Major defects someone could actually hit in a local single-user CLI/web app (per AGENTS.md):
+        wrong behavior, data loss, public-repo privacy leaks (cookies, tokens, work emails, .db files, personal notes),
+        broken builds, or Pure Bun stack violations (no npm/pnpm/better-sqlite3/express).
+        Do NOT suggest theoretical hardening against inputs this code never receives, micro-race edge cases on local single-user commands, style nitpicks, or doc rewording.
     - path: "packages/**/*.ts"
       instructions: |
-        Verify strict TypeScript (noUncheckedIndexedAccess, verbatimModuleSyntax), replay_id idempotency, and that mr_delta is never computed across SF6 phase_id boundaries.
+        Verify strict TypeScript, replay_id idempotency, and that mr_delta is never computed across SF6 phase_id boundaries.
+    - path: "packages/**/test/**"
+      instructions: |
+        Ignore DRY/style nits in test files. Report only broken assertions, flaky tests, or missing coverage for Critical/Major bugs.
     - path: ".github/workflows/**/*.yml"
       instructions: |
-        Verify least-privilege GITHUB_TOKEN permissions, deterministic bun install --frozen-lockfile, and public-repo Actions safety.
+        Security-critical: flag privilege escalation, unsafe GITHUB_TOKEN permissions, untrusted PR code execution, or public-repo Actions leaks.
+    - path: ".agents/skills/git-pr-workflow/scripts/**"
+      instructions: |
+        Security/safety guard: do report bypasses that could leak secrets, work emails, or forbidden files into git.
 
 chat:
-  auto_reply: true
+  auto_reply: false
