@@ -794,4 +794,135 @@ describe("engine/reconstruct.ts", () => {
       db.close();
     }
   });
+
+  test("aborts by default when merging two annotated sessions and returns discarded notes when opted in", async () => {
+    const phases = await loadPhaseDefinitions();
+    const db = openDatabase({ path: ":memory:", applySchema: true });
+
+    try {
+      seedPhases(db, phases);
+      const t0 = 1785610000;
+      const sess1Match = makeMatch({
+        replay_id: "MERGE_1",
+        played_at: t0,
+        phase_id: 13,
+        my_mr_reported: 1600,
+      });
+      const sess2Match = makeMatch({
+        replay_id: "MERGE_3",
+        played_at: t0 + 3000, // 50 minutes apart -> 2 separate sessions
+        phase_id: 13,
+        my_mr_reported: 1608,
+      });
+      const sess1Id = computeSessionId(sess1Match);
+      const sess2Id = computeSessionId(sess2Match);
+
+      reconstructDatabase(db, { additionalMatches: [sess1Match, sess2Match] });
+      applyPrivateNotesToDatabase(db, {
+        v: 1,
+        players: {},
+        sessions: {
+          [sess1Id]: { focus_goal: "Goal 1", notes: "First session note" },
+          [sess2Id]: { focus_goal: "Goal 2", notes: "Second session note" },
+        },
+        matches: {},
+      });
+
+      const bridgeMatch = makeMatch({
+        replay_id: "MERGE_2",
+        played_at: t0 + 1500, // 25m after sess1, 25m before sess2 -> merges both sessions
+        phase_id: 13,
+        my_mr_reported: 1604,
+      });
+
+      // Default behavior aborts and rolls back so sess2's note is not lost
+      expect(() =>
+        reconstructDatabase(db, { additionalMatches: [bridgeMatch] }),
+      ).toThrow(/unmatched live session note/);
+
+      const sessionsBeforeOptIn = db
+        .query<{ session_id: string; notes: string | null }, []>(
+          "SELECT session_id, notes FROM sessions ORDER BY started_at ASC",
+        )
+        .all();
+      expect(sessionsBeforeOptIn).toEqual([
+        { session_id: sess1Id, notes: "First session note" },
+        { session_id: sess2Id, notes: "Second session note" },
+      ]);
+
+      // Opt-in commits merge and surfaces discarded note content
+      const merged = reconstructDatabase(db, {
+        additionalMatches: [bridgeMatch],
+        allowDropUnmatchedSessionNotes: true,
+      });
+      expect(merged.sessionsCount).toBe(1);
+      expect(merged.unmatchedSessionNotes).toEqual([sess2Id]);
+      expect(merged.discardedSessionNotes).toEqual({
+        [sess2Id]: { focus_goal: "Goal 2", notes: "Second session note" },
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  test("persists snapshotTiming via PRAGMA user_version and rejects conflicting timing on live DB", async () => {
+    const phases = await loadPhaseDefinitions();
+    const db = openDatabase({ path: ":memory:", applySchema: true });
+
+    try {
+      seedPhases(db, phases);
+      const t0 = 1785620000;
+      const g1 = makeMatch({
+        replay_id: "TM_1",
+        played_at: t0,
+        phase_id: 13,
+        my_mr_reported: 1600,
+      });
+      const g2 = makeMatch({
+        replay_id: "TM_2",
+        played_at: t0 + 180,
+        phase_id: 13,
+        my_mr_reported: 1608,
+      });
+
+      reconstructDatabase(db, {
+        additionalMatches: [g1, g2],
+        snapshotTiming: "pre-match",
+      });
+
+      // Subsequent call omitting snapshotTiming reuses persisted "pre-match" timing
+      const g3 = makeMatch({
+        replay_id: "TM_3",
+        played_at: t0 + 360,
+        phase_id: 13,
+        my_mr_reported: 1616,
+      });
+      reconstructDatabase(db, { additionalMatches: [g3] });
+
+      const rows = db
+        .query<{ replay_id: string; my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null }, []>(
+          "SELECT replay_id, my_mr_before, my_mr_after, mr_delta FROM matches ORDER BY played_at ASC",
+        )
+        .all();
+      expect(rows).toEqual([
+        { replay_id: "TM_1", my_mr_before: 1600, my_mr_after: 1608, mr_delta: 8 },
+        { replay_id: "TM_2", my_mr_before: 1608, my_mr_after: 1616, mr_delta: 8 },
+        { replay_id: "TM_3", my_mr_before: 1616, my_mr_after: null, mr_delta: null },
+      ]);
+
+      // Conflicting timing is rejected and rolled back cleanly
+      expect(() =>
+        reconstructDatabase(db, {
+          additionalMatches: [
+            makeMatch({ replay_id: "TM_4", played_at: t0 + 540, phase_id: 13, my_mr_reported: 1624 }),
+          ],
+          snapshotTiming: "post-match",
+        }),
+      ).toThrow(/snapshotTiming='post-match'/);
+
+      expect(db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches").get()?.c).toBe(3);
+    } finally {
+      db.close();
+    }
+  });
 });

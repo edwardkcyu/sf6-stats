@@ -5,6 +5,7 @@ import {
   PrivateNotesSchema,
   type ArchiveMatch,
   type PrivateNotes,
+  type SessionNoteEntry,
 } from "@sf6-stats/shared";
 import { applyPrivateNotesToDatabase, type ApplyPrivateNotesResult } from "../db";
 import {
@@ -58,11 +59,18 @@ export interface ReconstructedState {
   phaseWatermarks: PhaseWatermark[];
   anomalies: RatingAnomaly[];
   duplicateReplayIdsSkipped: number;
+  snapshotTiming: RatingSnapshotTiming;
 }
 
 /** Options configuring live SQLite database reconstruction via `reconstructDatabase`. */
 export interface ReconstructDatabaseOptions extends ReconstructOptions {
   additionalMatches?: readonly ArchiveMatch[];
+  /**
+   * When false (default), aborts and rolls back if any live SQLite-only session note
+   * cannot be reconciled (e.g. when two annotated sessions merge). Set true to commit
+   * and receive the displaced entries in `discardedSessionNotes`.
+   */
+  allowDropUnmatchedSessionNotes?: boolean;
 }
 
 /** Summary metrics returned after recomputing a live `sf6_stats.db` instance. */
@@ -76,6 +84,7 @@ export interface ReconstructDatabaseResult {
   notesApplied: ApplyPrivateNotesResult;
   reconciledSessionNotes: Record<string, string>;
   unmatchedSessionNotes: string[];
+  discardedSessionNotes: Record<string, SessionNoteEntry>;
 }
 
 /** Deterministic UTF-16 code-unit tie-breaker used when two matches share `played_at`. */
@@ -152,13 +161,14 @@ export function reconstructMatches(
 ): ReconstructedState {
   const trackedCfnId = options.trackedCfnId ?? DEFAULT_CFN_ID;
   const primaryCharId = options.primaryCharId ?? DEFAULT_MAIN_CHAR;
+  const snapshotTiming = options.snapshotTiming ?? "post-match";
 
   const { sorted, duplicateReplayIdsSkipped } = sortMatchesChronologically(matches);
   const players = buildPlayers(sorted);
   const { ratings, phaseWatermarks, anomalies } = computeMatchRatings(sorted, {
     trackedCfnId,
     primaryCharId,
-    snapshotTiming: options.snapshotTiming,
+    snapshotTiming,
     anomalyTolerance: options.anomalyTolerance,
   });
   const { sessions, matchSessionIds } = clusterSessions(sorted, ratings, {
@@ -198,6 +208,7 @@ export function reconstructMatches(
     phaseWatermarks,
     anomalies,
     duplicateReplayIdsSkipped,
+    snapshotTiming,
   };
 }
 
@@ -391,6 +402,38 @@ function insertReconstructedRows(db: Database, reconstructed: ReconstructedState
   }
 }
 
+const USER_VERSION_POST_MATCH = 1 as const;
+const USER_VERSION_PRE_MATCH = 2 as const;
+
+function readStoredSnapshotTiming(db: Database): RatingSnapshotTiming | null {
+  const row = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
+  if (row?.user_version === USER_VERSION_POST_MATCH) {
+    return "post-match";
+  }
+  if (row?.user_version === USER_VERSION_PRE_MATCH) {
+    return "pre-match";
+  }
+  return null;
+}
+
+function writeStoredSnapshotTiming(db: Database, timing: RatingSnapshotTiming): void {
+  const code = timing === "pre-match" ? USER_VERSION_PRE_MATCH : USER_VERSION_POST_MATCH;
+  db.exec(`PRAGMA user_version = ${code};`);
+}
+
+function inferTimingFromExistingRows(db: Database): RatingSnapshotTiming | null {
+  const row = db
+    .query<{ found: number }, []>(
+      `SELECT 1 AS found
+       FROM matches
+       WHERE (my_mr_before IS NOT NULL AND my_mr_after IS NULL)
+          OR (my_lp_before IS NOT NULL AND my_lp_after IS NULL)
+       LIMIT 1`,
+    )
+    .get();
+  return row !== null ? "pre-match" : null;
+}
+
 /**
  * Atomically writes `reconstructed` entities (`players`, `sessions`, `sets`, `matches`,
  * and `phases` watermarks) into a fresh staging or empty database inside `db.transaction()`.
@@ -399,11 +442,9 @@ export function writeReconstructedStateToDatabase(
   db: Database,
   reconstructed: ReconstructedState,
 ): void {
-  if (reconstructed.enrichedMatches.length === 0) {
-    return;
-  }
   const writeAll = db.transaction(() => {
     insertReconstructedRows(db, reconstructed);
+    writeStoredSnapshotTiming(db, reconstructed.snapshotTiming);
   });
   writeAll();
 }
@@ -563,17 +604,39 @@ export function reconstructDatabase(
   db: Database,
   options: ReconstructDatabaseOptions = {},
 ): ReconstructDatabaseResult {
-  const timing = options.snapshotTiming ?? "post-match";
-
   const runInTx = db.transaction((): ReconstructDatabaseResult => {
+    const existingCount =
+      db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches").get()?.c ?? 0;
+    const storedTiming = readStoredSnapshotTiming(db);
+
+    if (
+      existingCount > 0 &&
+      storedTiming !== null &&
+      options.snapshotTiming !== undefined &&
+      options.snapshotTiming !== storedTiming
+    ) {
+      throw new Error(
+        `Cannot reconstruct live database with snapshotTiming='${options.snapshotTiming}' when existing rows were written with '${storedTiming}'; run 'sf6 rebuild' from archive to change timing.`,
+      );
+    }
+
+    const effectiveTiming: RatingSnapshotTiming =
+      options.snapshotTiming ??
+      storedTiming ??
+      (existingCount > 0 ? inferTimingFromExistingRows(db) : null) ??
+      "post-match";
+
     const snapshotNotes = snapshotPrivateNotesFromDatabase(db);
-    const existingMatches = readExistingMatchesFromDatabase(db, timing);
+    const existingMatches = readExistingMatchesFromDatabase(db, effectiveTiming);
     const combinedMatches =
       options.additionalMatches !== undefined && options.additionalMatches.length > 0
         ? [...existingMatches, ...options.additionalMatches]
         : existingMatches;
 
-    const reconstructed = reconstructMatches(combinedMatches, options);
+    const reconstructed = reconstructMatches(combinedMatches, {
+      ...options,
+      snapshotTiming: effectiveTiming,
+    });
 
     db.exec("DELETE FROM matches;");
     db.exec("DELETE FROM sets;");
@@ -582,12 +645,30 @@ export function reconstructDatabase(
     db.exec("UPDATE phases SET starting_mr = NULL, peak_mr = NULL, ending_mr = NULL;");
 
     insertReconstructedRows(db, reconstructed);
+    writeStoredSnapshotTiming(db, effectiveTiming);
 
     const reconciliation = reconcileSessionNotes(
       snapshotNotes,
       reconstructed.sessions,
       reconstructed.enrichedMatches,
     );
+    const discardedSessionNotes: Record<string, SessionNoteEntry> = {};
+    for (const key of reconciliation.unmatchedSessionNotes) {
+      const entry = snapshotNotes.sessions[key];
+      if (entry !== undefined) {
+        discardedSessionNotes[key] = entry;
+      }
+    }
+
+    if (
+      reconciliation.unmatchedSessionNotes.length > 0 &&
+      options.allowDropUnmatchedSessionNotes !== true
+    ) {
+      throw new Error(
+        `Refusing to discard ${reconciliation.unmatchedSessionNotes.length} unmatched live session note(s): ${reconciliation.unmatchedSessionNotes.join(", ")}. Pass allowDropUnmatchedSessionNotes: true to proceed.`,
+      );
+    }
+
     const notesApplied = applyPrivateNotesToDatabase(db, reconciliation.resolvedNotes);
 
     return {
@@ -600,6 +681,7 @@ export function reconstructDatabase(
       notesApplied,
       reconciledSessionNotes: reconciliation.reconciledSessionNotes,
       unmatchedSessionNotes: reconciliation.unmatchedSessionNotes,
+      discardedSessionNotes,
     };
   });
 
