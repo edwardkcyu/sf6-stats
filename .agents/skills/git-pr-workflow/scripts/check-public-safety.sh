@@ -17,7 +17,7 @@ if [[ -z "$STAGED_FILES" ]]; then
 fi
 
 # 1. Block forbidden private/runtime file paths
-FORBIDDEN_PATHS='(^data/private/|^data/inbox/|\.db(-wal|-shm)?$|\.rebuild\.lock(-journal)?$|\.sqlite|cookie|(^|/)\.DS_Store$|(^|/)\.env($|\.[^e]))'
+FORBIDDEN_PATHS='(^data/private/|^data/inbox/|\.db(-wal|-shm|-journal)?$|\.rebuild\.lock(-journal)?$|\.rebuild-[^/]+\.tmp(-wal|-shm|-journal)?$|\.sqlite|cookie|(^|/)\.DS_Store$|(^|/)\.env($|\.[^e]))'
 if echo "$STAGED_FILES" | grep -E "$FORBIDDEN_PATHS" >/dev/null; then
   echo "ERROR: Forbidden private or runtime file staged for public commit:"
   echo "$STAGED_FILES" | grep -E "$FORBIDDEN_PATHS"

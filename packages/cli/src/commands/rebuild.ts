@@ -878,9 +878,20 @@ async function safeRemoveCleanupPath(
 }
 
 async function acquireRebuildLock(lockPath: string): Promise<Database> {
-  // Ensure the lock file exists as owner-only before obtaining the OS kernel fcntl lock.
-  const handle = await open(lockPath, fsConstants.O_CREAT | fsConstants.O_RDWR, 0o600);
-  await handle.close();
+  // Create the lock file exclusively as owner-only when absent; never open/close an existing
+  // lock inode via raw FD since POSIX close() drops fcntl locks held in the same process.
+  try {
+    const handle = await open(
+      lockPath,
+      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR,
+      0o600,
+    );
+    await handle.close();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error;
+    }
+  }
 
   const lockDb = new Database(lockPath, { create: true });
   try {
@@ -941,6 +952,35 @@ async function prepareRebuildData(params: {
   return { phases, reconstructed, reconciliation };
 }
 
+function restoreWalModeAfterFailure(
+  db: Database,
+  switchedFromWal: boolean,
+  primaryError: unknown,
+): Error {
+  const baseError = primaryError instanceof Error ? primaryError : new Error(String(primaryError));
+  try {
+    try {
+      db.exec("ROLLBACK;");
+    } catch {
+      // Transaction may already be inactive.
+    }
+    db.exec("PRAGMA locking_mode = NORMAL;");
+    if (switchedFromWal) {
+      db.exec("PRAGMA busy_timeout = 250;");
+      const restored = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode = WAL").get();
+      if (restored?.journal_mode.toLowerCase() !== "wal") {
+        throw new Error("Failed to restore WAL journal mode after aborted publication");
+      }
+    }
+    return baseError;
+  } catch (restoreError) {
+    const restMsg = restoreError instanceof Error ? restoreError.message : String(restoreError);
+    return new Error(`${baseError.message} (also failed to restore WAL mode: ${restMsg})`, {
+      cause: primaryError,
+    });
+  }
+}
+
 /**
  * Quiesces the existing destination database, holds an exclusive SQLite lock through `rename()`,
  * clears stale pre-rename sidecars, and restores WAL mode on the original inode if publication fails.
@@ -951,15 +991,35 @@ export async function publishStagedDatabase(params: {
   dbPath: string;
   existingMode: number | null;
   renameFn?: (from: string, to: string) => Promise<void>;
+  afterJournalSwitchFn?: () => void;
 }): Promise<void> {
-  const { stagingDbPath, resolvedDbPath, dbPath, existingMode, renameFn = rename } = params;
+  const {
+    stagingDbPath,
+    resolvedDbPath,
+    dbPath,
+    existingMode,
+    renameFn = rename,
+    afterJournalSwitchFn,
+  } = params;
   let existingDb: Database | null = null;
   let switchedFromWal = false;
 
-  if (existingMode !== null) {
+  if (existingMode === null) {
+    try {
+      await lstat(resolvedDbPath);
+      throw new Error(
+        `Cannot rebuild ${dbPath}: destination database was created concurrently during rebuild`,
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+    }
+  } else {
     const candidateDb = new Database(resolvedDbPath);
     try {
       candidateDb.exec("PRAGMA busy_timeout = 0;");
+      candidateDb.exec("PRAGMA locking_mode = EXCLUSIVE;");
       const modeRow = candidateDb
         .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
         .get();
@@ -971,22 +1031,27 @@ export async function publishStagedDatabase(params: {
           .get();
         switchedFromWal = switchedRow?.journal_mode.toLowerCase() !== "wal";
       }
-      candidateDb.exec("PRAGMA locking_mode = EXCLUSIVE;");
+      afterJournalSwitchFn?.();
       candidateDb.exec("BEGIN EXCLUSIVE;");
       existingDb = candidateDb;
     } catch (error) {
-      candidateDb.close();
       const message =
         error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-      if (message.includes("locked") || message.includes("busy")) {
-        throw new Error(`Cannot rebuild ${dbPath}: database is in use by another connection`, {
-          cause: error,
-        });
+      if (!switchedFromWal && (message.includes("not a database") || message.includes("malformed"))) {
+        candidateDb.close();
+      } else {
+        const primaryError =
+          message.includes("locked") || message.includes("busy")
+            ? new Error(`Cannot rebuild ${dbPath}: database is in use by another connection`, {
+                cause: error,
+              })
+            : error;
+        try {
+          throw restoreWalModeAfterFailure(candidateDb, switchedFromWal, primaryError);
+        } finally {
+          candidateDb.close();
+        }
       }
-      if (!message.includes("not a database") && !message.includes("malformed")) {
-        throw error;
-      }
-      switchedFromWal = false;
     }
   }
 
@@ -999,28 +1064,7 @@ export async function publishStagedDatabase(params: {
   } catch (publishError) {
     if (existingDb !== null) {
       try {
-        try {
-          existingDb.exec("ROLLBACK;");
-        } catch {
-          // Transaction may already be inactive.
-        }
-        existingDb.exec("PRAGMA locking_mode = NORMAL;");
-        if (switchedFromWal) {
-          const restored = existingDb
-            .query<{ journal_mode: string }, []>("PRAGMA journal_mode = WAL")
-            .get();
-          if (restored?.journal_mode.toLowerCase() !== "wal") {
-            throw new Error("Failed to restore WAL journal mode after aborted publication");
-          }
-        }
-      } catch (restoreError) {
-        const pubMsg =
-          publishError instanceof Error ? publishError.message : String(publishError);
-        const restMsg =
-          restoreError instanceof Error ? restoreError.message : String(restoreError);
-        throw new Error(`${pubMsg} (also failed to restore WAL mode: ${restMsg})`, {
-          cause: publishError,
-        });
+        throw restoreWalModeAfterFailure(existingDb, switchedFromWal, publishError);
       } finally {
         existingDb.close();
         existingDb = null;

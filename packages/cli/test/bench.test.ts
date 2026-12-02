@@ -1195,6 +1195,95 @@ describe("PR #4 sf6 rebuild command", () => {
         phasesConfigPath,
       }),
     ).rejects.toThrow(/overlap/);
+
+    // 10. Same-process lock failure does not drop an active POSIX fcntl lock held in this process
+    const inProcDbPath = join(dir, "inproc-lock.db");
+    const inProcLockPath = `${inProcDbPath}.rebuild.lock`;
+    const inProcHolder = new Database(inProcLockPath, { create: true });
+    inProcHolder.exec(
+      "PRAGMA busy_timeout = 0; PRAGMA journal_mode = DELETE; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;",
+    );
+    try {
+      await expect(
+        rebuildDatabase({
+          dbPath: inProcDbPath,
+          archiveDir: emptyArchiveDir,
+          notesPath: join(dir, "missing-notes.json"),
+          phasesConfigPath,
+        }),
+      ).rejects.toThrow(/already in progress/);
+
+      const probe = Bun.spawnSync(
+        [
+          "bun",
+          "-e",
+          `
+            import { Database } from "bun:sqlite";
+            const db = new Database(${JSON.stringify(inProcLockPath)});
+            db.exec("PRAGMA busy_timeout = 0;");
+            try {
+              db.exec("BEGIN EXCLUSIVE;");
+              console.log("UNEXPECTED_ACQUIRE");
+            } catch (err) {
+              console.log(err instanceof Error ? err.message : String(err));
+            } finally {
+              db.close();
+            }
+          `,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect(new TextDecoder().decode(probe.stdout).toLowerCase()).toContain("locked");
+    } finally {
+      try {
+        inProcHolder.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback errors on cleanup.
+      }
+      inProcHolder.close();
+    }
+
+    // 11. Post-switch quiesce failure (e.g. busy BEGIN EXCLUSIVE) restores WAL mode
+    await expect(
+      publishStagedDatabase({
+        stagingDbPath: walStagingPath,
+        resolvedDbPath: walDbPath,
+        dbPath: walDbPath,
+        existingMode: 0o600,
+        afterJournalSwitchFn: () => {
+          throw new Error("database is locked");
+        },
+      }),
+    ).rejects.toThrow(/in use by another connection/);
+
+    const afterQuiesceFailDb = new Database(walDbPath);
+    try {
+      const modeRow = afterQuiesceFailDb
+        .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
+        .get();
+      expect(modeRow?.journal_mode.toLowerCase()).toBe("wal");
+      const rowCount = afterQuiesceFailDb
+        .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches")
+        .get();
+      expect(rowCount?.c).toBe(1);
+    } finally {
+      afterQuiesceFailDb.close();
+    }
+
+    // 12. Reject concurrent destination creation when existingMode was null at lock start
+    const raceDbPath = join(dir, "race-created.db");
+    const raceStagingPath = join(dir, "race-staging.db");
+    await Bun.write(raceDbPath, "SENTINEL_DB");
+    await Bun.write(raceStagingPath, "STAGED_DB");
+    await expect(
+      publishStagedDatabase({
+        stagingDbPath: raceStagingPath,
+        resolvedDbPath: raceDbPath,
+        dbPath: raceDbPath,
+        existingMode: null,
+      }),
+    ).rejects.toThrow(/created concurrently during rebuild/);
+    expect(await Bun.file(raceDbPath).text()).toBe("SENTINEL_DB");
   });
 });
 
