@@ -165,15 +165,21 @@ export function buildManualArchiveMatch(
   }
 
   const playedAt = parsePlayedAt(input.playedAt);
+  const resolvedPhase = resolvePhaseForTimestamp(phases, playedAt);
   let phaseId = input.phaseId;
-  if (phaseId === undefined) {
-    const resolved = resolvePhaseForTimestamp(phases, playedAt);
-    if (resolved === null) {
+  if (phaseId !== undefined) {
+    if (resolvedPhase !== null && resolvedPhase.phaseId !== phaseId) {
+      throw new Error(
+        `Phase override (${phaseId}) conflicts with ${resolvedPhase.name} (${resolvedPhase.phaseId}) for timestamp ${playedAt}`,
+      );
+    }
+  } else {
+    if (resolvedPhase === null) {
       throw new Error(
         `Timestamp ${playedAt} does not fall within any configured phase; pass --phase explicitly`,
       );
     }
-    phaseId = resolved.phaseId;
+    phaseId = resolvedPhase.phaseId;
   }
 
   const hasMr = input.myMr !== undefined && input.myMr !== null;
@@ -527,8 +533,6 @@ export async function runLogCommand(
       phasesConfigPath,
       phases,
       notesPath,
-      trackedCfnId: match.my_cfn_id,
-      primaryCharId: match.my_char_id,
     });
 
     const outcomeLabel =

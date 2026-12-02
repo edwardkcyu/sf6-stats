@@ -23,6 +23,7 @@ import {
   loadPrivateNotes,
   openDatabase,
   readArchiveMatches,
+  readArchiveReplayIds,
   seedPhases,
 } from "../db";
 import { reconstructDatabase, type RatingSnapshotTiming } from "../engine";
@@ -138,41 +139,53 @@ export async function ingestArchiveMatches(
 
     let existingDbIds = getKnownReplayIds(db);
 
-    // Cold-DB hydration: if SQLite is empty but archive/*.jsonl exists, hydrate first so
-    // session clustering, FT2 sets, MR deltas, and private notes stay consistent.
-    if (existingDbIds.size === 0) {
-      const archiveFiles = await listArchiveFiles(archiveDir);
-      if (archiveFiles.length > 0) {
-        const archiveMatches = await readArchiveMatches(archiveDir);
-        if (archiveMatches.length > 0) {
-          const privateNotes = await loadPrivateNotes(notesPath);
-          reconstructDatabase(db, {
-            additionalMatches: archiveMatches,
-            trackedCfnId,
-            primaryCharId,
-            snapshotTiming: options.snapshotTiming,
-            allowDropUnmatchedSessionNotes: options.allowDropUnmatchedSessionNotes,
-          });
-          applyPrivateNotesToDatabase(db, privateNotes);
-          existingDbIds = getKnownReplayIds(db);
-        }
+    const existingArchiveIds = new Set<string>();
+    const archiveFiles = await listArchiveFiles(archiveDir);
+    for (const filePath of archiveFiles) {
+      const ids = await readArchiveReplayIds(filePath);
+      for (const id of ids) {
+        existingArchiveIds.add(id);
       }
     }
 
-    const unseenMatches: ArchiveMatch[] = [];
+    // Cold-DB hydration: if SQLite is empty but archive/*.jsonl exists, hydrate first so
+    // session clustering, FT2 sets, MR deltas, and private notes stay consistent.
+    if (existingDbIds.size === 0 && archiveFiles.length > 0) {
+      const archiveMatches = await readArchiveMatches(archiveDir);
+      if (archiveMatches.length > 0) {
+        const privateNotes = await loadPrivateNotes(notesPath);
+        reconstructDatabase(db, {
+          additionalMatches: archiveMatches,
+          trackedCfnId,
+          primaryCharId,
+          snapshotTiming: options.snapshotTiming,
+          allowDropUnmatchedSessionNotes: options.allowDropUnmatchedSessionNotes,
+        });
+        applyPrivateNotesToDatabase(db, privateNotes);
+        existingDbIds = getKnownReplayIds(db);
+      }
+    }
+
+    const unseenDbMatches: ArchiveMatch[] = [];
+    const unseenArchiveMatches: ArchiveMatch[] = [];
     let dbDuplicates = 0;
 
     for (const match of uniqueBatch) {
-      if (existingDbIds.has(match.replay_id)) {
+      const inDb = existingDbIds.has(match.replay_id);
+      const inArchive = existingArchiveIds.has(match.replay_id);
+      if (inDb) {
         dbDuplicates += 1;
-        continue;
+      } else {
+        unseenDbMatches.push(match);
       }
-      unseenMatches.push(match);
+      if (!inArchive) {
+        unseenArchiveMatches.push(match);
+      }
     }
 
     const duplicateCount = intraBatchDuplicates + dbDuplicates;
 
-    if (unseenMatches.length === 0) {
+    if (unseenDbMatches.length === 0 && unseenArchiveMatches.length === 0) {
       const counts = getDatabaseCounts(db);
       return {
         receivedCount: matches.length,
@@ -189,31 +202,44 @@ export async function ingestArchiveMatches(
       };
     }
 
-    const reconstructed = reconstructDatabase(db, {
-      additionalMatches: unseenMatches,
-      trackedCfnId,
-      primaryCharId,
-      snapshotTiming: options.snapshotTiming,
-      allowDropUnmatchedSessionNotes: options.allowDropUnmatchedSessionNotes,
-    });
+    const counts =
+      unseenDbMatches.length > 0
+        ? (() => {
+            const reconstructed = reconstructDatabase(db, {
+              additionalMatches: unseenDbMatches,
+              trackedCfnId,
+              primaryCharId,
+              snapshotTiming: options.snapshotTiming,
+              allowDropUnmatchedSessionNotes: options.allowDropUnmatchedSessionNotes,
+            });
+            return {
+              totalMatches: reconstructed.matchesCount,
+              sessionsCount: reconstructed.sessionsCount,
+              setsCount: reconstructed.setsCount,
+            };
+          })()
+        : getDatabaseCounts(db);
 
-    const archiveResult = await appendMatchesToArchive(unseenMatches, {
-      archiveDir,
-      knownReplayIds: existingDbIds,
-    });
+    const archiveResult =
+      unseenArchiveMatches.length > 0
+        ? await appendMatchesToArchive(unseenArchiveMatches, {
+            archiveDir,
+            knownReplayIds: existingArchiveIds,
+          })
+        : { appendedCount: 0, filesWritten: [] as string[] };
 
     return {
       receivedCount: matches.length,
       normalizedCount: matches.length,
       skippedNonRanked: 0,
       skippedOtherPlayer: 0,
-      insertedCount: unseenMatches.length,
+      insertedCount: unseenDbMatches.length,
       duplicateCount,
       archivedCount: archiveResult.appendedCount,
       archiveFilesWritten: archiveResult.filesWritten,
-      totalMatches: reconstructed.matchesCount,
-      sessionsCount: reconstructed.sessionsCount,
-      setsCount: reconstructed.setsCount,
+      totalMatches: counts.totalMatches,
+      sessionsCount: counts.sessionsCount,
+      setsCount: counts.setsCount,
     };
   } finally {
     if (ownsDb) {
@@ -536,30 +562,39 @@ export function watchInbox(options: WatchInboxOptions = {}): InboxWatcherHandle 
       return;
     }
 
-    if (processInitial) {
-      const initial = await ingestInbox(options);
-      for (const outcome of initial.outcomes) {
-        if (outcome.ok && options.moveProcessed !== true) {
-          try {
-            const st = await stat(outcome.filePath);
-            processedSignatures.set(basename(outcome.filePath), `${st.mtimeMs}:${st.size}`);
-          } catch {
-            // Ignore if removed externally.
-          }
-        }
-        options.onIngest?.(outcome);
-      }
-    }
-
-    if (closed) {
-      return;
-    }
-
+    // Register watcher before the initial scan so file drops during backlog import are queued.
     watcher = watch(inboxDir, (_eventType, fileName) => {
       if (typeof fileName === "string") {
         scheduleFile(fileName);
       }
     });
+
+    if (processInitial) {
+      await new Promise<void>((resolve, reject) => {
+        enqueue(async () => {
+          try {
+            const initial = await ingestInbox(options);
+            for (const outcome of initial.outcomes) {
+              if (outcome.ok && options.moveProcessed !== true) {
+                try {
+                  const st = await stat(outcome.filePath);
+                  processedSignatures.set(
+                    basename(outcome.filePath),
+                    `${st.mtimeMs}:${st.size}`,
+                  );
+                } catch {
+                  // Ignore if removed externally.
+                }
+              }
+              options.onIngest?.(outcome);
+            }
+            resolve();
+          } catch (error) {
+            reject(error);
+          }
+        });
+      });
+    }
   })();
 
   const close = (): void => {

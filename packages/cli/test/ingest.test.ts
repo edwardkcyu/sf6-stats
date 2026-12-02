@@ -617,6 +617,107 @@ describe("Manual sf6 log & CLI dispatch", () => {
     ]);
     expect(badExit).toBe(1);
 
+    // Reject conflicting --phase override for timestamp inside Phase 14
+    const conflictPhaseExit = await runCli([
+      "log",
+      "--result",
+      "win",
+      "--opp-char",
+      "ken",
+      "--opp-cfn",
+      "2948103741",
+      "--mr",
+      "1684",
+      "--played-at",
+      "1795730400",
+      "--phase",
+      "13",
+      "--db",
+      dbPath,
+      "--archive",
+      archiveDir,
+      "--phases",
+      phasesPath,
+      "--notes",
+      notesPath,
+    ]);
+    expect(conflictPhaseExit).toBe(1);
+
+    // Logging an alternate character keeps primary Ryu phase watermarks intact
+    const altCharExit = await runCli([
+      "log",
+      "--char",
+      "ken",
+      "--result",
+      "loss",
+      "--opp-char",
+      "luke",
+      "--opp-cfn",
+      "444555666",
+      "--mr",
+      "1520",
+      "--played-at",
+      "1795731000",
+      "--replay-id",
+      "MANUAL_ALT_KEN",
+      "--db",
+      dbPath,
+      "--archive",
+      archiveDir,
+      "--phases",
+      phasesPath,
+      "--notes",
+      notesPath,
+    ]);
+    expect(altCharExit).toBe(0);
+
+    const db = openDatabase({ path: dbPath });
+    try {
+      const wm = db
+        .query<{ starting_mr: number | null; ending_mr: number | null }, [number]>(
+          "SELECT starting_mr, ending_mr FROM phases WHERE phase_id = ?1",
+        )
+        .get(14);
+      expect(wm?.starting_mr).toBe(1684);
+      expect(wm?.ending_mr).toBe(1695);
+    } finally {
+      db.close();
+    }
+
+    // Retry archive repair when SQLite already has a replay missing from phase_XX.jsonl
+    const phase14Path = join(archiveDir, "phase_14.jsonl");
+    const lines = (await Bun.file(phase14Path).text()).trim().split("\n");
+    await Bun.write(phase14Path, `${lines.slice(0, -1).join("\n")}\n`);
+    expect(await readArchiveMatches(archiveDir)).toHaveLength(3);
+
+    const repairRes = await runCli([
+      "log",
+      "--char",
+      "ken",
+      "--result",
+      "loss",
+      "--opp-char",
+      "luke",
+      "--opp-cfn",
+      "444555666",
+      "--mr",
+      "1520",
+      "--played-at",
+      "1795731000",
+      "--replay-id",
+      "MANUAL_ALT_KEN",
+      "--db",
+      dbPath,
+      "--archive",
+      archiveDir,
+      "--phases",
+      phasesPath,
+      "--notes",
+      notesPath,
+    ]);
+    expect(repairRes).toBe(0);
+    expect(await readArchiveMatches(archiveDir)).toHaveLength(4);
+
     const helpExit = await runCli(["--help"]);
     expect(helpExit).toBe(0);
   });
