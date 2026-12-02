@@ -21,5 +21,7 @@ dist/
 data/sf6_stats.db
 data/sf6_stats.db-wal
 data/sf6_stats.db-shm
+*.rebuild.lock
+*.rebuild.lock-journal
 data/inbox/
 data/private/

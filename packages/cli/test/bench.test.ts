@@ -234,7 +234,7 @@ describe("PR #4 sf6 rebuild command", () => {
     const phase13Before = await Bun.file(getPhaseArchivePath(13, archiveDir)).text();
 
     const expectedSess1Id = computeSessionId(firstSessionOpener);
-    expect(expectedSess1Id).toMatch(/^sess_\d{8}_\d{4}_[0-9a-f]{6}$/);
+    expect(expectedSess1Id).toMatch(/^sess_\d{8}_\d{4}_[0-9a-f]{12}$/);
 
     await mkdir(join(dir, "private"), { recursive: true });
     await Bun.write(
@@ -1072,7 +1072,7 @@ describe("PR #4 sf6 rebuild command", () => {
     });
     expect((await stat(permDbPath)).mode & 0o777).toBe(0o600);
 
-    // 7. Restore WAL journal mode if rename fails after pre-publication quiesce
+    // 7. Hold exclusive quiesce through renameFn, verify switch to DELETE, and restore WAL on failure
     const walDbPath = join(dir, "wal-restore.db");
     const walStagingPath = join(dir, "wal-staging.db");
     await rebuildDatabase({
@@ -1087,6 +1087,8 @@ describe("PR #4 sf6 rebuild command", () => {
       notesPath: join(dir, "missing-notes.json"),
       phasesConfigPath,
     });
+    let sawExclusiveLockDuringRename = false;
+    let sawDeleteHeaderDuringRename = false;
     await expect(
       publishStagedDatabase({
         stagingDbPath: walStagingPath,
@@ -1094,10 +1096,27 @@ describe("PR #4 sf6 rebuild command", () => {
         dbPath: walDbPath,
         existingMode: 0o600,
         renameFn: async () => {
+          const intruder = new Database(walDbPath);
+          try {
+            intruder.exec("PRAGMA busy_timeout = 0;");
+            intruder.query("SELECT COUNT(*) AS c FROM matches").get();
+          } catch {
+            sawExclusiveLockDuringRename = true;
+          } finally {
+            intruder.close();
+          }
+          // SQLite header bytes 18..19 indicate DELETE mode (1, 1) vs WAL mode (2, 2).
+          const headerBytes = new Uint8Array(await Bun.file(walDbPath).slice(18, 20).arrayBuffer());
+          sawDeleteHeaderDuringRename =
+            headerBytes[0] === 1 &&
+            headerBytes[1] === 1 &&
+            !(await Bun.file(`${walDbPath}-wal`).exists());
           throw new Error("simulated rename failure");
         },
       }),
     ).rejects.toThrow(/simulated rename failure/);
+    expect(sawExclusiveLockDuringRename).toBe(true);
+    expect(sawDeleteHeaderDuringRename).toBe(true);
 
     const restoredWalDb = new Database(walDbPath);
     try {
@@ -1105,26 +1124,37 @@ describe("PR #4 sf6 rebuild command", () => {
         .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
         .get();
       expect(modeRow?.journal_mode.toLowerCase()).toBe("wal");
+      const rowCount = restoredWalDb
+        .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches")
+        .get();
+      expect(rowCount?.c).toBe(1);
     } finally {
       restoredWalDb.close();
     }
 
-    // 8. Abandoned lock recovery (dead PID) vs live lock rejection (active PID)
+    // 8. OS-scoped rebuild lock blocks concurrent rebuilds and releases automatically on SIGKILL
     const lockDbPath = join(dir, "lock-test.db");
     const lockFilePath = `${lockDbPath}.rebuild.lock`;
-    const deadProc = Bun.spawn(["true"]);
-    await deadProc.exited;
-    await Bun.write(lockFilePath, JSON.stringify({ pid: deadProc.pid, createdAt: 1 }));
-    const recoveredResult = await rebuildDatabase({
-      dbPath: lockDbPath,
-      archiveDir: emptyArchiveDir,
-      notesPath: join(dir, "missing-notes.json"),
-      phasesConfigPath,
-    });
-    expect(recoveredResult.phasesSeeded).toBe(15);
-
-    await Bun.write(lockFilePath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+    const lockHolder = Bun.spawn(
+      [
+        "bun",
+        "-e",
+        `
+          import { Database } from "bun:sqlite";
+          const db = new Database(${JSON.stringify(lockFilePath)}, { create: true });
+          db.exec("PRAGMA busy_timeout = 0; PRAGMA journal_mode = DELETE; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
+          console.log("LOCKED");
+          await new Promise(() => {});
+        `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
     try {
+      const reader = lockHolder.stdout.getReader();
+      const chunk = await reader.read();
+      reader.releaseLock();
+      expect(new TextDecoder().decode(chunk.value).trim()).toBe("LOCKED");
+
       await expect(
         rebuildDatabase({
           dbPath: lockDbPath,
@@ -1133,8 +1163,20 @@ describe("PR #4 sf6 rebuild command", () => {
           phasesConfigPath,
         }),
       ).rejects.toThrow(/already in progress/);
+
+      lockHolder.kill(9);
+      await lockHolder.exited;
+
+      const afterSigkill = await rebuildDatabase({
+        dbPath: lockDbPath,
+        archiveDir: emptyArchiveDir,
+        notesPath: join(dir, "missing-notes.json"),
+        phasesConfigPath,
+      });
+      expect(afterSigkill.phasesSeeded).toBe(15);
     } finally {
-      await rm(lockFilePath, { force: true });
+      lockHolder.kill(9);
+      await lockHolder.exited.catch(() => {});
     }
 
     // 9. Reject trailing path separator on --db and overlap on ..foo.db inside archiveDir

@@ -130,13 +130,10 @@ function formatSessionUtcPrefix(playedAtSec: number): string {
 }
 
 /**
- * Computes a backfill-stable, deterministic `session_id` anchored on the session's
+ * Computes a pure, backfill-stable `session_id` anchored on the session's
  * first match (`sess_YYYYMMDD_HHMM_<hash>` per spec Section 6.2).
  */
-export function computeSessionId(
-  firstMatch: ArchiveMatch,
-  usedSessionIds?: ReadonlySet<string>,
-): string {
+export function computeSessionId(firstMatch: ArchiveMatch): string {
   const prefix = formatSessionUtcPrefix(firstMatch.played_at);
   const anchor = [
     firstMatch.my_cfn_id,
@@ -146,15 +143,7 @@ export function computeSessionId(
     firstMatch.replay_id,
   ].join("|");
   const digest = new Bun.CryptoHasher("sha256").update(anchor).digest("hex");
-
-  for (let len = 6; len <= digest.length; len += 4) {
-    const candidate = `${prefix}_${digest.slice(0, len)}`;
-    if (!usedSessionIds?.has(candidate)) {
-      return candidate;
-    }
-  }
-
-  return `${prefix}_${digest}_${firstMatch.replay_id}`;
+  return `${prefix}_${digest.slice(0, 12)}`;
 }
 
 function classifySetOutcome(set: SetAggregate): SetOutcome {
@@ -284,7 +273,10 @@ function reconstructArchiveState(
       match.played_at - state.session.endedAt > SESSION_GAP_SECONDS;
 
     if (needsNewSession || state === undefined) {
-      const sessionId = computeSessionId(match, usedSessionIds);
+      const sessionId = computeSessionId(match);
+      if (usedSessionIds.has(sessionId)) {
+        throw new Error(`Deterministic session ID collision detected for ${sessionId}`);
+      }
       usedSessionIds.add(sessionId);
       const newSession: SessionAggregate = {
         sessionId,
@@ -885,60 +877,39 @@ async function safeRemoveCleanupPath(
   }
 }
 
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return false;
-  }
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "EPERM";
-  }
-}
+async function acquireRebuildLock(lockPath: string): Promise<Database> {
+  // Ensure the lock file exists as owner-only before obtaining the OS kernel fcntl lock.
+  const handle = await open(lockPath, fsConstants.O_CREAT | fsConstants.O_RDWR, 0o600);
+  await handle.close();
 
-async function tryCreateLockFile(lockPath: string): Promise<boolean> {
+  const lockDb = new Database(lockPath, { create: true });
   try {
-    const handle = await open(
-      lockPath,
-      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
-      0o600,
-    );
-    try {
-      await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }), "utf8");
-    } finally {
-      await handle.close();
-    }
-    return true;
+    lockDb.exec("PRAGMA busy_timeout = 0;");
+    lockDb.exec("PRAGMA journal_mode = DELETE;");
+    lockDb.exec("PRAGMA locking_mode = EXCLUSIVE;");
+    lockDb.exec("BEGIN EXCLUSIVE;");
+    return lockDb;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      return false;
+    lockDb.close();
+    const message =
+      error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (message.includes("locked") || message.includes("busy")) {
+      throw new Error(`Rebuild already in progress (lock held at ${lockPath})`, {
+        cause: error,
+      });
     }
     throw error;
   }
 }
 
-async function acquireRebuildLock(lockPath: string): Promise<void> {
-  if (await tryCreateLockFile(lockPath)) {
-    return;
-  }
-
-  // Recover only if the lockfile records an explicit PID that is no longer running.
+function releaseRebuildLock(lockDb: Database): void {
   try {
-    const raw = await Bun.file(lockPath).text();
-    const parsed = JSON.parse(raw) as { pid?: unknown };
-    if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && !isPidAlive(parsed.pid)) {
-      await rm(lockPath, { force: true });
-      if (await tryCreateLockFile(lockPath)) {
-        return;
-      }
-    }
+    lockDb.exec("ROLLBACK;");
   } catch {
-    // Unparseable or vanished lockfile falls through to active-lock rejection unless reclaimed.
+    // Ignore rollback error if transaction was already closed.
+  } finally {
+    lockDb.close();
   }
-
-  throw new Error(`Rebuild already in progress (lock exists at ${lockPath})`);
 }
 
 async function prepareRebuildData(params: {
@@ -971,8 +942,8 @@ async function prepareRebuildData(params: {
 }
 
 /**
- * Verifies exclusive destination quiesce, removes stale pre-rename sidecars, and atomically
- * swaps `stagingDbPath` over `resolvedDbPath`, restoring WAL mode if publication fails.
+ * Quiesces the existing destination database, holds an exclusive SQLite lock through `rename()`,
+ * clears stale pre-rename sidecars, and restores WAL mode on the original inode if publication fails.
  */
 export async function publishStagedDatabase(params: {
   stagingDbPath: string;
@@ -982,24 +953,29 @@ export async function publishStagedDatabase(params: {
   renameFn?: (from: string, to: string) => Promise<void>;
 }): Promise<void> {
   const { stagingDbPath, resolvedDbPath, dbPath, existingMode, renameFn = rename } = params;
+  let existingDb: Database | null = null;
   let switchedFromWal = false;
 
   if (existingMode !== null) {
-    const existingDb = new Database(resolvedDbPath);
+    const candidateDb = new Database(resolvedDbPath);
     try {
-      existingDb.exec("PRAGMA busy_timeout = 0;");
-      const modeRow = existingDb
+      candidateDb.exec("PRAGMA busy_timeout = 0;");
+      const modeRow = candidateDb
         .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
         .get();
       const previousMode = modeRow?.journal_mode.toLowerCase();
-      existingDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      candidateDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
       if (previousMode === "wal") {
-        const switchedRow = existingDb
+        const switchedRow = candidateDb
           .query<{ journal_mode: string }, []>("PRAGMA journal_mode = DELETE")
           .get();
         switchedFromWal = switchedRow?.journal_mode.toLowerCase() !== "wal";
       }
+      candidateDb.exec("PRAGMA locking_mode = EXCLUSIVE;");
+      candidateDb.exec("BEGIN EXCLUSIVE;");
+      existingDb = candidateDb;
     } catch (error) {
+      candidateDb.close();
       const message =
         error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
       if (message.includes("locked") || message.includes("busy")) {
@@ -1010,8 +986,7 @@ export async function publishStagedDatabase(params: {
       if (!message.includes("not a database") && !message.includes("malformed")) {
         throw error;
       }
-    } finally {
-      existingDb.close();
+      switchedFromWal = false;
     }
   }
 
@@ -1022,14 +997,21 @@ export async function publishStagedDatabase(params: {
     ]);
     await renameFn(stagingDbPath, resolvedDbPath);
   } catch (publishError) {
-    if (switchedFromWal) {
-      const restoreDb = new Database(resolvedDbPath);
+    if (existingDb !== null) {
       try {
-        const restored = restoreDb
-          .query<{ journal_mode: string }, []>("PRAGMA journal_mode = WAL")
-          .get();
-        if (restored?.journal_mode.toLowerCase() !== "wal") {
-          throw new Error("Failed to restore WAL journal mode after aborted publication");
+        try {
+          existingDb.exec("ROLLBACK;");
+        } catch {
+          // Transaction may already be inactive.
+        }
+        existingDb.exec("PRAGMA locking_mode = NORMAL;");
+        if (switchedFromWal) {
+          const restored = existingDb
+            .query<{ journal_mode: string }, []>("PRAGMA journal_mode = WAL")
+            .get();
+          if (restored?.journal_mode.toLowerCase() !== "wal") {
+            throw new Error("Failed to restore WAL journal mode after aborted publication");
+          }
         }
       } catch (restoreError) {
         const pubMsg =
@@ -1040,17 +1022,29 @@ export async function publishStagedDatabase(params: {
           cause: publishError,
         });
       } finally {
-        restoreDb.close();
+        existingDb.close();
+        existingDb = null;
       }
     }
     throw publishError;
+  } finally {
+    if (existingDb !== null) {
+      try {
+        existingDb.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback errors on closed/unlinked inode after successful swap.
+      } finally {
+        existingDb.close();
+        existingDb = null;
+      }
+    }
   }
 }
 
 /**
  * Deterministically rebuilds `sf6_stats.db` into a private sibling staging file (`0o600` or
  * existing DB permissions, restricted to owner-only when private notes apply) and atomically swaps
- * it into place under an exclusive rebuild lock.
+ * it into place under an OS-scoped exclusive rebuild lock.
  */
 export async function rebuildDatabase(options: RebuildOptions = {}): Promise<RebuildResult> {
   const startedAtMs = performance.now();
@@ -1099,7 +1093,6 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
 
   const isFileBackedDb = dbPath !== ":memory:";
   let resolvedDbPath = dbPath;
-  let existingMode: number | null = null;
 
   if (isFileBackedDb) {
     const [canonDb, canonNotes, canonPhases, canonArchive] = await Promise.all([
@@ -1116,6 +1109,7 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
       `${resolvedDbPath}-wal`,
       `${resolvedDbPath}-shm`,
       lockPath,
+      `${lockPath}-journal`,
     ]) {
       if (target === canonNotes) {
         throw new Error(`Database path (${dbPath}) cannot overlap notes path (${notesPath})`);
@@ -1137,20 +1131,6 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
       }
     }
 
-    try {
-      const dbInfo = await lstat(resolvedDbPath);
-      if (dbInfo.isDirectory()) {
-        throw new Error(`Database path is a directory: ${dbPath}`);
-      }
-      existingMode = dbInfo.mode & 0o777;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-    }
-
-    await assertPathNotDirectory(`${resolvedDbPath}-wal`, "SQLite WAL sidecar path");
-    await assertPathNotDirectory(`${resolvedDbPath}-shm`, "SQLite SHM sidecar path");
     await assertPathNotDirectory(lockPath, "Rebuild lock path");
   }
 
@@ -1200,7 +1180,7 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
   } else {
     await mkdir(dirname(resolvedDbPath), { recursive: true });
     const lockPath = `${resolvedDbPath}.rebuild.lock`;
-    await acquireRebuildLock(lockPath);
+    const lockDb = await acquireRebuildLock(lockPath);
 
     const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const stagingDbPath = join(
@@ -1210,6 +1190,23 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     let swapped = false;
 
     try {
+      // Read destination existence, permissions, and sidecar status strictly under the rebuild lock.
+      let existingMode: number | null = null;
+      try {
+        const dbInfo = await lstat(resolvedDbPath);
+        if (dbInfo.isDirectory()) {
+          throw new Error(`Database path is a directory: ${dbPath}`);
+        }
+        existingMode = dbInfo.mode & 0o777;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error;
+        }
+      }
+
+      await assertPathNotDirectory(`${resolvedDbPath}-wal`, "SQLite WAL sidecar path");
+      await assertPathNotDirectory(`${resolvedDbPath}-shm`, "SQLite SHM sidecar path");
+
       const prepared = await prepareRebuildData({
         archiveDir,
         notesPath,
@@ -1271,7 +1268,7 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
       }
       await safeRemoveCleanupPath(`${stagingDbPath}-wal`, swapped, cleanupWarnings);
       await safeRemoveCleanupPath(`${stagingDbPath}-shm`, swapped, cleanupWarnings);
-      await safeRemoveCleanupPath(lockPath, swapped, cleanupWarnings);
+      releaseRebuildLock(lockDb);
     }
   }
 
