@@ -58,6 +58,13 @@ export interface BenchmarkReport {
   failures: string[];
 }
 
+/** Threshold overrides accepted by `evaluateBenchmarkVerdict`. */
+export interface BenchmarkThresholds {
+  maxDbBytes?: number;
+  maxRebuildMs?: number;
+  maxQueryMs?: number;
+}
+
 const PHASE_START_TIMESTAMPS: Readonly<Record<number, number>> = {
   5: 1722470400,
   6: 1730419200,
@@ -115,8 +122,8 @@ export function generateSyntheticMatches(
   const matches: ArchiveMatch[] = [];
   const totalPhases = BENCH_PHASES.length;
 
-  let currentMr = 1520;
-  let currentLp = 22800;
+  const mrByChar = new Map<string, number>();
+  const lpByChar = new Map<string, number>();
   let globalIndex = 0;
 
   for (let pIdx = 0; pIdx < totalPhases && globalIndex < matchCount; pIdx += 1) {
@@ -128,9 +135,11 @@ export function generateSyntheticMatches(
       continue;
     }
 
-    // Soft MR reset at each Phase boundary (except the first Master entry)
+    // Soft MR reset at each Phase boundary applied independently per character stream
     if (pIdx > 0) {
-      currentMr = Math.round(1500 + (currentMr - 1500) * 0.3);
+      for (const [charId, mr] of mrByChar.entries()) {
+        mrByChar.set(charId, Math.round(1500 + (mr - 1500) * 0.3));
+      }
     }
 
     let cursorTime = (PHASE_START_TIMESTAMPS[phaseId] ?? 1793491200) + 120;
@@ -167,13 +176,16 @@ export function generateSyntheticMatches(
           break;
         }
 
+        let charMr = mrByChar.get(myCharId) ?? (myCharId === "ryu" ? 1520 : 1500);
+        let charLp = lpByChar.get(myCharId) ?? (myCharId === "ryu" ? 22800 : 22000);
+
         const isEarlyLp = phaseId === 5 && phaseProduced < Math.floor(targetForPhase * 0.25);
         const oppMr = isEarlyLp
           ? null
-          : Math.max(1250, Math.min(2200, currentMr + Math.round((rng() - 0.5) * 160)));
-        const oppLp = isEarlyLp ? currentLp + Math.round((rng() - 0.4) * 1200) : null;
+          : Math.max(1250, Math.min(2200, charMr + Math.round((rng() - 0.5) * 160)));
+        const oppLp = isEarlyLp ? charLp + Math.round((rng() - 0.4) * 1200) : null;
 
-        const winProb = oppMr === null ? 0.54 : 1 / (1 + 10 ** ((oppMr - currentMr) / 400));
+        const winProb = oppMr === null ? 0.54 : 1 / (1 + 10 ** ((oppMr - charMr) / 400));
         const won = rng() < winProb;
         const result: MatchResult = won ? MATCH_RESULT.WIN : MATCH_RESULT.LOSS;
 
@@ -184,10 +196,12 @@ export function generateSyntheticMatches(
         }
 
         if (isEarlyLp) {
-          currentLp = Math.max(20_000, currentLp + (won ? 50 : -40));
+          charLp = Math.max(20_000, charLp + (won ? 50 : -40));
+          lpByChar.set(myCharId, charLp);
         } else if (oppMr !== null) {
-          const delta = estimatedMrDelta(currentMr, oppMr, result);
-          currentMr = Math.max(1200, Math.min(2300, currentMr + delta));
+          const delta = estimatedMrDelta(charMr, oppMr, result);
+          charMr = Math.max(1200, Math.min(2300, charMr + delta));
+          mrByChar.set(myCharId, charMr);
         }
 
         const finishList = won
@@ -196,8 +210,8 @@ export function generateSyntheticMatches(
               "L:KO",
               "L:KO",
             ]);
-        const roundsWon = won ? 2 : rng() < 0.55 ? 1 : 0;
-        const roundsLost = won ? (rng() < 0.55 ? 1 : 0) : 2;
+        const roundsWon = finishList.filter((tag) => tag.startsWith("W:")).length;
+        const roundsLost = finishList.filter((tag) => tag.startsWith("L:")).length;
         const mySide = rng() < 0.5 ? 1 : 2;
 
         matches.push({
@@ -214,9 +228,9 @@ export function generateSyntheticMatches(
           rounds_lost: roundsLost,
           round_finishes: [...finishList],
           rating_type: isEarlyLp ? "LP" : "MR",
-          my_mr_reported: isEarlyLp ? null : currentMr,
-          my_lp_reported: isEarlyLp ? currentLp : null,
-          my_rank_code: isEarlyLp ? RANK_CODE.DIAMOND_5 : resolveMasterRankCode(currentMr),
+          my_mr_reported: isEarlyLp ? null : charMr,
+          my_lp_reported: isEarlyLp ? charLp : null,
+          my_rank_code: isEarlyLp ? RANK_CODE.DIAMOND_5 : resolveMasterRankCode(charMr),
           opp_cfn_id: oppCfnId,
           opp_name: oppName,
           opp_char_id: oppCharId,
@@ -288,7 +302,7 @@ export async function writeSyntheticArchive(
 
 interface AnalyticalQuerySpec {
   name: string;
-  targetTable: "matches" | "sets";
+  targetTables: ReadonlyArray<"matches" | "sets">;
   sql: string;
   params: Array<string | number>;
 }
@@ -301,7 +315,7 @@ function buildAnalyticalQueries(
   return [
     {
       name: "1_phase_mr_trajectory",
-      targetTable: "matches",
+      targetTables: ["matches"],
       sql: `
         SELECT played_at, my_mr_after, mr_delta
         FROM matches
@@ -312,36 +326,77 @@ function buildAnalyticalQueries(
     },
     {
       name: "2_matchup_matrix",
-      targetTable: "matches",
+      targetTables: ["matches", "sets"],
       sql: `
+        WITH match_stats AS (
+          SELECT
+            opp_char_id,
+            opp_control_type,
+            COUNT(*) AS games,
+            SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END) AS wins
+          FROM matches
+          WHERE my_char_id = ?1 AND phase_id = ?2
+          GROUP BY opp_char_id, opp_control_type
+        ),
+        set_stats AS (
+          SELECT
+            opp_char_id,
+            opp_control_type,
+            COUNT(*) AS sets_played,
+            SUM(CASE WHEN set_outcome = 'WIN' THEN 1 ELSE 0 END) AS sets_won,
+            SUM(net_mr_delta) AS net_mr
+          FROM sets
+          WHERE my_char_id = ?1 AND phase_id = ?2
+          GROUP BY opp_char_id, opp_control_type
+        )
         SELECT
-          opp_char_id,
-          opp_control_type,
-          COUNT(*) AS games,
-          SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END) AS wins
-        FROM matches
-        WHERE my_char_id = ?1 AND phase_id = ?2
-        GROUP BY opp_char_id, opp_control_type
+          m.opp_char_id,
+          m.opp_control_type,
+          m.games,
+          m.wins,
+          COALESCE(s.sets_played, 0) AS sets_played,
+          COALESCE(s.sets_won, 0) AS sets_won,
+          COALESCE(s.net_mr, 0) AS net_mr
+        FROM match_stats m
+        LEFT JOIN set_stats s
+          ON m.opp_char_id = s.opp_char_id AND m.opp_control_type = s.opp_control_type
       `,
       params: ["ryu", activePhaseId],
     },
     {
       name: "3_ft2_set_adaptation",
-      targetTable: "sets",
+      targetTables: ["matches"],
       sql: `
+        WITH set_games AS (
+          SELECT
+            set_id,
+            MAX(CASE WHEN game_in_set = 1 THEN result END) AS g1_result,
+            MAX(CASE WHEN game_in_set = 2 THEN result END) AS g2_result,
+            MAX(CASE WHEN game_in_set = 3 THEN result END) AS g3_result
+          FROM matches
+          WHERE my_char_id = ?1 AND phase_id = ?2
+          GROUP BY set_id
+        )
         SELECT
-          set_outcome,
-          COUNT(*) AS sets_played,
-          SUM(net_mr_delta) AS net_mr
-        FROM sets
-        WHERE my_char_id = ?1 AND phase_id = ?2
-        GROUP BY set_outcome
+          COUNT(CASE WHEN g1_result IS NOT NULL THEN 1 END) AS g1_games,
+          SUM(CASE WHEN g1_result = 1 THEN 1 ELSE 0 END) AS g1_wins,
+          ROUND(100.0 * SUM(CASE WHEN g1_result = 1 THEN 1 ELSE 0 END) / NULLIF(COUNT(CASE WHEN g1_result IS NOT NULL THEN 1 END), 0), 2) AS g1_win_pct,
+          COUNT(CASE WHEN g1_result = 1 AND g2_result IS NOT NULL THEN 1 END) AS g2_after_win_games,
+          SUM(CASE WHEN g1_result = 1 AND g2_result = 1 THEN 1 ELSE 0 END) AS g2_after_win_wins,
+          ROUND(100.0 * SUM(CASE WHEN g1_result = 1 AND g2_result = 1 THEN 1 ELSE 0 END) / NULLIF(COUNT(CASE WHEN g1_result = 1 AND g2_result IS NOT NULL THEN 1 END), 0), 2) AS g2_after_win_pct,
+          COUNT(CASE WHEN g1_result = 0 AND g2_result IS NOT NULL THEN 1 END) AS g2_after_loss_games,
+          SUM(CASE WHEN g1_result = 0 AND g2_result = 1 THEN 1 ELSE 0 END) AS g2_after_loss_wins,
+          ROUND(100.0 * SUM(CASE WHEN g1_result = 0 AND g2_result = 1 THEN 1 ELSE 0 END) / NULLIF(COUNT(CASE WHEN g1_result = 0 AND g2_result IS NOT NULL THEN 1 END), 0), 2) AS g2_adaptation_pct,
+          COUNT(CASE WHEN g3_result IS NOT NULL THEN 1 END) AS g3_games,
+          SUM(CASE WHEN g3_result = 1 THEN 1 ELSE 0 END) AS g3_wins,
+          ROUND(100.0 * SUM(CASE WHEN g3_result = 1 THEN 1 ELSE 0 END) / NULLIF(COUNT(CASE WHEN g3_result IS NOT NULL THEN 1 END), 0), 2) AS g3_clutch_win_pct
+        FROM set_games
       `,
       params: ["ryu", activePhaseId],
     },
     {
       name: "4_side_execution_audit",
-      targetTable: "matches",
+      targetTables: ["matches"],
       sql: `
         SELECT
           my_side,
@@ -355,7 +410,7 @@ function buildAnalyticalQueries(
     },
     {
       name: "5_round_finish_profile",
-      targetTable: "matches",
+      targetTables: ["matches"],
       sql: `
         SELECT
           COUNT(*) AS total_matches,
@@ -369,7 +424,7 @@ function buildAnalyticalQueries(
     },
     {
       name: "6_session_stamina",
-      targetTable: "matches",
+      targetTables: ["matches"],
       sql: `
         SELECT played_at, result, mr_delta
         FROM matches
@@ -380,7 +435,7 @@ function buildAnalyticalQueries(
     },
     {
       name: "7_regional_rival_lookup",
-      targetTable: "matches",
+      targetTables: ["matches"],
       sql: `
         SELECT played_at, phase_id, opp_name_snapshot, opp_char_id, result, mr_delta
         FROM matches
@@ -393,22 +448,70 @@ function buildAnalyticalQueries(
   ];
 }
 
+/** Evaluates benchmark metrics and query plans against strict DB size, rebuild, and latency budgets. */
+export function evaluateBenchmarkVerdict(
+  input: {
+    matchCount: number;
+    matchesInserted: number;
+    dbBytes: number;
+    durationMs: number;
+    queries: readonly QueryBenchmarkResult[];
+  },
+  thresholds: BenchmarkThresholds = {},
+): { passed: boolean; failures: string[] } {
+  const maxDbBytes = thresholds.maxDbBytes ?? BENCH_MAX_DB_BYTES;
+  const maxRebuildMs = thresholds.maxRebuildMs ?? BENCH_MAX_REBUILD_MS;
+  const maxQueryMs = thresholds.maxQueryMs ?? BENCH_MAX_QUERY_MS;
+
+  const failures: string[] = [];
+  if (input.matchesInserted !== input.matchCount) {
+    failures.push(
+      `Expected ${input.matchCount} rebuilt matches, got ${input.matchesInserted}`,
+    );
+  }
+  if (input.dbBytes >= maxDbBytes) {
+    failures.push(
+      `DB size ${(input.dbBytes / (1024 * 1024)).toFixed(2)} MB exceeds ${(maxDbBytes / (1024 * 1024)).toFixed(2)} MB limit`,
+    );
+  }
+  if (input.durationMs >= maxRebuildMs) {
+    failures.push(
+      `Rebuild time ${input.durationMs.toFixed(1)} ms exceeds ${maxRebuildMs} ms limit`,
+    );
+  }
+  for (const q of input.queries) {
+    if (q.hasFullTableScan || !q.usesIndex) {
+      failures.push(`Query ${q.name} did not use index (${q.queryPlan})`);
+    }
+    if (q.durationMs >= maxQueryMs) {
+      failures.push(`Query ${q.name} took ${q.durationMs.toFixed(2)} ms (>= ${maxQueryMs} ms)`);
+    }
+  }
+
+  return {
+    passed: failures.length === 0,
+    failures,
+  };
+}
+
 /**
  * Executes the full synthetic archive generation, `sf6 rebuild`, `EXPLAIN QUERY PLAN`
- * verification, and 7-query latency benchmark in an isolated workspace directory.
+ * verification, and 7-query latency benchmark inside a fresh isolated run directory.
  */
 export async function runBenchmark(options: BenchmarkOptions = {}): Promise<BenchmarkReport> {
   const matchCount = options.matchCount ?? BENCH_DEFAULT_MATCH_COUNT;
   const seed = options.seed ?? 20261202;
-  const maxDbBytes = options.maxDbBytes ?? BENCH_MAX_DB_BYTES;
-  const maxRebuildMs = options.maxRebuildMs ?? BENCH_MAX_REBUILD_MS;
-  const maxQueryMs = options.maxQueryMs ?? BENCH_MAX_QUERY_MS;
 
-  const ownTempDir = options.workDir === undefined;
-  const workDir = options.workDir ?? (await mkdtemp(join(tmpdir(), "sf6-stats-bench-")));
-  const archiveDir = join(workDir, "archive");
-  const notesPath = join(workDir, "private", "notes.json");
-  const dbPath = join(workDir, "sf6_stats.db");
+  let runDir: string;
+  if (options.workDir !== undefined) {
+    await mkdir(options.workDir, { recursive: true });
+    runDir = await mkdtemp(join(options.workDir, "bench-run-"));
+  } else {
+    runDir = await mkdtemp(join(tmpdir(), "sf6-stats-bench-"));
+  }
+  const archiveDir = join(runDir, "archive");
+  const notesPath = join(runDir, "private", "notes.json");
+  const dbPath = join(runDir, "sf6_stats.db");
 
   try {
     const genStartMs = performance.now();
@@ -417,7 +520,7 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
 
     const lastMatch = matches[matches.length - 1];
     if (lastMatch !== undefined) {
-      await mkdir(join(workDir, "private"), { recursive: true });
+      await mkdir(join(runDir, "private"), { recursive: true });
       await Bun.write(
         notesPath,
         JSON.stringify({
@@ -465,7 +568,7 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
           "SELECT session_id FROM sessions WHERE phase_id = ?1 ORDER BY matches_played DESC LIMIT 1",
         )
         .get(activePhaseId);
-      const sampleSessionId = sampleSessionRow?.session_id ?? sample?.session_id ?? "s_p14_1";
+      const sampleSessionId = sampleSessionRow?.session_id ?? sample?.session_id ?? "sess_fallback";
       const topRivalRow = db
         .query<{ opp_cfn_id: number }, []>(
           "SELECT opp_cfn_id FROM matches GROUP BY opp_cfn_id ORDER BY COUNT(*) DESC LIMIT 1",
@@ -480,8 +583,12 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
           .query<{ detail: string }, Array<string | number>>(`EXPLAIN QUERY PLAN ${spec.sql}`)
           .all(...spec.params);
         const queryPlan = planRows.map((row) => row.detail).join(" | ");
-        const usesIndex = queryPlan.includes(`SEARCH ${spec.targetTable} USING`);
-        const hasFullTableScan = queryPlan.includes(`SCAN ${spec.targetTable}`);
+        const usesIndex = spec.targetTables.every((table) =>
+          new RegExp(`\\bSEARCH ${table} USING\\b`).test(queryPlan),
+        );
+        const hasFullTableScan = spec.targetTables.some((table) =>
+          new RegExp(`\\bSCAN ${table}\\b`).test(queryPlan),
+        );
 
         const stmt = db.query<Record<string, unknown>, Array<string | number>>(spec.sql);
         const t0 = performance.now();
@@ -501,42 +608,32 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
       db.close();
     }
 
-    const failures: string[] = [];
-    if (rebuild.matchesInserted !== matchCount) {
-      failures.push(
-        `Expected ${matchCount} rebuilt matches, got ${rebuild.matchesInserted}`,
-      );
-    }
-    if (rebuild.dbBytes >= maxDbBytes) {
-      failures.push(
-        `DB size ${(rebuild.dbBytes / (1024 * 1024)).toFixed(2)} MB exceeds ${(maxDbBytes / (1024 * 1024)).toFixed(2)} MB limit`,
-      );
-    }
-    if (rebuild.durationMs >= maxRebuildMs) {
-      failures.push(
-        `Rebuild time ${rebuild.durationMs.toFixed(1)} ms exceeds ${maxRebuildMs} ms limit`,
-      );
-    }
-    for (const q of queries) {
-      if (q.hasFullTableScan || !q.usesIndex) {
-        failures.push(`Query ${q.name} did not use index (${q.queryPlan})`);
-      }
-      if (q.durationMs >= maxQueryMs) {
-        failures.push(`Query ${q.name} took ${q.durationMs.toFixed(2)} ms (>= ${maxQueryMs} ms)`);
-      }
-    }
+    const verdict = evaluateBenchmarkVerdict(
+      {
+        matchCount,
+        matchesInserted: rebuild.matchesInserted,
+        dbBytes: rebuild.dbBytes,
+        durationMs: rebuild.durationMs,
+        queries,
+      },
+      {
+        maxDbBytes: options.maxDbBytes,
+        maxRebuildMs: options.maxRebuildMs,
+        maxQueryMs: options.maxQueryMs,
+      },
+    );
 
     return {
       matchCount,
       generateMs,
       rebuild,
       queries,
-      passed: failures.length === 0,
-      failures,
+      passed: verdict.passed,
+      failures: verdict.failures,
     };
   } finally {
-    if (ownTempDir && options.keepArtifacts !== true) {
-      await rm(workDir, { recursive: true, force: true });
+    if (options.keepArtifacts !== true) {
+      await rm(runDir, { recursive: true, force: true });
     }
   }
 }
@@ -550,8 +647,12 @@ export async function runBench100kCommand(args: readonly string[]): Promise<numb
     const value = args[i + 1];
     switch (flag) {
       case "--count": {
+        if (value === undefined || !/^\d+$/.test(value)) {
+          console.error(`Invalid --count value: ${String(value)}`);
+          return 1;
+        }
         const parsed = Number(value);
-        if (value === undefined || !Number.isInteger(parsed) || parsed < 0) {
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
           console.error(`Invalid --count value: ${String(value)}`);
           return 1;
         }
@@ -560,8 +661,12 @@ export async function runBench100kCommand(args: readonly string[]): Promise<numb
         break;
       }
       case "--seed": {
+        if (value === undefined || !/^-?\d+$/.test(value)) {
+          console.error(`Invalid --seed value: ${String(value)}`);
+          return 1;
+        }
         const parsed = Number(value);
-        if (value === undefined || !Number.isInteger(parsed)) {
+        if (!Number.isSafeInteger(parsed)) {
           console.error(`Invalid --seed value: ${String(value)}`);
           return 1;
         }
@@ -592,6 +697,10 @@ export async function runBench100kCommand(args: readonly string[]): Promise<numb
     console.log(
       `  [${status}] ${q.name.padEnd(26)} ${q.durationMs.toFixed(2).padStart(6)} ms | rows=${String(q.rowCount).padStart(5)} | ${q.queryPlan}`,
     );
+  }
+
+  if (options.keepArtifacts === true) {
+    console.log(`Retained artifacts: ${report.rebuild.dbPath}`);
   }
 
   if (!report.passed) {

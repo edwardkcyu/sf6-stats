@@ -29,7 +29,6 @@ function formatHelp(player: PlayerConfig): string {
 
 /** Runs the sf6 CLI entrypoint and returns a POSIX exit code. */
 export async function runCli(args: readonly string[]): Promise<number> {
-  const player = await loadPlayerConfig();
   const cmd = args[0];
 
   if (cmd === "rebuild") {
@@ -41,6 +40,7 @@ export async function runCli(args: readonly string[]): Promise<number> {
   }
 
   if (cmd === "--version" || cmd === "-v") {
+    const player = await loadPlayerConfig();
     console.log(
       `sf6-stats v${SF6_STATS_VERSION} (CFN ${player.cfnId}, main: ${player.mainChar})`,
     );
@@ -48,6 +48,7 @@ export async function runCli(args: readonly string[]): Promise<number> {
   }
 
   if (cmd === undefined || cmd === "--help" || cmd === "-h") {
+    const player = await loadPlayerConfig();
     console.log(formatHelp(player));
     return 0;
   }

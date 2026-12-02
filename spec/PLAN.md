@@ -422,7 +422,7 @@ sequenceDiagram
      - `opp_cfn_id === prev.opp_cfn_id`
      - `my_char_id === prev.my_char_id && opp_char_id === prev.opp_char_id`
      - `played_at - prev.played_at <= 600` seconds (10 minutes)
-     - Current set has not already reached 2 game wins for either player (`games_won < 2 && games_lost < 2`).
+     - Current set has not already reached 2 game wins for either player and has fewer than 3 games recorded (`games_won < 2 && games_lost < 2 && games_count < 3`, matching `CHECK (game_in_set IN (1, 2, 3))`).
    - **Outcome Classification**:
      - `WIN`: `games_won === 2`
      - `LOSS`: `games_lost === 2`
