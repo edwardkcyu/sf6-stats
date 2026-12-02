@@ -925,4 +925,41 @@ describe("engine/reconstruct.ts", () => {
       db.close();
     }
   });
+
+  test("rejects pre-match override on legacy unmarked (user_version=0) post-match DB and stamps user_version=1", async () => {
+    const phases = await loadPhaseDefinitions();
+    const db = openDatabase({ path: ":memory:", applySchema: true });
+
+    try {
+      seedPhases(db, phases);
+      const t0 = 1785630000;
+      const g1 = makeMatch({ replay_id: "LEG_1", played_at: t0, phase_id: 13, my_mr_reported: 1600 });
+      const g2 = makeMatch({ replay_id: "LEG_2", played_at: t0 + 180, phase_id: 13, my_mr_reported: 1608 });
+
+      reconstructDatabase(db, { additionalMatches: [g1, g2] });
+      // Simulate legacy DB written before PRAGMA user_version tracking
+      db.exec("PRAGMA user_version = 0;");
+
+      expect(() =>
+        reconstructDatabase(db, { snapshotTiming: "pre-match" }),
+      ).toThrow(/snapshotTiming='pre-match'/);
+
+      // Existing rows remain untouched
+      const rowsAfterReject = db
+        .query<{ replay_id: string; my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null }, []>(
+          "SELECT replay_id, my_mr_before, my_mr_after, mr_delta FROM matches ORDER BY played_at ASC",
+        )
+        .all();
+      expect(rowsAfterReject).toEqual([
+        { replay_id: "LEG_1", my_mr_before: null, my_mr_after: 1600, mr_delta: null },
+        { replay_id: "LEG_2", my_mr_before: 1600, my_mr_after: 1608, mr_delta: 8 },
+      ]);
+
+      // Compatible default/post-match call succeeds and stamps user_version = 1
+      reconstructDatabase(db);
+      expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
 });

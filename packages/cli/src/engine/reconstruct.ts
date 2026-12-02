@@ -422,7 +422,7 @@ function writeStoredSnapshotTiming(db: Database, timing: RatingSnapshotTiming): 
 }
 
 function inferTimingFromExistingRows(db: Database): RatingSnapshotTiming | null {
-  const row = db
+  const preMatchRow = db
     .query<{ found: number }, []>(
       `SELECT 1 AS found
        FROM matches
@@ -431,7 +431,20 @@ function inferTimingFromExistingRows(db: Database): RatingSnapshotTiming | null 
        LIMIT 1`,
     )
     .get();
-  return row !== null ? "pre-match" : null;
+  if (preMatchRow !== null) {
+    return "pre-match";
+  }
+
+  const postMatchRow = db
+    .query<{ found: number }, []>(
+      `SELECT 1 AS found
+       FROM matches
+       WHERE (my_mr_before IS NULL AND my_mr_after IS NOT NULL)
+          OR (my_lp_before IS NULL AND my_lp_after IS NOT NULL)
+       LIMIT 1`,
+    )
+    .get();
+  return postMatchRow !== null ? "post-match" : null;
 }
 
 /**
@@ -608,23 +621,22 @@ export function reconstructDatabase(
     const existingCount =
       db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches").get()?.c ?? 0;
     const storedTiming = readStoredSnapshotTiming(db);
+    const existingTiming =
+      storedTiming ?? (existingCount > 0 ? inferTimingFromExistingRows(db) : null);
 
     if (
       existingCount > 0 &&
-      storedTiming !== null &&
+      existingTiming !== null &&
       options.snapshotTiming !== undefined &&
-      options.snapshotTiming !== storedTiming
+      options.snapshotTiming !== existingTiming
     ) {
       throw new Error(
-        `Cannot reconstruct live database with snapshotTiming='${options.snapshotTiming}' when existing rows were written with '${storedTiming}'; run 'sf6 rebuild' from archive to change timing.`,
+        `Cannot reconstruct live database with snapshotTiming='${options.snapshotTiming}' when existing rows were written with '${existingTiming}'; run 'sf6 rebuild' from archive to change timing.`,
       );
     }
 
     const effectiveTiming: RatingSnapshotTiming =
-      options.snapshotTiming ??
-      storedTiming ??
-      (existingCount > 0 ? inferTimingFromExistingRows(db) : null) ??
-      "post-match";
+      options.snapshotTiming ?? existingTiming ?? "post-match";
 
     const snapshotNotes = snapshotPrivateNotesFromDatabase(db);
     const existingMatches = readExistingMatchesFromDatabase(db, effectiveTiming);
