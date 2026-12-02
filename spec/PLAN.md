@@ -422,7 +422,7 @@ sequenceDiagram
      - `opp_cfn_id === prev.opp_cfn_id`
      - `my_char_id === prev.my_char_id && opp_char_id === prev.opp_char_id`
      - `played_at - prev.played_at <= 600` seconds (10 minutes)
-     - Current set has not already reached 2 game wins for either player (`games_won < 2 && games_lost < 2`).
+     - Current set has not already reached 2 game wins for either player and has fewer than 3 games recorded (`games_won < 2 && games_lost < 2 && games_count < 3`, matching `CHECK (game_in_set IN (1, 2, 3))`).
    - **Outcome Classification**:
      - `WIN`: `games_won === 2`
      - `LOSS`: `games_lost === 2`
@@ -562,14 +562,14 @@ flowchart LR
 
 ### Implementation Progress Tracker
 
-> **Spec Progress**: 2 / 12 PRs merged (PR #3 in review) · Last updated: 2026-12-02
+> **Spec Progress**: 3 / 12 PRs merged (PR #4 in review) · Last updated: 2026-12-02
 
 | PR | Phase | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PR #1 | Phase 1 | `chore: bootstrap Bun workspace, configs, and GitHub Actions CI` | ✅ Done | [#1](https://github.com/edwardkcyu/sf6-stats/pull/1) (`27950da`) | Merged to `main`; Bun 1.4.5, root `tsconfig.json`, native `bun check` CI, review/triage skills. |
 | PR #2 | Phase 1 | `feat(shared): add SF6 constants, Zod schemas, and Elo math` | ✅ Done | [#2](https://github.com/edwardkcyu/sf6-stats/pull/2) (`65d72b2`) | Merged to `main`; `@sf6-stats/shared` constants, Zod v4 schemas, Elo math, `spec-status` & auto-triage skills, root `README.md`. |
-| PR #3 | Phase 1 | `feat(cli): implement bun:sqlite WAL database and JSONL archiver` | 👀 In Review | [#3](https://github.com/edwardkcyu/sf6-stats/pull/3) (`pr-03-sqlite-jsonl`) | Active worktree; `bun:sqlite` WAL client, phase JSONL archiver, private notes overlay. |
-| PR #4 | Phase 1 | `perf(cli): add sf6 rebuild command and 100k synthetic benchmark` | ⬜ Not Started | — | — |
+| PR #3 | Phase 1 | `feat(cli): implement bun:sqlite WAL database and JSONL archiver` | ✅ Done | [#3](https://github.com/edwardkcyu/sf6-stats/pull/3) (`8eeaab6`) | Merged to `main`; `bun:sqlite` WAL client, archive-wide JSONL writer/reader, private notes overlay, `packages/cli/test/db.test.ts`. |
+| PR #4 | Phase 1 | `perf(cli): add sf6 rebuild command and 100k synthetic benchmark` | 👀 In Review | [#4](https://github.com/edwardkcyu/sf6-stats/pull/4) (`pr-04-rebuild-bench100k`) | Active worktree; transactional 100k rebuild & 7-query performance benchmark. |
 | PR #5 | Phase 2 | `feat(cli): implement sessionizer, FT2 set builder, and MR delta calculator` | ⬜ Not Started | — | — |
 | PR #6 | Phase 2 | `feat(cli): add Buckler normalizer, inbox watcher, and Bun.serve() ingest server` | ⬜ Not Started | — | — |
 | PR #7 | Phase 2 | `feat(extension): build Manifest V3 Chrome extension & bookmarklet with bun build` | ⬜ Not Started | — | — |
@@ -609,7 +609,7 @@ flowchart LR
 #### PR #4: `perf(cli): add sf6 rebuild command and 100k synthetic benchmark`
 - **Scope**: ~250 LOC | **Files**: `packages/cli/src/commands/rebuild.ts`, `packages/cli/src/bench/seed100k.ts`, `test/bench.test.ts`
 - **Deliverables**:
-  - `sf6 rebuild`: drops/recreates `sf6_stats.db` inside `db.transaction()` from `data/archive/*.jsonl` + `data/private/notes.json`.
+  - `sf6 rebuild`: populates a staging SQLite database inside `db.transaction()` from `data/archive/*.jsonl` + `data/private/notes.json`, then atomically publishes it over `sf6_stats.db` via `rename()` (SQL rollback covers staging only; failures before `rename()` leave any existing DB intact, and post-rename cleanup is reported separately).
   - `sf6 bench:100k`: generates 100,000 realistic Ryu Ranked matches across multiple Phases and benchmarks rebuild time and all 7 analytical queries.
 - **Acceptance & Verification**: `bun run sf6 bench:100k` asserts `sf6_stats.db < 45 MB`, full 100k rebuild `< 5s`, and every indexed analytical query `< 10 ms`.
 

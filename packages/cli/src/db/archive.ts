@@ -111,10 +111,11 @@ async function* streamArchiveFileWithSeen(
       }
 
       buffer += decoder.decode(value, { stream: true });
-      let newlineIdx = buffer.indexOf("\n");
+      let start = 0;
+      let newlineIdx = buffer.indexOf("\n", start);
       while (newlineIdx !== -1) {
-        const rawLine = buffer.slice(0, newlineIdx);
-        buffer = buffer.slice(newlineIdx + 1);
+        const rawLine = buffer.slice(start, newlineIdx);
+        start = newlineIdx + 1;
         lineNumber += 1;
 
         const match = parseArchiveLine(rawLine, filePath, lineNumber);
@@ -123,7 +124,10 @@ async function* streamArchiveFileWithSeen(
           yield match;
         }
 
-        newlineIdx = buffer.indexOf("\n");
+        newlineIdx = buffer.indexOf("\n", start);
+      }
+      if (start > 0) {
+        buffer = buffer.slice(start);
       }
     }
 
