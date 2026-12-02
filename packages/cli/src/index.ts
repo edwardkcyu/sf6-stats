@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 import { SF6_STATS_VERSION, type PlayerConfig } from "@sf6-stats/shared";
+import { runBench100kCommand } from "./bench/seed100k";
+import { runRebuildCommand } from "./commands/rebuild";
 
 const DEFAULT_PLAYER_CONFIG_URL = new URL("../../../config/player.json", import.meta.url);
 
@@ -18,8 +20,10 @@ function formatHelp(player: PlayerConfig): string {
     `Profile: CFN ${player.cfnId} | Main: ${player.mainChar} (${player.defaultControlType})`,
     "",
     "Usage:",
-    "  bun run sf6 --version   Print CLI version and configured CFN profile",
-    "  bun run sf6 --help      Show this help message",
+    "  bun run sf6 rebuild      Rebuild sf6_stats.db from data/archive/*.jsonl",
+    "  bun run sf6 bench:100k   Run 100,000-match synthetic rebuild & query benchmark",
+    "  bun run sf6 --version    Print CLI version and configured CFN profile",
+    "  bun run sf6 --help       Show this help message",
   ].join("\n");
 }
 
@@ -27,6 +31,14 @@ function formatHelp(player: PlayerConfig): string {
 export async function runCli(args: readonly string[]): Promise<number> {
   const player = await loadPlayerConfig();
   const cmd = args[0];
+
+  if (cmd === "rebuild") {
+    return runRebuildCommand(args.slice(1));
+  }
+
+  if (cmd === "bench:100k") {
+    return runBench100kCommand(args.slice(1));
+  }
 
   if (cmd === "--version" || cmd === "-v") {
     console.log(
