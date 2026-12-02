@@ -428,10 +428,15 @@ function buildAnalyticalQueries(
       targetTables: ["matches"],
       sql: `
         WITH rep_sessions AS (
-          SELECT session_id
-          FROM sessions
-          WHERE phase_id = ?1
-          ORDER BY started_at DESC
+          SELECT s.session_id
+          FROM sessions s
+          WHERE s.phase_id = ?2
+            AND EXISTS (
+              SELECT 1
+              FROM matches m
+              WHERE m.session_id = s.session_id AND m.my_char_id = ?1
+            )
+          ORDER BY s.started_at DESC
           LIMIT 50
         ),
         ordered AS (
@@ -439,12 +444,12 @@ function buildAnalyticalQueries(
             session_id,
             result,
             mr_delta,
-            ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY played_at ASC) AS match_idx,
-            LAG(result, 1) OVER (PARTITION BY session_id ORDER BY played_at ASC) AS prev1,
-            LAG(result, 2) OVER (PARTITION BY session_id ORDER BY played_at ASC) AS prev2,
-            LAG(result, 3) OVER (PARTITION BY session_id ORDER BY played_at ASC) AS prev3
+            ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY played_at ASC, replay_id ASC) AS match_idx,
+            LAG(result, 1) OVER (PARTITION BY session_id ORDER BY played_at ASC, replay_id ASC) AS prev1,
+            LAG(result, 2) OVER (PARTITION BY session_id ORDER BY played_at ASC, replay_id ASC) AS prev2,
+            LAG(result, 3) OVER (PARTITION BY session_id ORDER BY played_at ASC, replay_id ASC) AS prev3
           FROM matches
-          WHERE session_id IN (SELECT session_id FROM rep_sessions)
+          WHERE session_id IN (SELECT session_id FROM rep_sessions) AND my_char_id = ?1
         )
         SELECT
           CASE
@@ -461,7 +466,7 @@ function buildAnalyticalQueries(
         FROM ordered
         GROUP BY stamina_bucket
       `,
-      params: [activePhaseId],
+      params: ["ryu", activePhaseId],
     },
     {
       name: "7_regional_rival_lookup",

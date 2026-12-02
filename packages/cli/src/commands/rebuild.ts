@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { constants as fsConstants } from "node:fs";
 import { chmod, lstat, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, parse, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, sep } from "node:path";
 import {
   DEFAULT_CFN_ID,
   DEFAULT_MAIN_CHAR,
@@ -442,6 +442,7 @@ function reconcileSessionNotes(
 
   const aliasToTarget = new Map<string, string>();
   const targetToAliases = new Map<string, Set<string>>();
+  const ambiguousAliases = new Set<string>();
 
   if (unmatchedPrefixes.size > 0) {
     for (const row of enrichedMatches) {
@@ -452,6 +453,10 @@ function reconcileSessionNotes(
       const candidateId = computeSessionId(row.match);
       if (!candidateSet.has(candidateId)) {
         continue;
+      }
+      const previousTarget = aliasToTarget.get(candidateId);
+      if (previousTarget !== undefined && previousTarget !== row.sessionId) {
+        ambiguousAliases.add(candidateId);
       }
       aliasToTarget.set(candidateId, row.sessionId);
       const aliases = targetToAliases.get(row.sessionId);
@@ -467,7 +472,7 @@ function reconcileSessionNotes(
   const unmatchedSessionNotes: string[] = [];
 
   for (const key of candidateUnmatched) {
-    const targetId = aliasToTarget.get(key);
+    const targetId = ambiguousAliases.has(key) ? undefined : aliasToTarget.get(key);
     const noteEntry = privateNotes.sessions[key];
     const hasDirectTargetNote =
       targetId !== undefined && Object.hasOwn(privateNotes.sessions, targetId);
@@ -523,7 +528,8 @@ async function resolveCanonicalPath(targetPath: string): Promise<string> {
     remainder = targetPath;
   }
 
-  const segments = remainder.split(/[\\/]+/);
+  const separators = process.platform === "win32" ? /[\\/]+/ : /\/+/;
+  const segments = remainder.split(separators);
   let inMissingTail = false;
 
   for (const seg of segments) {
@@ -879,10 +885,172 @@ async function safeRemoveCleanupPath(
   }
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "EPERM";
+  }
+}
+
+async function tryCreateLockFile(lockPath: string): Promise<boolean> {
+  try {
+    const handle = await open(
+      lockPath,
+      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
+      0o600,
+    );
+    try {
+      await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }), "utf8");
+    } finally {
+      await handle.close();
+    }
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function acquireRebuildLock(lockPath: string): Promise<void> {
+  if (await tryCreateLockFile(lockPath)) {
+    return;
+  }
+
+  // Recover only if the lockfile records an explicit PID that is no longer running.
+  try {
+    const raw = await Bun.file(lockPath).text();
+    const parsed = JSON.parse(raw) as { pid?: unknown };
+    if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && !isPidAlive(parsed.pid)) {
+      await rm(lockPath, { force: true });
+      if (await tryCreateLockFile(lockPath)) {
+        return;
+      }
+    }
+  } catch {
+    // Unparseable or vanished lockfile falls through to active-lock rejection unless reclaimed.
+  }
+
+  throw new Error(`Rebuild already in progress (lock exists at ${lockPath})`);
+}
+
+async function prepareRebuildData(params: {
+  archiveDir: string;
+  notesPath: string;
+  phasesConfigPath: string;
+  trackedCfnId: number;
+  primaryCharId: string;
+}): Promise<{
+  phases: PhaseDefinition[];
+  reconstructed: ReturnType<typeof reconstructArchiveState>;
+  reconciliation: ReturnType<typeof reconcileSessionNotes>;
+}> {
+  const [rawPhases, privateNotes, archiveMatches] = await Promise.all([
+    loadPhaseDefinitions(params.phasesConfigPath),
+    loadPrivateNotes(params.notesPath),
+    readArchiveMatches(params.archiveDir),
+  ]);
+  const phases = validatePhaseDefinitions(rawPhases);
+  const reconstructed = reconstructArchiveState(archiveMatches, {
+    trackedCfnId: params.trackedCfnId,
+    primaryCharId: params.primaryCharId,
+  });
+  const reconciliation = reconcileSessionNotes(
+    privateNotes,
+    reconstructed.sessions,
+    reconstructed.enrichedMatches,
+  );
+  return { phases, reconstructed, reconciliation };
+}
+
+/**
+ * Verifies exclusive destination quiesce, removes stale pre-rename sidecars, and atomically
+ * swaps `stagingDbPath` over `resolvedDbPath`, restoring WAL mode if publication fails.
+ */
+export async function publishStagedDatabase(params: {
+  stagingDbPath: string;
+  resolvedDbPath: string;
+  dbPath: string;
+  existingMode: number | null;
+  renameFn?: (from: string, to: string) => Promise<void>;
+}): Promise<void> {
+  const { stagingDbPath, resolvedDbPath, dbPath, existingMode, renameFn = rename } = params;
+  let switchedFromWal = false;
+
+  if (existingMode !== null) {
+    const existingDb = new Database(resolvedDbPath);
+    try {
+      existingDb.exec("PRAGMA busy_timeout = 0;");
+      const modeRow = existingDb
+        .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
+        .get();
+      const previousMode = modeRow?.journal_mode.toLowerCase();
+      existingDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      if (previousMode === "wal") {
+        const switchedRow = existingDb
+          .query<{ journal_mode: string }, []>("PRAGMA journal_mode = DELETE")
+          .get();
+        switchedFromWal = switchedRow?.journal_mode.toLowerCase() !== "wal";
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      if (message.includes("locked") || message.includes("busy")) {
+        throw new Error(`Cannot rebuild ${dbPath}: database is in use by another connection`, {
+          cause: error,
+        });
+      }
+      if (!message.includes("not a database") && !message.includes("malformed")) {
+        throw error;
+      }
+    } finally {
+      existingDb.close();
+    }
+  }
+
+  try {
+    await Promise.all([
+      rm(`${resolvedDbPath}-wal`, { force: true }),
+      rm(`${resolvedDbPath}-shm`, { force: true }),
+    ]);
+    await renameFn(stagingDbPath, resolvedDbPath);
+  } catch (publishError) {
+    if (switchedFromWal) {
+      const restoreDb = new Database(resolvedDbPath);
+      try {
+        const restored = restoreDb
+          .query<{ journal_mode: string }, []>("PRAGMA journal_mode = WAL")
+          .get();
+        if (restored?.journal_mode.toLowerCase() !== "wal") {
+          throw new Error("Failed to restore WAL journal mode after aborted publication");
+        }
+      } catch (restoreError) {
+        const pubMsg =
+          publishError instanceof Error ? publishError.message : String(publishError);
+        const restMsg =
+          restoreError instanceof Error ? restoreError.message : String(restoreError);
+        throw new Error(`${pubMsg} (also failed to restore WAL mode: ${restMsg})`, {
+          cause: publishError,
+        });
+      } finally {
+        restoreDb.close();
+      }
+    }
+    throw publishError;
+  }
+}
+
 /**
  * Deterministically rebuilds `sf6_stats.db` into a private sibling staging file (`0o600` or
- * existing DB permissions) and atomically swaps it into place after quiescing and verifying
- * exclusive destination access.
+ * existing DB permissions, restricted to owner-only when private notes apply) and atomically swaps
+ * it into place under an exclusive rebuild lock.
  */
 export async function rebuildDatabase(options: RebuildOptions = {}): Promise<RebuildResult> {
   const startedAtMs = performance.now();
@@ -909,6 +1077,11 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     throw new Error(
       "SQLite file: URI targets are not supported by rebuild; pass a filesystem path or :memory:",
     );
+  }
+
+  const trailingSepPattern = process.platform === "win32" ? /[\\/]$/ : /\/$/;
+  if (dbPath !== ":memory:" && trailingSepPattern.test(dbPath)) {
+    throw new Error(`Database path cannot end with a path separator: ${dbPath}`);
   }
 
   let archiveInfo;
@@ -953,7 +1126,13 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
         );
       }
       const relToArchive = relative(canonArchive, target);
-      if (relToArchive === "" || (!relToArchive.startsWith("..") && !isAbsolute(relToArchive))) {
+      if (
+        relToArchive === "" ||
+        (relToArchive !== ".." &&
+          !relToArchive.startsWith(`..${sep}`) &&
+          !relToArchive.startsWith("../") &&
+          !isAbsolute(relToArchive))
+      ) {
         throw new Error(`Database path (${dbPath}) cannot overlap archive directory (${archiveDir})`);
       }
     }
@@ -975,23 +1154,6 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     await assertPathNotDirectory(lockPath, "Rebuild lock path");
   }
 
-  const [rawPhases, privateNotes, archiveMatches] = await Promise.all([
-    loadPhaseDefinitions(phasesConfigPath),
-    loadPrivateNotes(notesPath),
-    readArchiveMatches(archiveDir),
-  ]);
-  const phases = validatePhaseDefinitions(rawPhases);
-
-  const reconstructed = reconstructArchiveState(archiveMatches, {
-    trackedCfnId,
-    primaryCharId,
-  });
-  const reconciliation = reconcileSessionNotes(
-    privateNotes,
-    reconstructed.sessions,
-    reconstructed.enrichedMatches,
-  );
-
   let phasesSeeded = 0;
   let notesApplied: ApplyPrivateNotesResult = {
     playersUpdated: 0,
@@ -1000,15 +1162,35 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
   };
   let dbBytes = 0;
   const cleanupWarnings: string[] = [];
+  let playersInserted = 0;
+  let sessionsInserted = 0;
+  let setsInserted = 0;
+  let matchesInserted = 0;
+  let reconciledSessionNotes: Record<string, string> = {};
+  let unmatchedSessionNotes: string[] = [];
 
   if (!isFileBackedDb) {
+    const prepared = await prepareRebuildData({
+      archiveDir,
+      notesPath,
+      phasesConfigPath,
+      trackedCfnId,
+      primaryCharId,
+    });
+    playersInserted = prepared.reconstructed.players.length;
+    sessionsInserted = prepared.reconstructed.sessions.length;
+    setsInserted = prepared.reconstructed.sets.length;
+    matchesInserted = prepared.reconstructed.enrichedMatches.length;
+    reconciledSessionNotes = prepared.reconciliation.reconciledSessionNotes;
+    unmatchedSessionNotes = prepared.reconciliation.unmatchedSessionNotes;
+
     const db = openDatabase({ path: dbPath, applySchema: true });
     try {
       const populated = populateRebuiltDatabase(
         db,
-        phases,
-        reconstructed,
-        reconciliation.resolvedNotes,
+        prepared.phases,
+        prepared.reconstructed,
+        prepared.reconciliation.resolvedNotes,
       );
       phasesSeeded = populated.phasesSeeded;
       notesApplied = populated.notesApplied;
@@ -1018,24 +1200,7 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
   } else {
     await mkdir(dirname(resolvedDbPath), { recursive: true });
     const lockPath = `${resolvedDbPath}.rebuild.lock`;
-    let lockAcquired = false;
-
-    try {
-      const lockHandle = await open(
-        lockPath,
-        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
-        0o600,
-      );
-      await lockHandle.close();
-      lockAcquired = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-        throw new Error(`Rebuild already in progress (lock exists at ${lockPath})`, {
-          cause: error,
-        });
-      }
-      throw error;
-    }
+    await acquireRebuildLock(lockPath);
 
     const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const stagingDbPath = join(
@@ -1045,6 +1210,20 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     let swapped = false;
 
     try {
+      const prepared = await prepareRebuildData({
+        archiveDir,
+        notesPath,
+        phasesConfigPath,
+        trackedCfnId,
+        primaryCharId,
+      });
+      playersInserted = prepared.reconstructed.players.length;
+      sessionsInserted = prepared.reconstructed.sessions.length;
+      setsInserted = prepared.reconstructed.sets.length;
+      matchesInserted = prepared.reconstructed.enrichedMatches.length;
+      reconciledSessionNotes = prepared.reconciliation.reconciledSessionNotes;
+      unmatchedSessionNotes = prepared.reconciliation.unmatchedSessionNotes;
+
       // Create staging DB strictly with 0600 before writing private notes (CWE-732).
       const stagingHandle = await open(
         stagingDbPath,
@@ -1057,9 +1236,9 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
       try {
         const populated = populateRebuiltDatabase(
           db,
-          phases,
-          reconstructed,
-          reconciliation.resolvedNotes,
+          prepared.phases,
+          prepared.reconstructed,
+          prepared.reconciliation.resolvedNotes,
         );
         phasesSeeded = populated.phasesSeeded;
         notesApplied = populated.notesApplied;
@@ -1068,37 +1247,23 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
       }
 
       dbBytes = (await stat(stagingDbPath)).size;
-      await chmod(stagingDbPath, existingMode ?? 0o600);
 
-      // Verify exclusive quiesced destination and clear stale destination sidecars BEFORE rename.
-      if (existingMode !== null) {
-        const existingDb = new Database(resolvedDbPath);
-        try {
-          existingDb.exec("PRAGMA busy_timeout = 0;");
-          existingDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-          existingDb.exec("PRAGMA journal_mode = DELETE;");
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-          if (message.includes("locked") || message.includes("busy")) {
-            throw new Error(`Cannot rebuild ${dbPath}: database is in use by another connection`, {
-              cause: error,
-            });
-          }
-          if (!message.includes("not a database") && !message.includes("malformed")) {
-            throw error;
-          }
-        } finally {
-          existingDb.close();
-        }
-      }
+      // Keep DBs containing private notes owner-only even if prior destination was broader (CWE-732).
+      const hasAppliedPrivateNotes =
+        notesApplied.playersUpdated + notesApplied.sessionsUpdated + notesApplied.matchesUpdated > 0;
+      const publishedMode = hasAppliedPrivateNotes
+        ? existingMode !== null
+          ? existingMode & 0o600
+          : 0o600
+        : (existingMode ?? 0o600);
+      await chmod(stagingDbPath, publishedMode);
 
-      await Promise.all([
-        rm(`${resolvedDbPath}-wal`, { force: true }),
-        rm(`${resolvedDbPath}-shm`, { force: true }),
-      ]);
-
-      await rename(stagingDbPath, resolvedDbPath);
+      await publishStagedDatabase({
+        stagingDbPath,
+        resolvedDbPath,
+        dbPath,
+        existingMode,
+      });
       swapped = true;
     } finally {
       if (!swapped) {
@@ -1106,9 +1271,7 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
       }
       await safeRemoveCleanupPath(`${stagingDbPath}-wal`, swapped, cleanupWarnings);
       await safeRemoveCleanupPath(`${stagingDbPath}-shm`, swapped, cleanupWarnings);
-      if (lockAcquired) {
-        await safeRemoveCleanupPath(lockPath, swapped, cleanupWarnings);
-      }
+      await safeRemoveCleanupPath(lockPath, swapped, cleanupWarnings);
     }
   }
 
@@ -1117,13 +1280,13 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
   return {
     dbPath,
     phasesSeeded,
-    playersInserted: reconstructed.players.length,
-    sessionsInserted: reconstructed.sessions.length,
-    setsInserted: reconstructed.sets.length,
-    matchesInserted: reconstructed.enrichedMatches.length,
+    playersInserted,
+    sessionsInserted,
+    setsInserted,
+    matchesInserted,
     notesApplied,
-    reconciledSessionNotes: reconciliation.reconciledSessionNotes,
-    unmatchedSessionNotes: reconciliation.unmatchedSessionNotes,
+    reconciledSessionNotes,
+    unmatchedSessionNotes,
     cleanupWarnings,
     durationMs,
     dbBytes,

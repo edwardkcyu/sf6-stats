@@ -16,7 +16,11 @@ import {
   runBenchmark,
   type QueryBenchmarkResult,
 } from "../src/bench/seed100k";
-import { computeSessionId, rebuildDatabase } from "../src/commands/rebuild";
+import {
+  computeSessionId,
+  publishStagedDatabase,
+  rebuildDatabase,
+} from "../src/commands/rebuild";
 import { appendMatchesToArchive, getPhaseArchivePath, openDatabase } from "../src/db";
 
 const WORKTREE_CWD = Bun.fileURLToPath(new URL("../../..", import.meta.url));
@@ -567,6 +571,21 @@ describe("PR #4 sf6 rebuild command", () => {
     expect(collisionRun.notesApplied.sessionsUpdated).toBe(1);
     expect(collisionRun.reconciledSessionNotes).toEqual({});
     expect(collisionRun.unmatchedSessionNotes).toEqual([origId]);
+
+    const verifyDb = openDatabase({ path: dbPath, applySchema: false });
+    try {
+      const winnerRow = verifyDb
+        .query<{ focus_goal: string | null; notes: string | null }, [string]>(
+          "SELECT focus_goal, notes FROM sessions WHERE session_id = ?1",
+        )
+        .get(mergedId);
+      expect(winnerRow).toEqual({
+        focus_goal: "Direct new opener note",
+        notes: "Winner",
+      });
+    } finally {
+      verifyDb.close();
+    }
   });
 
   test("isolates Ryu phase watermarks from secondary characters, tracks LP deltas, and splits back-to-back & 3-game capped FT2 sets", async () => {
@@ -1013,6 +1032,127 @@ describe("PR #4 sf6 rebuild command", () => {
     });
     expect(memResult.matchesInserted).toBe(0);
     expect(memResult.phasesSeeded).toBe(15);
+
+    // 6. Keep DB owner-only (0600) when private notes apply even if prior DB was 0644; preserve 0644 when no notes apply
+    const permArchive = join(dir, "perm-archive");
+    const permMatch = buildMatch({ replay_id: "PERM_01", phase_id: 13 });
+    await appendMatchesToArchive([permMatch], { archiveDir: permArchive });
+
+    const permDbPath = join(dir, "perm.db");
+    await rebuildDatabase({
+      dbPath: permDbPath,
+      archiveDir: permArchive,
+      notesPath: join(dir, "missing-notes.json"),
+      phasesConfigPath,
+    });
+    await chmod(permDbPath, 0o644);
+    await rebuildDatabase({
+      dbPath: permDbPath,
+      archiveDir: permArchive,
+      notesPath: join(dir, "missing-notes.json"),
+      phasesConfigPath,
+    });
+    expect((await stat(permDbPath)).mode & 0o777).toBe(0o644);
+
+    const permNotesPath = join(dir, "perm-notes.json");
+    await Bun.write(
+      permNotesPath,
+      JSON.stringify({
+        v: 1,
+        players: {},
+        sessions: {},
+        matches: { PERM_01: { notes: "Secret note" } },
+      }),
+    );
+    await rebuildDatabase({
+      dbPath: permDbPath,
+      archiveDir: permArchive,
+      notesPath: permNotesPath,
+      phasesConfigPath,
+    });
+    expect((await stat(permDbPath)).mode & 0o777).toBe(0o600);
+
+    // 7. Restore WAL journal mode if rename fails after pre-publication quiesce
+    const walDbPath = join(dir, "wal-restore.db");
+    const walStagingPath = join(dir, "wal-staging.db");
+    await rebuildDatabase({
+      dbPath: walDbPath,
+      archiveDir: permArchive,
+      notesPath: join(dir, "missing-notes.json"),
+      phasesConfigPath,
+    });
+    await rebuildDatabase({
+      dbPath: walStagingPath,
+      archiveDir: emptyArchiveDir,
+      notesPath: join(dir, "missing-notes.json"),
+      phasesConfigPath,
+    });
+    await expect(
+      publishStagedDatabase({
+        stagingDbPath: walStagingPath,
+        resolvedDbPath: walDbPath,
+        dbPath: walDbPath,
+        existingMode: 0o600,
+        renameFn: async () => {
+          throw new Error("simulated rename failure");
+        },
+      }),
+    ).rejects.toThrow(/simulated rename failure/);
+
+    const restoredWalDb = new Database(walDbPath);
+    try {
+      const modeRow = restoredWalDb
+        .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
+        .get();
+      expect(modeRow?.journal_mode.toLowerCase()).toBe("wal");
+    } finally {
+      restoredWalDb.close();
+    }
+
+    // 8. Abandoned lock recovery (dead PID) vs live lock rejection (active PID)
+    const lockDbPath = join(dir, "lock-test.db");
+    const lockFilePath = `${lockDbPath}.rebuild.lock`;
+    const deadProc = Bun.spawn(["true"]);
+    await deadProc.exited;
+    await Bun.write(lockFilePath, JSON.stringify({ pid: deadProc.pid, createdAt: 1 }));
+    const recoveredResult = await rebuildDatabase({
+      dbPath: lockDbPath,
+      archiveDir: emptyArchiveDir,
+      notesPath: join(dir, "missing-notes.json"),
+      phasesConfigPath,
+    });
+    expect(recoveredResult.phasesSeeded).toBe(15);
+
+    await Bun.write(lockFilePath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+    try {
+      await expect(
+        rebuildDatabase({
+          dbPath: lockDbPath,
+          archiveDir: emptyArchiveDir,
+          notesPath: join(dir, "missing-notes.json"),
+          phasesConfigPath,
+        }),
+      ).rejects.toThrow(/already in progress/);
+    } finally {
+      await rm(lockFilePath, { force: true });
+    }
+
+    // 9. Reject trailing path separator on --db and overlap on ..foo.db inside archiveDir
+    await expect(
+      rebuildDatabase({
+        dbPath: `${join(dir, "trailing.db")}/`,
+        archiveDir: emptyArchiveDir,
+        phasesConfigPath,
+      }),
+    ).rejects.toThrow(/path separator/);
+
+    await expect(
+      rebuildDatabase({
+        dbPath: join(emptyArchiveDir, "..foo.db"),
+        archiveDir: emptyArchiveDir,
+        phasesConfigPath,
+      }),
+    ).rejects.toThrow(/overlap/);
   });
 });
 
