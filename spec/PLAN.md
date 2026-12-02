@@ -609,7 +609,7 @@ flowchart LR
 #### PR #4: `perf(cli): add sf6 rebuild command and 100k synthetic benchmark`
 - **Scope**: ~250 LOC | **Files**: `packages/cli/src/commands/rebuild.ts`, `packages/cli/src/bench/seed100k.ts`, `test/bench.test.ts`
 - **Deliverables**:
-  - `sf6 rebuild`: drops/recreates `sf6_stats.db` inside `db.transaction()` from `data/archive/*.jsonl` + `data/private/notes.json`.
+  - `sf6 rebuild`: populates a staging SQLite database inside `db.transaction()` from `data/archive/*.jsonl` + `data/private/notes.json`, then atomically publishes it over `sf6_stats.db` via `rename()` (SQL rollback covers staging only; failures before `rename()` leave any existing DB intact, and post-rename cleanup is reported separately).
   - `sf6 bench:100k`: generates 100,000 realistic Ryu Ranked matches across multiple Phases and benchmarks rebuild time and all 7 analytical queries.
 - **Acceptance & Verification**: `bun run sf6 bench:100k` asserts `sf6_stats.db < 45 MB`, full 100k rebuild `< 5s`, and every indexed analytical query `< 10 ms`.
 

@@ -309,7 +309,6 @@ interface AnalyticalQuerySpec {
 
 function buildAnalyticalQueries(
   activePhaseId: number,
-  sampleSessionId: string,
   topRivalCfnId: number,
 ): AnalyticalQuerySpec[] {
   return [
@@ -343,6 +342,7 @@ function buildAnalyticalQueries(
             opp_char_id,
             opp_control_type,
             COUNT(*) AS sets_played,
+            SUM(CASE WHEN set_outcome IN ('WIN', 'LOSS') THEN 1 ELSE 0 END) AS completed_sets,
             SUM(CASE WHEN set_outcome = 'WIN' THEN 1 ELSE 0 END) AS sets_won,
             SUM(net_mr_delta) AS net_mr
           FROM sets
@@ -355,6 +355,7 @@ function buildAnalyticalQueries(
           m.games,
           m.wins,
           COALESCE(s.sets_played, 0) AS sets_played,
+          COALESCE(s.completed_sets, 0) AS completed_sets,
           COALESCE(s.sets_won, 0) AS sets_won,
           COALESCE(s.net_mr, 0) AS net_mr
         FROM match_stats m
@@ -426,24 +427,88 @@ function buildAnalyticalQueries(
       name: "6_session_stamina",
       targetTables: ["matches"],
       sql: `
-        SELECT played_at, result, mr_delta
-        FROM matches
-        WHERE session_id = ?1
-        ORDER BY played_at ASC
+        WITH rep_sessions AS (
+          SELECT session_id
+          FROM sessions
+          WHERE phase_id = ?1
+          ORDER BY started_at DESC
+          LIMIT 50
+        ),
+        ordered AS (
+          SELECT
+            session_id,
+            result,
+            mr_delta,
+            ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY played_at ASC) AS match_idx,
+            LAG(result, 1) OVER (PARTITION BY session_id ORDER BY played_at ASC) AS prev1,
+            LAG(result, 2) OVER (PARTITION BY session_id ORDER BY played_at ASC) AS prev2,
+            LAG(result, 3) OVER (PARTITION BY session_id ORDER BY played_at ASC) AS prev3
+          FROM matches
+          WHERE session_id IN (SELECT session_id FROM rep_sessions)
+        )
+        SELECT
+          CASE
+            WHEN match_idx <= 10 THEN '1-10'
+            WHEN match_idx <= 20 THEN '11-20'
+            WHEN match_idx <= 30 THEN '21-30'
+            ELSE '31+'
+          END AS stamina_bucket,
+          COUNT(*) AS games,
+          SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END) AS wins,
+          ROUND(AVG(mr_delta), 2) AS avg_mr_delta,
+          SUM(CASE WHEN prev1 = 0 AND prev2 = 0 AND prev3 = 0 THEN 1 ELSE 0 END) AS after_3_losses_games,
+          SUM(CASE WHEN prev1 = 0 AND prev2 = 0 AND prev3 = 0 AND result = 1 THEN 1 ELSE 0 END) AS after_3_losses_wins
+        FROM ordered
+        GROUP BY stamina_bucket
       `,
-      params: [sampleSessionId],
+      params: [activePhaseId],
     },
     {
       name: "7_regional_rival_lookup",
       targetTables: ["matches"],
       sql: `
-        SELECT played_at, phase_id, opp_name_snapshot, opp_char_id, result, mr_delta
-        FROM matches
-        WHERE opp_cfn_id = ?1
-        ORDER BY played_at DESC
-        LIMIT 50
+        WITH rival_all AS (
+          SELECT played_at, phase_id, opp_name_snapshot, opp_char_id, result, mr_delta
+          FROM matches
+          WHERE opp_cfn_id = ?1
+        ),
+        agg AS (
+          SELECT
+            COUNT(*) AS lifetime_games,
+            SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END) AS lifetime_wins,
+            SUM(CASE WHEN result = 0 THEN 1 ELSE 0 END) AS lifetime_losses,
+            COALESCE(SUM(mr_delta), 0) AS lifetime_net_mr,
+            SUM(CASE WHEN phase_id = ?2 THEN 1 ELSE 0 END) AS phase_games,
+            SUM(CASE WHEN phase_id = ?2 AND result = 1 THEN 1 ELSE 0 END) AS phase_wins,
+            SUM(CASE WHEN phase_id = ?2 AND result = 0 THEN 1 ELSE 0 END) AS phase_losses,
+            COALESCE(SUM(CASE WHEN phase_id = ?2 THEN mr_delta ELSE 0 END), 0) AS phase_net_mr
+          FROM rival_all
+        ),
+        recent AS (
+          SELECT played_at, phase_id, opp_name_snapshot, opp_char_id, result, mr_delta
+          FROM rival_all
+          ORDER BY played_at DESC
+          LIMIT 50
+        )
+        SELECT
+          r.played_at,
+          r.phase_id,
+          r.opp_name_snapshot,
+          r.opp_char_id,
+          r.result,
+          r.mr_delta,
+          a.lifetime_games,
+          a.lifetime_wins,
+          a.lifetime_losses,
+          a.lifetime_net_mr,
+          a.phase_games,
+          a.phase_wins,
+          a.phase_losses,
+          a.phase_net_mr
+        FROM recent r
+        CROSS JOIN agg a
       `,
-      params: [topRivalCfnId],
+      params: [topRivalCfnId, activePhaseId],
     },
   ];
 }
@@ -563,12 +628,6 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
         .get();
 
       const activePhaseId = sample?.phase_id ?? 14;
-      const sampleSessionRow = db
-        .query<{ session_id: string }, [number]>(
-          "SELECT session_id FROM sessions WHERE phase_id = ?1 ORDER BY matches_played DESC LIMIT 1",
-        )
-        .get(activePhaseId);
-      const sampleSessionId = sampleSessionRow?.session_id ?? sample?.session_id ?? "sess_fallback";
       const topRivalRow = db
         .query<{ opp_cfn_id: number }, []>(
           "SELECT opp_cfn_id FROM matches GROUP BY opp_cfn_id ORDER BY COUNT(*) DESC LIMIT 1",
@@ -576,7 +635,7 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
         .get();
       const topRivalCfnId = topRivalRow?.opp_cfn_id ?? sample?.opp_cfn_id ?? 2_000_000_001;
 
-      const specs = buildAnalyticalQueries(activePhaseId, sampleSessionId, topRivalCfnId);
+      const specs = buildAnalyticalQueries(activePhaseId, topRivalCfnId);
 
       for (const spec of specs) {
         const planRows = db

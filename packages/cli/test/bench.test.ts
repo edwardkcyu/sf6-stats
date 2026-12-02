@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, mkdir, readdir, rm } from "node:fs/promises";
+import { Database } from "bun:sqlite";
+import { chmod, mkdtemp, mkdir, readdir, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -65,6 +66,22 @@ function buildMatch(overrides: Partial<ArchiveMatch> = {}): ArchiveMatch {
     ingested_at: 1785550100,
     ...overrides,
   };
+}
+
+async function writeFixedPhasesConfig(dir: string): Promise<string> {
+  const phasesPath = join(dir, "phases-0-14.json");
+  const phases = Array.from({ length: 15 }, (_, phaseId) => ({
+    phaseId,
+    season: Math.floor(phaseId / 4) + 1,
+    name: `Phase ${phaseId}`,
+    patchVersion: `1.${phaseId.toString().padStart(2, "0")}`,
+    startsAt: 1685664000 + phaseId * 7_776_000,
+    endsAt: phaseId === 14 ? null : 1685664000 + (phaseId + 1) * 7_776_000,
+    startsAtIso: "2024-01-01T00:00:00Z",
+    endsAtIso: phaseId === 14 ? null : "2024-04-01T00:00:00Z",
+  }));
+  await Bun.write(phasesPath, JSON.stringify(phases));
+  return phasesPath;
 }
 
 async function runCliProcess(args: readonly string[]): Promise<{
@@ -233,19 +250,22 @@ describe("PR #4 sf6 rebuild command", () => {
     );
 
     // Pre-seed a stale DB file to verify rebuild replaces stale rows cleanly
+    const phasesConfigPath = await writeFixedPhasesConfig(dir);
     const staleDb = openDatabase({ path: dbPath });
     staleDb.run(
       "INSERT INTO players (cfn_id, latest_name, first_seen_at, last_seen_at) VALUES (999, 'Stale', 1, 1)",
     );
     staleDb.close();
 
-    const firstResult = await rebuildDatabase({ dbPath, archiveDir, notesPath });
+    const firstResult = await rebuildDatabase({ dbPath, archiveDir, notesPath, phasesConfigPath });
     expect(firstResult.phasesSeeded).toBe(15);
     expect(firstResult.playersInserted).toBe(3);
     expect(firstResult.sessionsInserted).toBe(3);
     expect(firstResult.setsInserted).toBe(6);
     expect(firstResult.matchesInserted).toBe(9);
+    expect(firstResult.reconciledSessionNotes).toEqual({});
     expect(firstResult.unmatchedSessionNotes).toEqual([]);
+    expect(firstResult.cleanupWarnings).toEqual([]);
     expect(firstResult.notesApplied).toEqual({
       playersUpdated: 1,
       sessionsUpdated: 1,
@@ -274,7 +294,7 @@ describe("PR #4 sf6 rebuild command", () => {
     expect(firstSnapshot.staleCount).toBe(0);
 
     // Repeat rebuild with identical inputs and verify bit-identical DB rows & attached note IDs
-    const secondResult = await rebuildDatabase({ dbPath, archiveDir, notesPath });
+    const secondResult = await rebuildDatabase({ dbPath, archiveDir, notesPath, phasesConfigPath });
     expect(secondResult.phasesSeeded).toBe(firstResult.phasesSeeded);
     expect(secondResult.playersInserted).toBe(firstResult.playersInserted);
     expect(secondResult.sessionsInserted).toBe(firstResult.sessionsInserted);
@@ -461,6 +481,94 @@ describe("PR #4 sf6 rebuild command", () => {
     }
   });
 
+  test("reconciles private session notes when a same-phase backfill shifts a session opener and flags collisions", async () => {
+    const dir = await makeTempDir();
+    const archiveDir = join(dir, "archive");
+    const dbPath = join(dir, "same-sess-backfill.db");
+    const notesPath = join(dir, "private", "notes.json");
+    const tBase = 1785565000;
+
+    const origOpener = buildMatch({
+      replay_id: "SAME_ORIG_1",
+      played_at: tBase + 300,
+      phase_id: 13,
+      my_mr_reported: 1615,
+    });
+    const origId = computeSessionId(origOpener);
+
+    await appendMatchesToArchive([origOpener], { archiveDir });
+    await mkdir(join(dir, "private"), { recursive: true });
+    await Bun.write(
+      notesPath,
+      JSON.stringify({
+        v: 1,
+        players: {},
+        sessions: {
+          [origId]: { focus_goal: "Drive Rush check", notes: "Keep session note across opener shift" },
+        },
+        matches: {},
+      }),
+    );
+
+    const first = await rebuildDatabase({ dbPath, archiveDir, notesPath });
+    expect(first.sessionsInserted).toBe(1);
+    expect(first.reconciledSessionNotes).toEqual({});
+    expect(first.unmatchedSessionNotes).toEqual([]);
+
+    // Backfill an earlier match 5 minutes before origOpener (inside 45m gap -> SAME merged session)
+    const earlierInSameSession = buildMatch({
+      replay_id: "SAME_BACKFILL_0",
+      played_at: tBase,
+      phase_id: 13,
+      my_mr_reported: 1607,
+    });
+    const mergedId = computeSessionId(earlierInSameSession);
+    expect(mergedId).not.toBe(origId);
+
+    await appendMatchesToArchive([earlierInSameSession], { archiveDir });
+
+    const second = await rebuildDatabase({ dbPath, archiveDir, notesPath });
+    expect(second.sessionsInserted).toBe(1);
+    expect(second.notesApplied.sessionsUpdated).toBe(1);
+    expect(second.reconciledSessionNotes).toEqual({ [origId]: mergedId });
+    expect(second.unmatchedSessionNotes).toEqual([]);
+
+    const db = openDatabase({ path: dbPath, applySchema: false });
+    try {
+      const mergedRow = db
+        .query<{ focus_goal: string | null; notes: string | null; matches_played: number }, [string]>(
+          "SELECT focus_goal, notes, matches_played FROM sessions WHERE session_id = ?1",
+        )
+        .get(mergedId);
+      expect(mergedRow).toEqual({
+        focus_goal: "Drive Rush check",
+        notes: "Keep session note across opener shift",
+        matches_played: 2,
+      });
+    } finally {
+      db.close();
+    }
+
+    // Colliding overlay keys: if BOTH mergedId and origId have notes, mergedId wins without silent overwrite
+    await Bun.write(
+      notesPath,
+      JSON.stringify({
+        v: 1,
+        players: {},
+        sessions: {
+          [mergedId]: { focus_goal: "Direct new opener note", notes: "Winner" },
+          [origId]: { focus_goal: "Secondary match note", notes: "Must not overwrite" },
+        },
+        matches: {},
+      }),
+    );
+
+    const collisionRun = await rebuildDatabase({ dbPath, archiveDir, notesPath });
+    expect(collisionRun.notesApplied.sessionsUpdated).toBe(1);
+    expect(collisionRun.reconciledSessionNotes).toEqual({});
+    expect(collisionRun.unmatchedSessionNotes).toEqual([origId]);
+  });
+
   test("isolates Ryu phase watermarks from secondary characters, tracks LP deltas, and splits back-to-back & 3-game capped FT2 sets", async () => {
     const dir = await makeTempDir();
     const archiveDir = join(dir, "archive");
@@ -565,6 +673,26 @@ describe("PR #4 sf6 rebuild command", () => {
         result: MATCH_RESULT.WIN,
         my_mr_reported: 1620,
         opp_cfn_id: 2777777777,
+      }),
+      buildMatch({
+        replay_id: "DOM_CTRL_CLASSIC",
+        played_at: t0 + 2100,
+        phase_id: 13,
+        my_char_id: "ryu",
+        result: MATCH_RESULT.WIN,
+        my_mr_reported: 1620,
+        opp_cfn_id: 2888888888,
+        opp_control_type: "classic",
+      }),
+      buildMatch({
+        replay_id: "DOM_CTRL_MODERN",
+        played_at: t0 + 2280,
+        phase_id: 13,
+        my_char_id: "ryu",
+        result: MATCH_RESULT.WIN,
+        my_mr_reported: 1620,
+        opp_cfn_id: 2888888888,
+        opp_control_type: "modern",
       }),
       // Phase 5 LP progression (rating_type = LP)
       buildMatch({
@@ -680,6 +808,15 @@ describe("PR #4 sf6 rebuild command", () => {
         )
         .get();
       expect(lpSet).toEqual({ net_lp_delta: 50 });
+
+      const ctrlSplit = db
+        .query<{ set_id: string; opp_control_type: string; set_outcome: string }, []>(
+          "SELECT set_id, opp_control_type, set_outcome FROM sets WHERE opp_cfn_id = 2888888888 ORDER BY played_at ASC",
+        )
+        .all();
+      expect(ctrlSplit).toHaveLength(2);
+      expect(ctrlSplit[0]?.opp_control_type).toBe("classic");
+      expect(ctrlSplit[1]?.opp_control_type).toBe("modern");
     } finally {
       db.close();
     }
@@ -687,6 +824,7 @@ describe("PR #4 sf6 rebuild command", () => {
 
   test("preserves existing database on failure, rejects overlapping or missing inputs, and accepts explicit empty archives", async () => {
     const dir = await makeTempDir();
+    const phasesConfigPath = await writeFixedPhasesConfig(dir);
     const emptyArchiveDir = join(dir, "empty-archive");
     await mkdir(emptyArchiveDir, { recursive: true });
 
@@ -694,6 +832,7 @@ describe("PR #4 sf6 rebuild command", () => {
       dbPath: join(dir, "empty.db"),
       archiveDir: emptyArchiveDir,
       notesPath: join(dir, "missing-notes.json"),
+      phasesConfigPath,
     });
     expect(emptyResult.phasesSeeded).toBe(15);
     expect(emptyResult.matchesInserted).toBe(0);
@@ -717,6 +856,7 @@ describe("PR #4 sf6 rebuild command", () => {
         dbPath,
         archiveDir: badPhaseArchive,
         notesPath: join(dir, "missing-notes.json"),
+        phasesConfigPath,
       }),
     ).rejects.toThrow();
 
@@ -725,6 +865,7 @@ describe("PR #4 sf6 rebuild command", () => {
         dbPath,
         archiveDir: join(dir, "nonexistent-archive"),
         notesPath: join(dir, "missing-notes.json"),
+        phasesConfigPath,
       }),
     ).rejects.toThrow(/does not exist/);
 
@@ -751,6 +892,7 @@ describe("PR #4 sf6 rebuild command", () => {
         dbPath: overlapNotes,
         archiveDir: emptyArchiveDir,
         notesPath: overlapNotes,
+        phasesConfigPath,
       }),
     ).rejects.toThrow(/overlap/);
     expect(await Bun.file(overlapNotes).text()).toBe(originalNotesText);
@@ -760,6 +902,7 @@ describe("PR #4 sf6 rebuild command", () => {
         dbPath: join(emptyArchiveDir, "inside.db"),
         archiveDir: emptyArchiveDir,
         notesPath: overlapNotes,
+        phasesConfigPath,
       }),
     ).rejects.toThrow(/overlap/);
 
@@ -767,8 +910,109 @@ describe("PR #4 sf6 rebuild command", () => {
       rebuildDatabase({
         dbPath: "   ",
         archiveDir: emptyArchiveDir,
+        phasesConfigPath,
       }),
     ).rejects.toThrow(/cannot be empty/);
+  });
+
+  test("enforces symlink traversal safety, destination permissions, connection quiesce, and target constraints", async () => {
+    const dir = await makeTempDir();
+    const phasesConfigPath = await writeFixedPhasesConfig(dir);
+    const emptyArchiveDir = join(dir, "empty-archive");
+    await mkdir(emptyArchiveDir, { recursive: true });
+
+    // 1. Symlink before '..' resolves real directory before collapsing '..'
+    const targetDir = join(dir, "target");
+    const targetSubdir = join(targetDir, "subdir");
+    const workDir = join(dir, "work");
+    await mkdir(targetSubdir, { recursive: true });
+    await mkdir(workDir, { recursive: true });
+    const symlinkNotes = join(targetDir, "notes.json");
+    const sentinelNotes = JSON.stringify({ v: 1, players: {}, sessions: {}, matches: {} });
+    await Bun.write(symlinkNotes, sentinelNotes);
+    await symlink(targetSubdir, join(workDir, "link"));
+
+    await expect(
+      rebuildDatabase({
+        dbPath: `${join(workDir, "link")}/../notes.json`,
+        archiveDir: emptyArchiveDir,
+        notesPath: symlinkNotes,
+        phasesConfigPath,
+      }),
+    ).rejects.toThrow(/overlap/);
+    expect(await Bun.file(symlinkNotes).text()).toBe(sentinelNotes);
+
+    await expect(
+      rebuildDatabase({
+        dbPath: `${join(dir, "nonexistent-dir")}/../escaped.db`,
+        archiveDir: emptyArchiveDir,
+        phasesConfigPath,
+      }),
+    ).rejects.toThrow(/parent traversal/);
+
+    // 2. Existing restricted file permissions (0600) are preserved across rebuild (CWE-732)
+    const restrictedDbPath = join(dir, "restricted.db");
+    await rebuildDatabase({
+      dbPath: restrictedDbPath,
+      archiveDir: emptyArchiveDir,
+      notesPath: join(dir, "missing-notes.json"),
+      phasesConfigPath,
+    });
+    await chmod(restrictedDbPath, 0o600);
+    await rebuildDatabase({
+      dbPath: restrictedDbPath,
+      archiveDir: emptyArchiveDir,
+      notesPath: join(dir, "missing-notes.json"),
+      phasesConfigPath,
+    });
+    const restrictedStat = await stat(restrictedDbPath);
+    expect(restrictedStat.mode & 0o777).toBe(0o600);
+
+    // 3. Reject when another SQLite connection holds the target DB open (preserving it intact)
+    const liveConn = new Database(restrictedDbPath);
+    liveConn.exec("PRAGMA journal_mode = WAL;");
+    try {
+      await expect(
+        rebuildDatabase({
+          dbPath: restrictedDbPath,
+          archiveDir: emptyArchiveDir,
+          notesPath: join(dir, "missing-notes.json"),
+          phasesConfigPath,
+        }),
+      ).rejects.toThrow(/in use by another connection/);
+    } finally {
+      liveConn.close();
+    }
+
+    // 4. Reject if a directory sits at a WAL sidecar path before renaming
+    const sidecarBlockedDb = join(dir, "sidecar-blocked.db");
+    await mkdir(`${sidecarBlockedDb}-wal`, { recursive: true });
+    await expect(
+      rebuildDatabase({
+        dbPath: sidecarBlockedDb,
+        archiveDir: emptyArchiveDir,
+        notesPath: join(dir, "missing-notes.json"),
+        phasesConfigPath,
+      }),
+    ).rejects.toThrow(/cannot be a directory/);
+
+    // 5. Reject file: URI DB targets while preserving :memory:
+    await expect(
+      rebuildDatabase({
+        dbPath: `file:${join(dir, "uri.db")}`,
+        archiveDir: emptyArchiveDir,
+        phasesConfigPath,
+      }),
+    ).rejects.toThrow(/file: URI/);
+
+    const memResult = await rebuildDatabase({
+      dbPath: ":memory:",
+      archiveDir: emptyArchiveDir,
+      notesPath: join(dir, "missing-notes.json"),
+      phasesConfigPath,
+    });
+    expect(memResult.matchesInserted).toBe(0);
+    expect(memResult.phasesSeeded).toBe(15);
   });
 });
 
@@ -831,9 +1075,16 @@ describe("PR #4 synthetic generator, benchmark & CLI integration", () => {
     expect(okReport.rebuild.matchesInserted).toBe(2500);
     expect(okReport.queries).toHaveLength(7);
 
-    // Query 2_matchup_matrix uses both matches + sets; 3_ft2_set_adaptation computes adaptation splits
+    // Verify updated analytical queries: 2_matchup_matrix (completed_sets), 3_ft2_set_adaptation, 6_session_stamina, 7_regional_rival_lookup
+    const q2 = okReport.queries.find((q) => q.name === "2_matchup_matrix");
     const q3 = okReport.queries.find((q) => q.name === "3_ft2_set_adaptation");
+    const q6 = okReport.queries.find((q) => q.name === "6_session_stamina");
+    const q7 = okReport.queries.find((q) => q.name === "7_regional_rival_lookup");
+    expect(q2?.rowCount).toBeGreaterThan(0);
     expect(q3?.rowCount).toBe(1);
+    expect(q6?.rowCount).toBeGreaterThanOrEqual(1);
+    expect(q7?.rowCount).toBeGreaterThanOrEqual(1);
+    expect(q7?.rowCount).toBeLessThanOrEqual(50);
     for (const q of okReport.queries) {
       expect(q.usesIndex).toBe(true);
       expect(q.hasFullTableScan).toBe(false);

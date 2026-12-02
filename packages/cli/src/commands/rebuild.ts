@@ -1,6 +1,7 @@
-import type { Database } from "bun:sqlite";
-import { mkdir, realpath, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { Database } from "bun:sqlite";
+import { constants as fsConstants } from "node:fs";
+import { chmod, lstat, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, parse, relative } from "node:path";
 import {
   DEFAULT_CFN_ID,
   DEFAULT_MAIN_CHAR,
@@ -45,7 +46,9 @@ export interface RebuildResult {
   setsInserted: number;
   matchesInserted: number;
   notesApplied: ApplyPrivateNotesResult;
+  reconciledSessionNotes: Record<string, string>;
   unmatchedSessionNotes: string[];
+  cleanupWarnings: string[];
   durationMs: number;
   dbBytes: number;
 }
@@ -116,6 +119,16 @@ interface CharacterSessionState {
   activeSet: SetAggregate | null;
 }
 
+function formatSessionUtcPrefix(playedAtSec: number): string {
+  const date = new Date(playedAtSec * 1000);
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  const hour = String(date.getUTCHours()).padStart(2, "0");
+  const minute = String(date.getUTCMinutes()).padStart(2, "0");
+  return `sess_${year}${month}${day}_${hour}${minute}`;
+}
+
 /**
  * Computes a backfill-stable, deterministic `session_id` anchored on the session's
  * first match (`sess_YYYYMMDD_HHMM_<hash>` per spec Section 6.2).
@@ -124,13 +137,7 @@ export function computeSessionId(
   firstMatch: ArchiveMatch,
   usedSessionIds?: ReadonlySet<string>,
 ): string {
-  const date = new Date(firstMatch.played_at * 1000);
-  const year = String(date.getUTCFullYear()).padStart(4, "0");
-  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(date.getUTCDate()).padStart(2, "0");
-  const hour = String(date.getUTCHours()).padStart(2, "0");
-  const minute = String(date.getUTCMinutes()).padStart(2, "0");
-
+  const prefix = formatSessionUtcPrefix(firstMatch.played_at);
   const anchor = [
     firstMatch.my_cfn_id,
     firstMatch.my_char_id,
@@ -139,7 +146,6 @@ export function computeSessionId(
     firstMatch.replay_id,
   ].join("|");
   const digest = new Bun.CryptoHasher("sha256").update(anchor).digest("hex");
-  const prefix = `sess_${year}${month}${day}_${hour}${minute}`;
 
   for (let len = 6; len <= digest.length; len += 4) {
     const candidate = `${prefix}_${digest.slice(0, len)}`;
@@ -167,6 +173,16 @@ function classifySetOutcome(set: SetAggregate): SetOutcome {
   return "DRAW";
 }
 
+function compareReplayIds(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
 function reconstructArchiveState(
   matches: readonly ArchiveMatch[],
   options: { trackedCfnId: number; primaryCharId: string },
@@ -178,7 +194,7 @@ function reconstructArchiveState(
   phaseWatermarks: PhaseWatermark[];
 } {
   const sorted = [...matches].sort(
-    (a, b) => a.played_at - b.played_at || a.replay_id.localeCompare(b.replay_id),
+    (a, b) => a.played_at - b.played_at || compareReplayIds(a.replay_id, b.replay_id),
   );
 
   const playersMap = new Map<number, PlayerAggregate>();
@@ -316,6 +332,7 @@ function reconstructArchiveState(
       prevSet.oppCfnId === match.opp_cfn_id &&
       prevSet.myCharId === match.my_char_id &&
       prevSet.oppCharId === match.opp_char_id &&
+      prevSet.oppControlType === match.opp_control_type &&
       match.played_at - prevSet.lastPlayedAt <= SET_MAX_GAP_SECONDS &&
       prevSet.gamesWon < 2 &&
       prevSet.gamesLost < 2 &&
@@ -385,27 +402,201 @@ function reconstructArchiveState(
   };
 }
 
-async function resolveCanonicalPath(targetPath: string): Promise<string> {
-  const absPath = resolve(targetPath);
-  const missingSegments: string[] = [];
-  let cursor = absPath;
+function reconcileSessionNotes(
+  privateNotes: PrivateNotes,
+  sessions: readonly SessionAggregate[],
+  enrichedMatches: readonly EnrichedMatchRow[],
+): {
+  resolvedNotes: PrivateNotes;
+  reconciledSessionNotes: Record<string, string>;
+  unmatchedSessionNotes: string[];
+} {
+  const reconstructedIds = new Set(sessions.map((s) => s.sessionId));
+  const resolvedSessions: PrivateNotes["sessions"] = {};
+  const candidateUnmatched: string[] = [];
 
-  while (true) {
-    try {
-      const real = await realpath(cursor);
-      return join(real, ...missingSegments.reverse());
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-      const parent = dirname(cursor);
-      if (parent === cursor) {
-        return absPath;
-      }
-      missingSegments.push(basename(cursor));
-      cursor = parent;
+  for (const [sessionId, entry] of Object.entries(privateNotes.sessions)) {
+    if (reconstructedIds.has(sessionId)) {
+      resolvedSessions[sessionId] = entry;
+    } else {
+      candidateUnmatched.push(sessionId);
     }
   }
+
+  if (candidateUnmatched.length === 0) {
+    return {
+      resolvedNotes: privateNotes,
+      reconciledSessionNotes: {},
+      unmatchedSessionNotes: [],
+    };
+  }
+
+  const candidateSet = new Set(candidateUnmatched);
+  const unmatchedPrefixes = new Set<string>();
+  for (const key of candidateUnmatched) {
+    const match = /^(sess_\d{4,}_\d{4})_[0-9a-f]+$/.exec(key);
+    if (match?.[1] !== undefined) {
+      unmatchedPrefixes.add(match[1]);
+    }
+  }
+
+  const aliasToTarget = new Map<string, string>();
+  const targetToAliases = new Map<string, Set<string>>();
+
+  if (unmatchedPrefixes.size > 0) {
+    for (const row of enrichedMatches) {
+      const rowPrefix = formatSessionUtcPrefix(row.match.played_at);
+      if (!unmatchedPrefixes.has(rowPrefix)) {
+        continue;
+      }
+      const candidateId = computeSessionId(row.match);
+      if (!candidateSet.has(candidateId)) {
+        continue;
+      }
+      aliasToTarget.set(candidateId, row.sessionId);
+      const aliases = targetToAliases.get(row.sessionId);
+      if (aliases !== undefined) {
+        aliases.add(candidateId);
+      } else {
+        targetToAliases.set(row.sessionId, new Set([candidateId]));
+      }
+    }
+  }
+
+  const reconciledSessionNotes: Record<string, string> = {};
+  const unmatchedSessionNotes: string[] = [];
+
+  for (const key of candidateUnmatched) {
+    const targetId = aliasToTarget.get(key);
+    const noteEntry = privateNotes.sessions[key];
+    const hasDirectTargetNote =
+      targetId !== undefined && Object.hasOwn(privateNotes.sessions, targetId);
+    const aliasCount = targetId !== undefined ? (targetToAliases.get(targetId)?.size ?? 0) : 0;
+
+    if (targetId !== undefined && noteEntry !== undefined && !hasDirectTargetNote && aliasCount === 1) {
+      resolvedSessions[targetId] = noteEntry;
+      reconciledSessionNotes[key] = targetId;
+    } else {
+      unmatchedSessionNotes.push(key);
+    }
+  }
+
+  unmatchedSessionNotes.sort(compareReplayIds);
+
+  return {
+    resolvedNotes: {
+      ...privateNotes,
+      sessions: resolvedSessions,
+    },
+    reconciledSessionNotes,
+    unmatchedSessionNotes,
+  };
+}
+
+/**
+ * Resolves symlinks component-by-component in filesystem order BEFORE collapsing `..`
+ * segments, preserving support for non-existent trailing paths while rejecting dangling
+ * symlinks and parent traversal past missing segments.
+ */
+async function resolveCanonicalPath(targetPath: string): Promise<string> {
+  let current: string;
+  let remainder: string;
+  let lastVerified = false;
+
+  if (isAbsolute(targetPath)) {
+    const { root } = parse(targetPath);
+    try {
+      current = await realpath(root);
+      lastVerified = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "EACCES") {
+        current = root;
+      } else {
+        throw error;
+      }
+    }
+    remainder = targetPath.slice(root.length);
+  } else {
+    current = await realpath(process.cwd());
+    lastVerified = true;
+    remainder = targetPath;
+  }
+
+  const segments = remainder.split(/[\\/]+/);
+  let inMissingTail = false;
+
+  for (const seg of segments) {
+    if (seg === "" || seg === ".") {
+      continue;
+    }
+
+    if (seg === "..") {
+      if (inMissingTail || !lastVerified) {
+        throw new Error(
+          `Cannot safely resolve parent traversal in path: ${targetPath}`,
+        );
+      }
+      current = dirname(current);
+      try {
+        current = await realpath(current);
+        lastVerified = true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EPERM" || code === "EACCES") {
+          lastVerified = false;
+        } else {
+          throw error;
+        }
+      }
+      continue;
+    }
+
+    if (inMissingTail) {
+      current = join(current, seg);
+      continue;
+    }
+
+    const next = join(current, seg);
+    try {
+      current = await realpath(next);
+      lastVerified = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "EACCES") {
+        // Parent directories above permitted workspace/tmpdir subtrees may deny traversal
+        // (e.g. Seatbelt sandboxes or 0111 dirs); track unverified status until entering
+        // an accessible component.
+        current = next;
+        lastVerified = false;
+        continue;
+      }
+      if (code !== "ENOENT") {
+        throw error;
+      }
+      try {
+        const info = await lstat(next);
+        if (info.isSymbolicLink()) {
+          throw new Error(`Cannot resolve dangling symlink: ${next}`);
+        }
+        inMissingTail = true;
+        current = next;
+      } catch (lstatError) {
+        const lstatCode = (lstatError as NodeJS.ErrnoException).code;
+        if (lstatCode === "ENOENT") {
+          inMissingTail = true;
+          current = next;
+        } else if (lstatCode === "EPERM" || lstatCode === "EACCES") {
+          current = next;
+          lastVerified = false;
+        } else {
+          throw lstatError;
+        }
+      }
+    }
+  }
+
+  return current;
 }
 
 function validatePhaseDefinitions(raw: unknown): PhaseDefinition[] {
@@ -650,35 +841,48 @@ function populateRebuiltDatabase(
   }
 
   const notesApplied = applyPrivateNotesToDatabase(db, privateNotes);
-  // Gather query-planner statistics before truncating WAL into the main DB file.
+  // Gather query-planner statistics before truncating WAL frames into the main DB file.
   db.exec("ANALYZE;");
   db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
 
   return { phasesSeeded, notesApplied };
 }
 
-async function measureSqliteFilesBytes(dbPath: string): Promise<number> {
-  if (dbPath === ":memory:" || dbPath.startsWith("file:")) {
-    return 0;
-  }
-
-  let total = 0;
-  for (const candidate of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
-    try {
-      const info = await stat(candidate);
-      total += info.size;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
+async function assertPathNotDirectory(targetPath: string, label: string): Promise<void> {
+  try {
+    const info = await lstat(targetPath);
+    if (info.isDirectory()) {
+      throw new Error(`${label} cannot be a directory: ${targetPath}`);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
     }
   }
-  return total;
+}
+
+async function safeRemoveCleanupPath(
+  pathToRemove: string,
+  swapped: boolean,
+  cleanupWarnings: string[],
+): Promise<void> {
+  try {
+    await rm(pathToRemove, { force: true });
+  } catch (error) {
+    if (swapped) {
+      cleanupWarnings.push(
+        `Failed to remove ${pathToRemove} after database publication: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
 }
 
 /**
- * Deterministically rebuilds `sf6_stats.db` into an isolated staging file first
- * and atomically swaps it into place only after full reconstruction succeeds.
+ * Deterministically rebuilds `sf6_stats.db` into a private sibling staging file (`0o600` or
+ * existing DB permissions) and atomically swaps it into place after quiescing and verifying
+ * exclusive destination access.
  */
 export async function rebuildDatabase(options: RebuildOptions = {}): Promise<RebuildResult> {
   const startedAtMs = performance.now();
@@ -701,23 +905,28 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
   const trackedCfnId = options.trackedCfnId ?? DEFAULT_CFN_ID;
   const primaryCharId = options.primaryCharId ?? DEFAULT_MAIN_CHAR;
 
-  if (options.archiveDir !== undefined) {
-    let archiveInfo;
-    try {
-      archiveInfo = await stat(archiveDir);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        throw new Error(`Archive directory does not exist: ${archiveDir}`, { cause: error });
-      }
-      throw error;
-    }
-    if (!archiveInfo.isDirectory()) {
-      throw new Error(`Archive path is not a directory: ${archiveDir}`);
-    }
+  if (dbPath.startsWith("file:")) {
+    throw new Error(
+      "SQLite file: URI targets are not supported by rebuild; pass a filesystem path or :memory:",
+    );
   }
 
-  const isFileBackedDb = dbPath !== ":memory:" && !dbPath.startsWith("file:");
+  let archiveInfo;
+  try {
+    archiveInfo = await stat(archiveDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(`Archive directory does not exist: ${archiveDir}`, { cause: error });
+    }
+    throw error;
+  }
+  if (!archiveInfo.isDirectory()) {
+    throw new Error(`Archive path is not a directory: ${archiveDir}`);
+  }
+
+  const isFileBackedDb = dbPath !== ":memory:";
   let resolvedDbPath = dbPath;
+  let existingMode: number | null = null;
 
   if (isFileBackedDb) {
     const [canonDb, canonNotes, canonPhases, canonArchive] = await Promise.all([
@@ -728,18 +937,13 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     ]);
     resolvedDbPath = canonDb;
 
-    try {
-      const dbInfo = await stat(resolvedDbPath);
-      if (dbInfo.isDirectory()) {
-        throw new Error(`Database path is a directory: ${dbPath}`);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-    }
-
-    for (const target of [resolvedDbPath, `${resolvedDbPath}-wal`, `${resolvedDbPath}-shm`]) {
+    const lockPath = `${resolvedDbPath}.rebuild.lock`;
+    for (const target of [
+      resolvedDbPath,
+      `${resolvedDbPath}-wal`,
+      `${resolvedDbPath}-shm`,
+      lockPath,
+    ]) {
       if (target === canonNotes) {
         throw new Error(`Database path (${dbPath}) cannot overlap notes path (${notesPath})`);
       }
@@ -753,6 +957,22 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
         throw new Error(`Database path (${dbPath}) cannot overlap archive directory (${archiveDir})`);
       }
     }
+
+    try {
+      const dbInfo = await lstat(resolvedDbPath);
+      if (dbInfo.isDirectory()) {
+        throw new Error(`Database path is a directory: ${dbPath}`);
+      }
+      existingMode = dbInfo.mode & 0o777;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+    }
+
+    await assertPathNotDirectory(`${resolvedDbPath}-wal`, "SQLite WAL sidecar path");
+    await assertPathNotDirectory(`${resolvedDbPath}-shm`, "SQLite SHM sidecar path");
+    await assertPathNotDirectory(lockPath, "Rebuild lock path");
   }
 
   const [rawPhases, privateNotes, archiveMatches] = await Promise.all([
@@ -766,10 +986,11 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     trackedCfnId,
     primaryCharId,
   });
-  const reconstructedSessionIds = new Set(reconstructed.sessions.map((s) => s.sessionId));
-  const unmatchedSessionNotes = Object.keys(privateNotes.sessions)
-    .filter((id) => !reconstructedSessionIds.has(id))
-    .sort();
+  const reconciliation = reconcileSessionNotes(
+    privateNotes,
+    reconstructed.sessions,
+    reconstructed.enrichedMatches,
+  );
 
   let phasesSeeded = 0;
   let notesApplied: ApplyPrivateNotesResult = {
@@ -777,11 +998,18 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     sessionsUpdated: 0,
     matchesUpdated: 0,
   };
+  let dbBytes = 0;
+  const cleanupWarnings: string[] = [];
 
   if (!isFileBackedDb) {
     const db = openDatabase({ path: dbPath, applySchema: true });
     try {
-      const populated = populateRebuiltDatabase(db, phases, reconstructed, privateNotes);
+      const populated = populateRebuiltDatabase(
+        db,
+        phases,
+        reconstructed,
+        reconciliation.resolvedNotes,
+      );
       phasesSeeded = populated.phasesSeeded;
       notesApplied = populated.notesApplied;
     } finally {
@@ -789,6 +1017,26 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     }
   } else {
     await mkdir(dirname(resolvedDbPath), { recursive: true });
+    const lockPath = `${resolvedDbPath}.rebuild.lock`;
+    let lockAcquired = false;
+
+    try {
+      const lockHandle = await open(
+        lockPath,
+        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
+        0o600,
+      );
+      await lockHandle.close();
+      lockAcquired = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new Error(`Rebuild already in progress (lock exists at ${lockPath})`, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+
     const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const stagingDbPath = join(
       dirname(resolvedDbPath),
@@ -797,36 +1045,73 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     let swapped = false;
 
     try {
+      // Create staging DB strictly with 0600 before writing private notes (CWE-732).
+      const stagingHandle = await open(
+        stagingDbPath,
+        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR,
+        0o600,
+      );
+      await stagingHandle.close();
+
       const db = openDatabase({ path: stagingDbPath, applySchema: true });
       try {
-        const populated = populateRebuiltDatabase(db, phases, reconstructed, privateNotes);
+        const populated = populateRebuiltDatabase(
+          db,
+          phases,
+          reconstructed,
+          reconciliation.resolvedNotes,
+        );
         phasesSeeded = populated.phasesSeeded;
         notesApplied = populated.notesApplied;
       } finally {
         db.close();
       }
 
-      await rename(stagingDbPath, resolvedDbPath);
-      swapped = true;
+      dbBytes = (await stat(stagingDbPath)).size;
+      await chmod(stagingDbPath, existingMode ?? 0o600);
+
+      // Verify exclusive quiesced destination and clear stale destination sidecars BEFORE rename.
+      if (existingMode !== null) {
+        const existingDb = new Database(resolvedDbPath);
+        try {
+          existingDb.exec("PRAGMA busy_timeout = 0;");
+          existingDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+          existingDb.exec("PRAGMA journal_mode = DELETE;");
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+          if (message.includes("locked") || message.includes("busy")) {
+            throw new Error(`Cannot rebuild ${dbPath}: database is in use by another connection`, {
+              cause: error,
+            });
+          }
+          if (!message.includes("not a database") && !message.includes("malformed")) {
+            throw error;
+          }
+        } finally {
+          existingDb.close();
+        }
+      }
 
       await Promise.all([
         rm(`${resolvedDbPath}-wal`, { force: true }),
         rm(`${resolvedDbPath}-shm`, { force: true }),
-        rm(`${stagingDbPath}-wal`, { force: true }),
-        rm(`${stagingDbPath}-shm`, { force: true }),
       ]);
+
+      await rename(stagingDbPath, resolvedDbPath);
+      swapped = true;
     } finally {
       if (!swapped) {
-        await Promise.all([
-          rm(stagingDbPath, { force: true }),
-          rm(`${stagingDbPath}-wal`, { force: true }),
-          rm(`${stagingDbPath}-shm`, { force: true }),
-        ]);
+        await safeRemoveCleanupPath(stagingDbPath, false, cleanupWarnings);
+      }
+      await safeRemoveCleanupPath(`${stagingDbPath}-wal`, swapped, cleanupWarnings);
+      await safeRemoveCleanupPath(`${stagingDbPath}-shm`, swapped, cleanupWarnings);
+      if (lockAcquired) {
+        await safeRemoveCleanupPath(lockPath, swapped, cleanupWarnings);
       }
     }
   }
 
-  const dbBytes = await measureSqliteFilesBytes(dbPath);
   const durationMs = performance.now() - startedAtMs;
 
   return {
@@ -837,7 +1122,9 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     setsInserted: reconstructed.sets.length,
     matchesInserted: reconstructed.enrichedMatches.length,
     notesApplied,
-    unmatchedSessionNotes,
+    reconciledSessionNotes: reconciliation.reconciledSessionNotes,
+    unmatchedSessionNotes: reconciliation.unmatchedSessionNotes,
+    cleanupWarnings,
     durationMs,
     dbBytes,
   };
@@ -899,10 +1186,17 @@ export async function runRebuildCommand(args: readonly string[]): Promise<number
         `Private notes merged -> players: ${result.notesApplied.playersUpdated}, sessions: ${result.notesApplied.sessionsUpdated}, matches: ${result.notesApplied.matchesUpdated}`,
       ].join("\n"),
     );
+    const reconciledEntries = Object.entries(result.reconciledSessionNotes);
+    if (reconciledEntries.length > 0) {
+      console.log(`Reconciled ${reconciledEntries.length} session note key(s) across backfill.`);
+    }
     if (result.unmatchedSessionNotes.length > 0) {
       console.warn(
         `Warning: ${result.unmatchedSessionNotes.length} unmatched session note key(s): ${result.unmatchedSessionNotes.join(", ")}`,
       );
+    }
+    for (const warning of result.cleanupWarnings) {
+      console.warn(`Cleanup warning: ${warning}`);
     }
     return 0;
   } catch (error) {
