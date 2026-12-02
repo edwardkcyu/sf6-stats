@@ -33,3 +33,4 @@ Run an independent, zero-bias code review on any pull request using Antigravity'
 4. **Post or Update Review Comment on GitHub**:
    Save the final Markdown review to a temporary file and run [post-pr-review.sh](./scripts/post-pr-review.sh) from the **trusted `main` checkout**:
    `./.agents/skills/pr-review/scripts/post-pr-review.sh <pr_number> <report_file>`
+   - Run the blind subagent review **once** when opening the PR (or pre-push). Refresh it at most once after CodeRabbit triage **only** if triage fixes materially changed runtime behavior or architecture (never on every minor review round).
