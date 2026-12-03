@@ -131,6 +131,7 @@ describe("DuckDB row mappers", () => {
         phase_id: 14,
         phase_name: "Phase 14",
         patch_version: "4.02",
+        my_char_id: "ryu",
         mr: 1266,
         mr_before: 1272,
         mr_delta: -6,
@@ -142,6 +143,7 @@ describe("DuckDB row mappers", () => {
       },
     ]);
     expect(traj[0]!.mr).toBe(1266);
+    expect(traj[0]!.myCharId).toBe("ryu");
     expect(traj[0]!.mrDelta).toBe(-6);
 
     const matchups = mapMatchupRows([

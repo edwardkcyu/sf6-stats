@@ -130,6 +130,7 @@ export interface MrTrajectoryPoint {
   phaseId: number;
   phaseName: string;
   patchVersion: string;
+  myCharId: string;
   mr: number;
   mrBefore: number | null;
   mrDelta: number | null;

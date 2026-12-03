@@ -15,6 +15,7 @@ function makeMrPoint(overrides: Partial<MrTrajectoryPoint>): MrTrajectoryPoint {
     phaseId: 14,
     phaseName: "Phase 14",
     patchVersion: "4.02",
+    myCharId: "ryu",
     mr: 1500,
     mrBefore: 1492,
     mrDelta: 8,
@@ -79,6 +80,18 @@ describe("computeEmaSeries", () => {
 
     // Phase 14 point 2: 1480 + 26*(1/13) = 1482
     expect(result[3]!.ema25).toBe(1482);
+  });
+
+  test("isolates EMA state per character when interleaved in the same phase", () => {
+    const points: MrTrajectoryPoint[] = [
+      makeMrPoint({ replayId: "R1", phaseId: 14, myCharId: "ryu", mr: 1600 }),
+      makeMrPoint({ replayId: "K1", phaseId: 14, myCharId: "ken", mr: 1200 }),
+      makeMrPoint({ replayId: "R2", phaseId: 14, myCharId: "ryu", mr: 1626 }),
+    ];
+    const result = computeEmaSeries(points, 25, 100);
+    expect(result[0]!.ema25).toBe(1600);
+    expect(result[1]!.ema25).toBe(1200);
+    expect(result[2]!.ema25).toBe(1602);
   });
 });
 

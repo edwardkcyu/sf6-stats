@@ -20,13 +20,15 @@ export interface MrTrajectoryProps {
 
 type XAxisMode = "match" | "date";
 
-function buildPhaseSegmentedValues(
-  series: ReadonlyArray<{ phaseId: number }>,
+function buildSegmentedValues(
+  series: ReadonlyArray<{ phaseId: number; myCharId: string }>,
   pick: (idx: number) => number,
 ): Array<number | null> {
   const out: Array<number | null> = [];
   for (let i = 0; i < series.length; i += 1) {
-    if (i > 0 && series[i]!.phaseId !== series[i - 1]!.phaseId) {
+    const curr = series[i]!;
+    const prev = i > 0 ? series[i - 1]! : null;
+    if (prev && (curr.phaseId !== prev.phaseId || curr.myCharId !== prev.myCharId)) {
       out.push(null);
     }
     out.push(pick(i));
@@ -65,23 +67,24 @@ export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
     const tooltipBg = isDark ? "#0f172a" : "#ffffff";
     const tooltipBorder = isDark ? "#334155" : "#cbd5e1";
 
-    // Build parallel display arrays inserting a null gap at phase boundaries so
-    // lines never draw misleading bridges across 3-month MR resets.
+    // Build parallel display arrays inserting a null gap at phase or character boundaries so
+    // lines never draw misleading bridges across 3-month MR resets or independent character ratings.
     const xLabels: string[] = [];
     const pointMeta: Array<(typeof enriched)[number] | null> = [];
     for (let i = 0; i < enriched.length; i += 1) {
       const pt = enriched[i]!;
-      if (i > 0 && pt.phaseId !== enriched[i - 1]!.phaseId) {
-        xLabels.push("Phase Reset");
+      const prev = i > 0 ? enriched[i - 1]! : null;
+      if (prev && (pt.phaseId !== prev.phaseId || pt.myCharId !== prev.myCharId)) {
+        xLabels.push(pt.phaseId !== prev.phaseId ? "Phase Reset" : "Character Switch");
         pointMeta.push(null);
       }
       xLabels.push(xAxisMode === "match" ? `#${pt.matchIndex}` : formatUnixDate(pt.playedAt));
       pointMeta.push(pt);
     }
 
-    const mrValues = buildPhaseSegmentedValues(enriched, (i) => enriched[i]!.mr);
-    const ema25Values = buildPhaseSegmentedValues(enriched, (i) => enriched[i]!.ema25);
-    const ema100Values = buildPhaseSegmentedValues(enriched, (i) => enriched[i]!.ema100);
+    const mrValues = buildSegmentedValues(enriched, (i) => enriched[i]!.mr);
+    const ema25Values = buildSegmentedValues(enriched, (i) => enriched[i]!.ema25);
+    const ema100Values = buildSegmentedValues(enriched, (i) => enriched[i]!.ema100);
 
     const milestoneLines: Array<{
       yAxis: number;
@@ -156,7 +159,7 @@ export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
           const oppLabel = `${formatCharacterName(pt.oppCharId)} (${pt.oppControlType})`;
           return [
             `<strong>Match #${pt.matchIndex}</strong> · ${formatUnixDateTime(pt.playedAt)}`,
-            `${pt.phaseName} (Patch ${pt.patchVersion})`,
+            `${formatCharacterName(pt.myCharId)} · ${pt.phaseName} (Patch ${pt.patchVersion})`,
             `MR: <strong>${pt.mr}</strong> (${formatSigned(pt.mrDelta)}) · ${resLabel}`,
             `vs ${oppLabel}${pt.oppMr !== null ? ` · ${pt.oppMr} MR` : ""}`,
             `25-EMA: ${pt.ema25.toFixed(1)} · 100-EMA: ${pt.ema100.toFixed(1)}`,

@@ -18,7 +18,8 @@ const TEXT_COLLATOR = new Intl.Collator(undefined, {
 
 /**
  * Computes 25-match and 100-match Exponential Moving Averages (EMA) over chronological MR points.
- * Resets EMA state whenever `phaseId` changes so averages never bleed across 3-month Phase resets.
+ * Isolates EMA state per `(myCharId, phaseId)` so averages never blend across characters
+ * or across 3-month SF6 Phase resets.
  */
 export function computeEmaSeries(
   points: readonly MrTrajectoryPoint[],
@@ -31,20 +32,22 @@ export function computeEmaSeries(
 
   const alphaShort = 2 / (shortWindow + 1);
   const alphaLong = 2 / (longWindow + 1);
-
-  let currentPhaseId: number | null = null;
-  let emaShort = 0;
-  let emaLong = 0;
+  const stateByScope = new Map<string, { emaShort: number; emaLong: number }>();
 
   return points.map((point, index) => {
-    if (currentPhaseId !== point.phaseId) {
-      currentPhaseId = point.phaseId;
+    const scopeKey = `${point.myCharId}:${point.phaseId}`;
+    const existing = stateByScope.get(scopeKey);
+    let emaShort: number;
+    let emaLong: number;
+
+    if (!existing) {
       emaShort = point.mr;
       emaLong = point.mr;
     } else {
-      emaShort = point.mr * alphaShort + emaShort * (1 - alphaShort);
-      emaLong = point.mr * alphaLong + emaLong * (1 - alphaLong);
+      emaShort = point.mr * alphaShort + existing.emaShort * (1 - alphaShort);
+      emaLong = point.mr * alphaLong + existing.emaLong * (1 - alphaLong);
     }
+    stateByScope.set(scopeKey, { emaShort, emaLong });
 
     return {
       ...point,
