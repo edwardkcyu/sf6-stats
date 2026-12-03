@@ -576,7 +576,7 @@ flowchart LR
 | PR #8 | Phase 3 | `feat(cli): add sf6 recap session summary card and rival lookup` | ✅ Done | [#10](https://github.com/edwardkcyu/sf6-stats/pull/10) (`ae94b47`) | Merged to `main`; `sf6 recap` session summary card & `sf6 rivals` H2H lookup. |
 | PR #9 | Phase 3 | `feat(cli): implement Parquet and summary.json static exporter` | ✅ Done | [#11](https://github.com/edwardkcyu/sf6-stats/pull/11) (`03cd36b`) | Merged to `main`; `hyparquet-writer` Parquet & `summary.json` static exporter stripping all private notes/overlay fields. |
 | PR #10 | Phase 4 | `feat(web): scaffold Vite + ECharts + DuckDB-WASM app with MR & Matchup views` | ✅ Done | [#12](https://github.com/edwardkcyu/sf6-stats/pull/12) (`6d7caae`) | Merged to `main`; Vite + React + ECharts + DuckDB-WASM dashboard with FilterBar, MR Trajectory, and Matchup Matrix. |
-| PR #11 | Phase 4 | `feat(web): add adaptation, 1P/2P, finish, stamina & rival views + Pages deploy` | 🚧 In Progress | `pr-11-web-views-pages` | Implementing FT2 Adaptation, 1P/2P Side Audit, Round Finishes, Session Stamina & Tilt, Regional Rivals, and GitHub Pages deploy workflow. |
+| PR #11 | Phase 4 | `feat(web): add adaptation, 1P/2P, finish, stamina & rival views + Pages deploy` | 👀 In Review | [#13](https://github.com/edwardkcyu/sf6-stats/pull/13) | `pr-11-web-views-pages` — FT2 Adaptation, 1P/2P Side Audit, Round Finishes, Session Stamina & Tilt, Regional Rivals, and GitHub Pages deploy workflow. |
 | PR #12 | Phase 5 | `feat(cli): add sf6 sync --push automation, OBS overlay, and Sheets summary export` | ⬜ Not Started | — | — |
 
 ### Phase 1 — Foundation & Storage Core
