@@ -562,7 +562,7 @@ flowchart LR
 
 ### Implementation Progress Tracker
 
-> **Spec Progress**: 4 / 12 PRs merged (PR #5 in review) · Last updated: 2026-12-03
+> **Spec Progress**: 5 / 12 PRs merged (PR #6 in review) · Last updated: 2026-12-03
 
 | PR | Phase | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -570,8 +570,8 @@ flowchart LR
 | PR #2 | Phase 1 | `feat(shared): add SF6 constants, Zod schemas, and Elo math` | ✅ Done | [#2](https://github.com/edwardkcyu/sf6-stats/pull/2) (`65d72b2`) | Merged to `main`; `@sf6-stats/shared` constants, Zod v4 schemas, Elo math, `spec-status` & auto-triage skills, root `README.md`. |
 | PR #3 | Phase 1 | `feat(cli): implement bun:sqlite WAL database and JSONL archiver` | ✅ Done | [#3](https://github.com/edwardkcyu/sf6-stats/pull/3) (`8eeaab6`) | Merged to `main`; `bun:sqlite` WAL client, archive-wide JSONL writer/reader, private notes overlay, `packages/cli/test/db.test.ts`. |
 | PR #4 | Phase 1 | `perf(cli): add sf6 rebuild command and 100k synthetic benchmark` | ✅ Done | [#4](https://github.com/edwardkcyu/sf6-stats/pull/4) (`a050fa1`) | Merged to `main`; transactional 100k rebuild & 7-query performance benchmark (< 5s rebuild, < 10 ms queries). |
-| PR #5 | Phase 2 | `feat(cli): implement sessionizer, FT2 set builder, and MR delta calculator` | 👀 In Review | [#6](https://github.com/edwardkcyu/sf6-stats/pull/6) (`pr-05-session-ft2-ratings`) | Active worktree; modular `packages/cli/src/engine/` reconstruction engine & `packages/cli/test/reconstruct.test.ts`. |
-| PR #6 | Phase 2 | `feat(cli): add Buckler normalizer, inbox watcher, and Bun.serve() ingest server` | ⬜ Not Started | — | — |
+| PR #5 | Phase 2 | `feat(cli): implement sessionizer, FT2 set builder, and MR delta calculator` | ✅ Done | [#6](https://github.com/edwardkcyu/sf6-stats/pull/6) (`8242601`) | Merged to `main`; modular `packages/cli/src/engine/` reconstruction engine & `packages/cli/test/reconstruct.test.ts`. |
+| PR #6 | Phase 2 | `feat(cli): add Buckler normalizer, inbox watcher, and Bun.serve() ingest server` | 👀 In Review | [#7](https://github.com/edwardkcyu/sf6-stats/pull/7) (`pr-06-buckler-ingest-server`) | Active worktree; Buckler normalizer, inbox ingest pipeline & watcher, `Bun.serve()` ingest server, and `sf6 log`. |
 | PR #7 | Phase 2 | `feat(extension): build Manifest V3 Chrome extension & bookmarklet with bun build` | ⬜ Not Started | — | — |
 | PR #8 | Phase 3 | `feat(cli): add sf6 recap session summary card and rival lookup` | ⬜ Not Started | — | — |
 | PR #9 | Phase 3 | `feat(cli): implement Parquet and summary.json static exporter` | ⬜ Not Started | — | — |
