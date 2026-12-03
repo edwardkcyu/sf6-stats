@@ -92,8 +92,8 @@ function sanitizeSettings(raw: Partial<ExtensionSettings> | undefined, base: Ext
 
   if (raw?.delayMs !== undefined) {
     const parsed = Number(raw.delayMs);
-    if (!Number.isInteger(parsed) || parsed < 1000 || parsed > 15000) {
-      throw new Error("Page delay must be an integer between 1000 and 15000 ms");
+    if (!Number.isInteger(parsed) || parsed < DEFAULT_DELAY_MS || parsed > 15000) {
+      throw new Error(`Page delay must be an integer between ${DEFAULT_DELAY_MS} and 15000 ms`);
     }
     next.delayMs = parsed;
   }
@@ -280,11 +280,6 @@ async function runSync(
     const context = nextDataResp.context;
     const parsedTabUrl = parseBucklerProfileUrl(nextDataResp.pageUrl);
     const activeLocale = parsedTabUrl?.locale ?? context.locale ?? settings.locale;
-    const isPage1ForTarget =
-      parsedTabUrl?.isBattlelogRank === true &&
-      parsedTabUrl.cfnId === settings.cfnId &&
-      (context.currentPage === null || context.currentPage === 1) &&
-      context.initialReplayList !== null;
 
     const knownReplayIds =
       deliveryMode === "auto"
@@ -296,15 +291,11 @@ async function runSync(
       cfnId: settings.cfnId,
       locale: activeLocale,
       maxPages: settings.maxPages,
-      baseDelayMs: settings.delayMs,
+      baseDelayMs: Math.max(DEFAULT_DELAY_MS, settings.delayMs),
       jitterMs: DEFAULT_JITTER_MS,
       knownReplayIds,
-      initialPage1: isPage1ForTarget
-        ? {
-            matches: context.initialReplayList ?? [],
-            totalPages: context.totalPages,
-          }
-        : null,
+      // Always fetch a fresh page 1 so leaving the Buckler tab open across matches never serves stale __NEXT_DATA__.
+      initialPage1: null,
       fetchPage: async (dataUrl) => {
         const resp = await sendTabMessage(api, tabId, {
           type: "FETCH_BATTLELOG_PAGE",

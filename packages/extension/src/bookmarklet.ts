@@ -90,10 +90,6 @@ async function runBookmarklet(): Promise<void> {
     const parsedUrl = parseBucklerProfileUrl(window.location.href);
     const cfnId = parsedUrl?.cfnId ?? context.cfnId ?? DEFAULT_CFN_ID;
     const locale = parsedUrl?.locale ?? context.locale ?? DEFAULT_LOCALE;
-    const isPage1ForTarget =
-      parsedUrl?.isBattlelogRank === true &&
-      (context.currentPage === null || context.currentPage === 1) &&
-      context.initialReplayList !== null;
 
     const knownReplayIds = await fetchKnownReplayIds(
       DEFAULT_SERVER_URL,
@@ -108,12 +104,8 @@ async function runBookmarklet(): Promise<void> {
       baseDelayMs: DEFAULT_DELAY_MS,
       jitterMs: DEFAULT_JITTER_MS,
       knownReplayIds,
-      initialPage1: isPage1ForTarget
-        ? {
-            matches: context.initialReplayList ?? [],
-            totalPages: context.totalPages,
-          }
-        : null,
+      // Always fetch a fresh page 1 so leaving the Buckler tab open across matches never serves stale __NEXT_DATA__.
+      initialPage1: null,
       fetchPage: async (dataUrl) => {
         if (!isBucklerDataUrl(dataUrl)) {
           throw new Error(`Invalid Buckler data URL: ${dataUrl}`);
