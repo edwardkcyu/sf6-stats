@@ -328,14 +328,14 @@ describe("PR #4 sf6 rebuild command", () => {
         )
         .get();
       expect(p14Match).toEqual({
-        my_mr_before: null,
-        my_mr_after: 1560,
+        my_mr_before: 1560,
+        my_mr_after: null,
         mr_delta: null,
         tags: '["sa3-cashout"]',
         notes: "Phase 14 opener",
       });
 
-      // Verify intra-phase delta on M2_S1_G2 (+8)
+      // Verify intra-phase delta on M2_S1_G2 (-8 under pre-match timing: 1616 -> 1608)
       const m2 = db
         .query<
           {
@@ -348,9 +348,9 @@ describe("PR #4 sf6 rebuild command", () => {
         >("SELECT my_mr_before, my_mr_after, mr_delta, game_in_set FROM matches WHERE replay_id = 'M2_S1_G2'")
         .get();
       expect(m2).toEqual({
-        my_mr_before: 1608,
-        my_mr_after: 1616,
-        mr_delta: 8,
+        my_mr_before: 1616,
+        my_mr_after: 1608,
+        mr_delta: -8,
         game_in_set: 2,
       });
 
@@ -760,13 +760,20 @@ describe("PR #4 sf6 rebuild command", () => {
         .get();
       expect(p13).toEqual({ starting_mr: 1600, peak_mr: 1624, ending_mr: 1620 });
 
-      // Ken still gets per-match MR reconstruction (+50)
+      // Ken still gets per-match MR reconstruction (+50 on DOM_KEN_1, null tail on DOM_KEN_2)
+      const ken1 = db
+        .query<{ my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null }, []>(
+          "SELECT my_mr_before, my_mr_after, mr_delta FROM matches WHERE replay_id = 'DOM_KEN_1'",
+        )
+        .get();
+      expect(ken1).toEqual({ my_mr_before: 1800, my_mr_after: 1850, mr_delta: 50 });
+
       const ken2 = db
         .query<{ my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null }, []>(
           "SELECT my_mr_before, my_mr_after, mr_delta FROM matches WHERE replay_id = 'DOM_KEN_2'",
         )
         .get();
-      expect(ken2).toEqual({ my_mr_before: 1800, my_mr_after: 1850, mr_delta: 50 });
+      expect(ken2).toEqual({ my_mr_before: 1850, my_mr_after: null, mr_delta: null });
 
       // Back-to-back sets vs 2555555555 split cleanly
       const b2b = db
@@ -815,9 +822,9 @@ describe("PR #4 sf6 rebuild command", () => {
         )
         .get();
       expect(lpRow).toEqual({
-        my_lp_before: 22000,
-        my_lp_after: 22050,
-        lp_delta: 50,
+        my_lp_before: 22050,
+        my_lp_after: null,
+        lp_delta: null,
         mr_delta: null,
       });
 

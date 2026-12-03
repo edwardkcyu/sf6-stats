@@ -9,6 +9,7 @@ import {
 } from "@sf6-stats/shared";
 import { applyPrivateNotesToDatabase, type ApplyPrivateNotesResult } from "../db";
 import {
+  DEFAULT_SNAPSHOT_TIMING,
   computeMatchRatings,
   type PhaseWatermark,
   type RatingAnomaly,
@@ -161,7 +162,7 @@ export function reconstructMatches(
 ): ReconstructedState {
   const trackedCfnId = options.trackedCfnId ?? DEFAULT_CFN_ID;
   const primaryCharId = options.primaryCharId ?? DEFAULT_MAIN_CHAR;
-  const snapshotTiming = options.snapshotTiming ?? "post-match";
+  const snapshotTiming = options.snapshotTiming ?? DEFAULT_SNAPSHOT_TIMING;
 
   const { sorted, duplicateReplayIdsSkipped } = sortMatchesChronologically(matches);
   const players = buildPlayers(sorted);
@@ -636,7 +637,7 @@ export function reconstructDatabase(
     }
 
     const effectiveTiming: RatingSnapshotTiming =
-      options.snapshotTiming ?? existingTiming ?? "post-match";
+      options.snapshotTiming ?? existingTiming ?? DEFAULT_SNAPSHOT_TIMING;
 
     const snapshotNotes = snapshotPrivateNotesFromDatabase(db);
     const existingMatches = readExistingMatchesFromDatabase(db, effectiveTiming);

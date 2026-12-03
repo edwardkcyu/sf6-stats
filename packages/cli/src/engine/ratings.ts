@@ -13,6 +13,9 @@ import {
  */
 export type RatingSnapshotTiming = "post-match" | "pre-match";
 
+/** Default Buckler rating snapshot timing calibrated against live `1155748759` capture. */
+export const DEFAULT_SNAPSHOT_TIMING: RatingSnapshotTiming = "pre-match";
+
 /** Computed pre/post-match MR and LP deltas for a single match. */
 export interface MatchRatingDelta {
   myMrBefore: number | null;
@@ -97,7 +100,7 @@ export function computeMatchRatings(
 ): ComputeMatchRatingsResult {
   const trackedCfnId = options.trackedCfnId ?? DEFAULT_CFN_ID;
   const primaryCharId = options.primaryCharId ?? DEFAULT_MAIN_CHAR;
-  const snapshotTiming = options.snapshotTiming ?? "post-match";
+  const snapshotTiming = options.snapshotTiming ?? DEFAULT_SNAPSHOT_TIMING;
   const anomalyTolerance = options.anomalyTolerance ?? 4;
 
   if (!Number.isFinite(anomalyTolerance) || anomalyTolerance < 0) {

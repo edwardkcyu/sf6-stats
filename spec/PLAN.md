@@ -562,7 +562,7 @@ flowchart LR
 
 ### Implementation Progress Tracker
 
-> **Spec Progress**: 6 / 12 PRs merged (PR #7 in review) · Last updated: 2026-12-03
+> **Spec Progress**: 7 / 12 PRs merged · Last updated: 2026-12-03
 
 | PR | Phase | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -572,7 +572,7 @@ flowchart LR
 | PR #4 | Phase 1 | `perf(cli): add sf6 rebuild command and 100k synthetic benchmark` | ✅ Done | [#4](https://github.com/edwardkcyu/sf6-stats/pull/4) (`a050fa1`) | Merged to `main`; transactional 100k rebuild & 7-query performance benchmark (< 5s rebuild, < 10 ms queries). |
 | PR #5 | Phase 2 | `feat(cli): implement sessionizer, FT2 set builder, and MR delta calculator` | ✅ Done | [#6](https://github.com/edwardkcyu/sf6-stats/pull/6) (`8242601`) | Merged to `main`; modular `packages/cli/src/engine/` reconstruction engine & `packages/cli/test/reconstruct.test.ts`. |
 | PR #6 | Phase 2 | `feat(cli): add Buckler normalizer, inbox watcher, and Bun.serve() ingest server` | ✅ Done | [#7](https://github.com/edwardkcyu/sf6-stats/pull/7) (`65ac1f6`) | Merged to `main`; Buckler normalizer, inbox ingest pipeline & watcher, `Bun.serve()` ingest server, and `sf6 log`. |
-| PR #7 | Phase 2 | `feat(extension): build Manifest V3 Chrome extension & bookmarklet with bun build` | 👀 In Review | [#8](https://github.com/edwardkcyu/sf6-stats/pull/8) (`pr-07-buckler-extension`) | Active worktree; MV3 extension, bookmarklet, MR calibration helper (live Buckler `1155748759` browser calibration pending user session). |
+| PR #7 | Phase 2 | `feat(extension): build Manifest V3 Chrome extension & bookmarklet with bun build` | ✅ Done | [#8](https://github.com/edwardkcyu/sf6-stats/pull/8) (`392f900`) | Merged to `main`; MV3 extension, bookmarklet, and live `1155748759` calibration (`pre-match` MR default + Year 2/3/4 character IDs). |
 | PR #8 | Phase 3 | `feat(cli): add sf6 recap session summary card and rival lookup` | ⬜ Not Started | — | — |
 | PR #9 | Phase 3 | `feat(cli): implement Parquet and summary.json static exporter` | ⬜ Not Started | — | — |
 | PR #10 | Phase 4 | `feat(web): scaffold Vite + ECharts + DuckDB-WASM app with MR & Matchup views` | ⬜ Not Started | — | — |
