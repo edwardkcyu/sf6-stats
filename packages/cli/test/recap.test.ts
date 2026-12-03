@@ -596,6 +596,70 @@ describe("sf6 rivals", () => {
     expect(cliMissing.exitCode).toBe(1);
     expect(cliMissing.stderr).toContain("Opponent not found");
   });
+
+  test("name search applies --min-games and --char eligibility filters and ranks before pagination", async () => {
+    const dir = await makeTempDir();
+    const dbPath = join(dir, "rivals-name-cap.db");
+    const base = 1795730400;
+
+    const matches: ArchiveMatch[] = [
+      // Older opponent with 3 games vs Ryu
+      makeMatch({
+        replay_id: "VET_1",
+        played_at: base,
+        my_char_id: "ryu",
+        opp_cfn_id: 2100000001,
+        opp_name: "KenVeteran",
+        opp_char_id: "ken",
+      }),
+      makeMatch({
+        replay_id: "VET_2",
+        played_at: base + 120,
+        my_char_id: "ryu",
+        opp_cfn_id: 2100000001,
+        opp_name: "KenVeteran",
+        opp_char_id: "ken",
+      }),
+      makeMatch({
+        replay_id: "VET_3",
+        played_at: base + 240,
+        my_char_id: "ryu",
+        opp_cfn_id: 2100000001,
+        opp_name: "KenVeteran",
+        opp_char_id: "ken",
+      }),
+    ];
+
+    // 105 newer matching opponents with 1 game each
+    for (let i = 1; i <= 105; i += 1) {
+      matches.push(
+        makeMatch({
+          replay_id: `NEW_${i}`,
+          played_at: base + 3000 + i * 60,
+          my_char_id: "ryu",
+          opp_cfn_id: 2200000000 + i,
+          opp_name: `KenNew_${String(i).padStart(3, "0")}`,
+          opp_char_id: "ken",
+        }),
+      );
+    }
+
+    const { db } = await seedTestDb(dbPath, matches);
+    try {
+      const minGamesRes = listRivals(db, { nameQuery: "Ken", minGames: 2, limit: 5 });
+      expect(minGamesRes.totalMatched).toBe(1);
+      expect(minGamesRes.rivals).toHaveLength(1);
+      expect(minGamesRes.rivals[0]!.latestName).toBe("KenVeteran");
+      expect(minGamesRes.rivals[0]!.lifetime.games).toBe(3);
+
+      const charRankedRes = listRivals(db, { nameQuery: "Ken", charId: "ryu", limit: 5 });
+      expect(charRankedRes.totalMatched).toBe(106);
+      expect(charRankedRes.rivals).toHaveLength(5);
+      expect(charRankedRes.rivals[0]!.latestName).toBe("KenVeteran");
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe("query plans and CLI entrypoint", () => {
@@ -631,6 +695,10 @@ describe("query plans and CLI entrypoint", () => {
         {
           name: "rivals_frequent_opps_by_char",
           sql: `SELECT opp_cfn_id, COUNT(*) AS games, MAX(played_at) AS last_played_at FROM matches WHERE my_char_id = 'ryu' GROUP BY opp_cfn_id HAVING COUNT(*) >= 1 ORDER BY games DESC, last_played_at DESC LIMIT 60`,
+        },
+        {
+          name: "rivals_name_search_join",
+          sql: `SELECT p.cfn_id, p.latest_name, p.first_seen_at, p.last_seen_at, p.is_rival, p.notes FROM players p JOIN matches m ON m.opp_cfn_id = p.cfn_id WHERE LOWER(p.latest_name) LIKE LOWER('%Ken%') ESCAPE '\\' AND (0 = 0 OR p.is_rival = 1) AND ('ryu' IS NULL OR m.my_char_id = 'ryu') GROUP BY p.cfn_id HAVING COUNT(*) >= 2 ORDER BY p.is_rival DESC, COUNT(*) DESC, p.last_seen_at DESC, p.cfn_id ASC`,
         },
       ];
 

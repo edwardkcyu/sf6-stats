@@ -443,24 +443,39 @@ export function listRivals(db: Database, options: ListRivalsOptions = {}): ListR
     currentPhaseName = phaseRow?.name ?? null;
   }
 
-  let candidatePlayers: PlayerRow[] = [];
-
   if (options.nameQuery !== undefined && options.nameQuery.trim().length > 0) {
     const escaped = escapeSqlLikePattern(options.nameQuery.trim());
-    const scanCap = Math.max(limit * 4, 100);
-    candidatePlayers = db
-      .query<PlayerRow, [string, number]>(
-        `SELECT cfn_id, latest_name, first_seen_at, last_seen_at, is_rival, notes
-         FROM players
-         WHERE LOWER(latest_name) LIKE LOWER(?1) ESCAPE '\\'
-         ORDER BY is_rival DESC, last_seen_at DESC
-         LIMIT ?2`,
+    const matchedPlayers = db
+      .query<PlayerRow, [string, number, string | null, number]>(
+        `SELECT p.cfn_id, p.latest_name, p.first_seen_at, p.last_seen_at, p.is_rival, p.notes
+         FROM players p
+         JOIN matches m ON m.opp_cfn_id = p.cfn_id
+         WHERE LOWER(p.latest_name) LIKE LOWER(?1) ESCAPE '\\'
+           AND (?2 = 0 OR p.is_rival = 1)
+           AND (?3 IS NULL OR m.my_char_id = ?3)
+         GROUP BY p.cfn_id
+         HAVING COUNT(*) >= ?4
+         ORDER BY p.is_rival DESC, COUNT(*) DESC, p.last_seen_at DESC, p.cfn_id ASC`,
       )
-      .all(`%${escaped}%`, scanCap);
-    if (onlyRivals) {
-      candidatePlayers = candidatePlayers.filter((p) => p.is_rival === 1);
-    }
-  } else if (onlyRivals) {
+      .all(`%${escaped}%`, onlyRivals ? 1 : 0, normalizedCharId ?? null, minGames);
+
+    const pagedPlayers = matchedPlayers.slice(0, limit);
+    const rivals: RivalSummary[] = pagedPlayers.map((player) => {
+      const matches = fetchMatchesForOpponent(db, player.cfn_id, normalizedCharId);
+      return summarizeOpponentMatches(player, matches, currentPhaseId);
+    });
+
+    return {
+      currentPhaseId,
+      currentPhaseName,
+      totalMatched: matchedPlayers.length,
+      rivals,
+    };
+  }
+
+  let candidatePlayers: PlayerRow[] = [];
+
+  if (onlyRivals) {
     candidatePlayers = db
       .query<PlayerRow, []>(
         `SELECT cfn_id, latest_name, first_seen_at, last_seen_at, is_rival, notes
