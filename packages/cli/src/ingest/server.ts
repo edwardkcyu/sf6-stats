@@ -18,6 +18,7 @@ import {
   loadPrivateNotes,
   openDatabase,
   readArchiveMatches,
+  readArchiveReplayIds,
   seedPhases,
 } from "../db";
 import { reconstructDatabase } from "../engine";
@@ -230,13 +231,20 @@ export async function startIngestServer(
     return run;
   };
 
+  let knownArchiveIds = new Set<string>();
   try {
     db.exec("PRAGMA busy_timeout = 5000;");
     seedPhases(db, phases);
 
+    const archiveFiles = await listArchiveFiles(archiveDir);
+    for (const filePath of archiveFiles) {
+      for (const id of await readArchiveReplayIds(filePath)) {
+        knownArchiveIds.add(id);
+      }
+    }
+
     // Hydrate cold DB once on startup if archive/*.jsonl already exists.
     if (getKnownReplayIds(db).size === 0) {
-      const archiveFiles = await listArchiveFiles(archiveDir);
       if (archiveFiles.length > 0) {
         const archiveMatches = await readArchiveMatches(archiveDir);
         if (archiveMatches.length > 0) {
@@ -364,17 +372,30 @@ export async function startIngestServer(
       }
 
       try {
-        const result = await enqueueWrite(() =>
-          ingestBucklerPayload(bodyResult.value, {
-            db,
-            phases,
-            archiveDir,
-            notesPath,
-            trackedCfnId,
-            primaryCharId,
-            rawSource: "buckler-ext",
-          }),
-        );
+        const result = await enqueueWrite(async () => {
+          try {
+            return await ingestBucklerPayload(bodyResult.value, {
+              db,
+              phases,
+              archiveDir,
+              notesPath,
+              trackedCfnId,
+              primaryCharId,
+              rawSource: "buckler-ext",
+              knownArchiveIds,
+            });
+          } catch (ingestError) {
+            // Rebuild archive cache on failure in case of partial phase write.
+            const refreshed = new Set<string>();
+            for (const filePath of await listArchiveFiles(archiveDir)) {
+              for (const id of await readArchiveReplayIds(filePath)) {
+                refreshed.add(id);
+              }
+            }
+            knownArchiveIds = refreshed;
+            throw ingestError;
+          }
+        });
         return jsonResponse({ status: "ok", ...result }, 200, corsHeaders);
       } catch (error) {
         if (error instanceof IngestBatchError) {

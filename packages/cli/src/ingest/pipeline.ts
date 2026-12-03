@@ -59,6 +59,7 @@ export interface IngestOptions {
   snapshotTiming?: RatingSnapshotTiming;
   allowDropUnmatchedSessionNotes?: boolean;
   ingestedAt?: number;
+  knownArchiveIds?: Set<string>;
 }
 
 /** Summary returned after ingesting a batch of matches or Buckler payload. */
@@ -139,18 +140,21 @@ export async function ingestArchiveMatches(
 
     let existingDbIds = getKnownReplayIds(db);
 
-    const existingArchiveIds = new Set<string>();
-    const archiveFiles = await listArchiveFiles(archiveDir);
-    for (const filePath of archiveFiles) {
-      const ids = await readArchiveReplayIds(filePath);
-      for (const id of ids) {
-        existingArchiveIds.add(id);
+    let existingArchiveIds = options.knownArchiveIds;
+    const archiveFiles = existingArchiveIds === undefined ? await listArchiveFiles(archiveDir) : null;
+    if (existingArchiveIds === undefined) {
+      existingArchiveIds = new Set<string>();
+      for (const filePath of archiveFiles!) {
+        const ids = await readArchiveReplayIds(filePath);
+        for (const id of ids) {
+          existingArchiveIds.add(id);
+        }
       }
     }
 
     // Cold-DB hydration: if SQLite is empty but archive/*.jsonl exists, hydrate first so
     // session clustering, FT2 sets, MR deltas, and private notes stay consistent.
-    if (existingDbIds.size === 0 && archiveFiles.length > 0) {
+    if (existingDbIds.size === 0 && (archiveFiles ?? (await listArchiveFiles(archiveDir))).length > 0) {
       const archiveMatches = await readArchiveMatches(archiveDir);
       if (archiveMatches.length > 0) {
         const privateNotes = await loadPrivateNotes(notesPath);
@@ -226,7 +230,13 @@ export async function ingestArchiveMatches(
             archiveDir,
             knownReplayIds: existingArchiveIds,
           })
-        : { appendedCount: 0, filesWritten: [] as string[] };
+        : { appendedCount: 0, filesWritten: [] as string[], appendedReplayIds: [] as string[] };
+
+    if (options.knownArchiveIds !== undefined) {
+      for (const id of archiveResult.appendedReplayIds) {
+        options.knownArchiveIds.add(id);
+      }
+    }
 
     return {
       receivedCount: matches.length,
@@ -319,6 +329,7 @@ export interface IngestInboxFileOutcome {
   insertedCount: number;
   duplicateCount: number;
   archivedCount: number;
+  fileSignature?: string;
   movedTo?: string;
   error?: string;
 }
@@ -399,9 +410,25 @@ export async function ingestInbox(options: IngestInboxOptions = {}): Promise<Ing
   let duplicateCount = 0;
   let archivedCount = 0;
 
+  const archiveDir = options.archiveDir ?? DEFAULT_ARCHIVE_DIR;
+  let knownArchiveIds = options.knownArchiveIds;
+  if (knownArchiveIds === undefined && jsonFiles.length > 0) {
+    knownArchiveIds = new Set<string>();
+    for (const archiveFile of await listArchiveFiles(archiveDir)) {
+      for (const id of await readArchiveReplayIds(archiveFile)) {
+        knownArchiveIds.add(id);
+      }
+    }
+  }
+
   for (const filePath of jsonFiles) {
     try {
-      const res = await ingestJsonFile(filePath, options);
+      const preStat = await stat(filePath);
+      const fileSignature = `${preStat.mtimeMs}:${preStat.size}`;
+      const res = await ingestJsonFile(filePath, {
+        ...options,
+        ...(knownArchiveIds !== undefined ? { knownArchiveIds } : {}),
+      });
       let movedTo: string | undefined;
       if (options.moveProcessed === true) {
         movedTo = await moveFileToProcessed(inboxDir, filePath);
@@ -416,9 +443,18 @@ export async function ingestInbox(options: IngestInboxOptions = {}): Promise<Ing
         insertedCount: res.insertedCount,
         duplicateCount: res.duplicateCount,
         archivedCount: res.archivedCount,
+        fileSignature,
         ...(movedTo !== undefined ? { movedTo } : {}),
       });
     } catch (error) {
+      if (options.knownArchiveIds === undefined && knownArchiveIds !== undefined) {
+        knownArchiveIds = new Set<string>();
+        for (const archiveFile of await listArchiveFiles(archiveDir)) {
+          for (const id of await readArchiveReplayIds(archiveFile)) {
+            knownArchiveIds.add(id);
+          }
+        }
+      }
       filesFailed += 1;
       outcomes.push({
         filePath,
@@ -575,16 +611,8 @@ export function watchInbox(options: WatchInboxOptions = {}): InboxWatcherHandle 
           try {
             const initial = await ingestInbox(options);
             for (const outcome of initial.outcomes) {
-              if (outcome.ok && options.moveProcessed !== true) {
-                try {
-                  const st = await stat(outcome.filePath);
-                  processedSignatures.set(
-                    basename(outcome.filePath),
-                    `${st.mtimeMs}:${st.size}`,
-                  );
-                } catch {
-                  // Ignore if removed externally.
-                }
+              if (outcome.ok && options.moveProcessed !== true && outcome.fileSignature !== undefined) {
+                processedSignatures.set(basename(outcome.filePath), outcome.fileSignature);
               }
               options.onIngest?.(outcome);
             }
