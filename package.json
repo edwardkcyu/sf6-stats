@@ -12,7 +12,8 @@
     "dev:web": "bun run --cwd packages/web dev",
     "build:web": "bun run --cwd packages/web build",
     "typecheck": "bun check",
-    "test": "bun test"
+    "test": "bun test",
+    "worktree:create": "./.agents/skills/git-pr-workflow/scripts/create-worktree.sh"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5"
