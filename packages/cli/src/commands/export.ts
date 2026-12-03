@@ -92,7 +92,7 @@ export interface PublicExportMatchRow {
   set_outcome: SetOutcome;
   my_cfn_id: number;
   my_char_id: string;
-  my_control_type: string;
+  my_control_type: ControlType;
   my_side: number | null;
   result: MatchResult;
   rounds_won: number;
@@ -535,9 +535,19 @@ function finalizeSideStats(acc: ReturnType<typeof createSideAcc>): ExportSideSta
   };
 }
 
+function pickDominantCharInPhase(phaseMatches: readonly PublicExportMatchRow[]): string | null {
+  const counts = new Map<string, number>();
+  for (const m of phaseMatches) {
+    counts.set(m.my_char_id, (counts.get(m.my_char_id) ?? 0) + 1);
+  }
+  const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return sorted[0]?.[0] ?? null;
+}
+
 function buildPhaseSummary(
   phase: PublicPhaseRow,
   phaseMatches: readonly PublicExportMatchRow[],
+  preferredCharId: string,
 ): ExportPhaseSummary {
   let wins = 0;
   let losses = 0;
@@ -549,6 +559,11 @@ function buildPhaseSummary(
   let netMrSum = 0;
   let hasMrDelta = false;
 
+  const hasPreferred = phaseMatches.some((m) => m.my_char_id === preferredCharId);
+  const mrCharId = hasPreferred
+    ? preferredCharId
+    : (pickDominantCharInPhase(phaseMatches) ?? preferredCharId);
+
   for (const m of phaseMatches) {
     if (m.result === MATCH_RESULT.WIN) {
       wins += 1;
@@ -558,7 +573,7 @@ function buildPhaseSummary(
       draws += 1;
     }
 
-    if (m.rating_type === "MR") {
+    if (m.rating_type === "MR" && m.my_char_id === mrCharId) {
       const startCandidate = m.my_mr_before ?? m.my_mr_after;
       if (startingMr === null && startCandidate !== null) {
         startingMr = startCandidate;
@@ -715,7 +730,7 @@ export function buildExportSummary(params: {
       starts_at: phaseMatches[0]!.played_at,
       ends_at: null,
     };
-    phaseSummaries.push(buildPhaseSummary(phaseMeta, phaseMatches));
+    phaseSummaries.push(buildPhaseSummary(phaseMeta, phaseMatches, mainChar));
   }
   phaseSummaries.sort((a, b) => b.phaseId - a.phaseId);
 
@@ -733,8 +748,11 @@ export function buildExportSummary(params: {
     .sort((a, b) => b.matches - a.matches || a.charId.localeCompare(b.charId));
 
   const scopePhaseId = latestMainCharPhaseId ?? latestAnyPhaseId;
-  const scopeCharId =
-    latestMainCharPhaseId !== null ? mainChar : (characters[0]?.charId ?? mainChar);
+  const fallbackCharId =
+    latestAnyPhaseId !== null
+      ? (pickDominantCharInPhase(matchesByPhase.get(latestAnyPhaseId) ?? []) ?? mainChar)
+      : mainChar;
+  const scopeCharId = latestMainCharPhaseId !== null ? mainChar : fallbackCharId;
   const activePhaseScope =
     scopePhaseId !== null ? { charId: scopeCharId, phaseId: scopePhaseId } : null;
   const activePhase =
@@ -1011,14 +1029,66 @@ async function assertExportDirectoryValid(outDir: string): Promise<void> {
   }
 }
 
-async function atomicWriteOutput(targetPath: string, data: string | Uint8Array): Promise<void> {
-  const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const tmpPath = `${targetPath}.${suffix}.tmp`;
+async function pathExists(targetPath: string): Promise<boolean> {
   try {
-    await Bun.write(tmpPath, data);
-    await rename(tmpPath, targetPath);
+    await lstat(targetPath);
+    return true;
   } catch (error) {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Stages both `matches.parquet` and `summary.json` into sibling temp files first, then
+ * swaps both into place with rollback of the first file if the second rename fails.
+ */
+async function publishExportArtifacts(params: {
+  parquetPath: string;
+  parquetBytes: Uint8Array;
+  summaryPath: string;
+  summaryJson: string;
+}): Promise<void> {
+  const { parquetPath, parquetBytes, summaryPath, summaryJson } = params;
+  const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const parquetTmp = `${parquetPath}.${suffix}.tmp`;
+  const summaryTmp = `${summaryPath}.${suffix}.tmp`;
+  const parquetBak = `${parquetPath}.${suffix}.bak`;
+  let movedParquetToBak = false;
+  let swappedParquet = false;
+
+  try {
+    await Promise.all([Bun.write(parquetTmp, parquetBytes), Bun.write(summaryTmp, summaryJson)]);
+
+    if (await pathExists(parquetPath)) {
+      await rename(parquetPath, parquetBak);
+      movedParquetToBak = true;
+    }
+
+    await rename(parquetTmp, parquetPath);
+    swappedParquet = true;
+
+    await rename(summaryTmp, summaryPath);
+
+    if (movedParquetToBak) {
+      await rm(parquetBak, { force: true }).catch(() => undefined);
+    }
+  } catch (error) {
+    if (swappedParquet) {
+      if (movedParquetToBak) {
+        await rename(parquetBak, parquetPath).catch(() => undefined);
+      } else {
+        await rm(parquetPath, { force: true }).catch(() => undefined);
+      }
+    } else if (movedParquetToBak) {
+      await rename(parquetBak, parquetPath).catch(() => undefined);
+    }
+    await Promise.all([
+      rm(parquetTmp, { force: true }).catch(() => undefined),
+      rm(summaryTmp, { force: true }).catch(() => undefined),
+    ]);
     throw error;
   }
 }
@@ -1076,10 +1146,12 @@ export async function exportDatabase(
   const parquetBytes = new Uint8Array(parquetBuffer);
   const summaryBytes = Buffer.byteLength(summaryJson, "utf8");
 
-  await Promise.all([
-    atomicWriteOutput(parquetPath, parquetBytes),
-    atomicWriteOutput(summaryPath, summaryJson),
-  ]);
+  await publishExportArtifacts({
+    parquetPath,
+    parquetBytes,
+    summaryPath,
+    summaryJson,
+  });
 
   return {
     outDir,

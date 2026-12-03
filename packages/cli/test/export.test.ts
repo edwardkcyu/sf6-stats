@@ -553,4 +553,89 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
       }
     });
   });
+
+  test("isolates phase MR watermarks to selected character and scopes fallback char to active phase", async () => {
+    await withTempDir(async (dir) => {
+      // 1. Mixed Ryu (1600 MR) + Ken (1850 MR) in Phase 14 -> activePhase MR stays Ryu-only
+      const mixedArchive = join(dir, "mixed-archive");
+      const mixedDbPath = join(dir, "mixed.db");
+      await appendMatchesToArchive(
+        [
+          makeArchiveMatch({
+            replay_id: "MIX_RYU_1",
+            played_at: 1_795_730_400,
+            my_char_id: "ryu",
+            my_mr_reported: 1600,
+          }),
+          makeArchiveMatch({
+            replay_id: "MIX_KEN_1",
+            played_at: 1_795_731_000,
+            my_char_id: "ken",
+            my_mr_reported: 1850,
+            opp_cfn_id: 3_111_222_334,
+          }),
+        ],
+        { archiveDir: mixedArchive },
+      );
+      await rebuildDatabase({ dbPath: mixedDbPath, archiveDir: mixedArchive });
+
+      const mixedDb = openDatabase({ path: mixedDbPath, applySchema: false });
+      try {
+        const res = await exportDatabase(mixedDb, {
+          outDir: join(dir, "mixed-out"),
+          mainChar: "ryu",
+        });
+        expect(res.summary.activePhase?.matchesPlayed).toBe(2);
+        expect(res.summary.activePhase?.startingMr).toBe(1600);
+        expect(res.summary.activePhase?.currentMr).toBe(1600);
+        expect(res.summary.activePhase?.peakMr).toBe(1600);
+      } finally {
+        mixedDb.close();
+      }
+
+      // 2. Fallback when mainChar (ryu) has 0 matches: Ken has 2 in Phase 13, Luke has 1 in Phase 14
+      const fbArchive = join(dir, "fb-archive");
+      const fbDbPath = join(dir, "fb.db");
+      await appendMatchesToArchive(
+        [
+          makeArchiveMatch({
+            replay_id: "FB_P13_KEN_1",
+            played_at: 1_785_600_000,
+            phase_id: 13,
+            my_char_id: "ken",
+            my_mr_reported: 1550,
+          }),
+          makeArchiveMatch({
+            replay_id: "FB_P13_KEN_2",
+            played_at: 1_785_600_200,
+            phase_id: 13,
+            my_char_id: "ken",
+            my_mr_reported: 1558,
+          }),
+          makeArchiveMatch({
+            replay_id: "FB_P14_LUKE_1",
+            played_at: 1_795_730_400,
+            phase_id: 14,
+            my_char_id: "luke",
+            my_mr_reported: 1620,
+          }),
+        ],
+        { archiveDir: fbArchive },
+      );
+      await rebuildDatabase({ dbPath: fbDbPath, archiveDir: fbArchive });
+
+      const fbDb = openDatabase({ path: fbDbPath, applySchema: false });
+      try {
+        const res = await exportDatabase(fbDb, {
+          outDir: join(dir, "fb-out"),
+          mainChar: "ryu",
+        });
+        expect(res.summary.activePhaseScope).toEqual({ charId: "luke", phaseId: 14 });
+        expect(res.summary.topMatchups.length).toBe(1);
+        expect(res.summary.topMatchups[0]?.games).toBe(1);
+      } finally {
+        fbDb.close();
+      }
+    });
+  });
 });
