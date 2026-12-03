@@ -3,6 +3,8 @@ import { SF6_STATS_VERSION, type PlayerConfig } from "@sf6-stats/shared";
 import { runBench100kCommand } from "./bench/seed100k";
 import { runLogCommand } from "./commands/log";
 import { runRebuildCommand } from "./commands/rebuild";
+import { runRecapCommand } from "./commands/recap";
+import { runRivalsCommand } from "./commands/rivals";
 import { runIngestCommand, runListenCommand } from "./ingest";
 
 const DEFAULT_PLAYER_CONFIG_URL = new URL("../../../config/player.json", import.meta.url);
@@ -25,6 +27,8 @@ function formatHelp(player: PlayerConfig): string {
     "  bun run sf6 ingest       Ingest Buckler JSON files from data/inbox/ (supports --watch)",
     "  bun run sf6 listen       Start local Bun.serve() ingest server on 127.0.0.1:47654",
     "  bun run sf6 log          Manually log a ranked match via flags or --interactive",
+    "  bun run sf6 recap        Print post-session summary card (MR, matchups, FT2, 1P/2P)",
+    "  bun run sf6 rivals       Look up lifetime & current-phase H2H records by CFN ID",
     "  bun run sf6 rebuild      Rebuild sf6_stats.db from data/archive/*.jsonl",
     "  bun run sf6 bench:100k   Run 100,000-match synthetic rebuild & query benchmark",
     "  bun run sf6 --version    Print CLI version and configured CFN profile",
@@ -46,6 +50,14 @@ export async function runCli(args: readonly string[]): Promise<number> {
 
   if (cmd === "log") {
     return runLogCommand(args.slice(1));
+  }
+
+  if (cmd === "recap") {
+    return runRecapCommand(args.slice(1));
+  }
+
+  if (cmd === "rivals") {
+    return runRivalsCommand(args.slice(1));
   }
 
   if (cmd === "rebuild") {
