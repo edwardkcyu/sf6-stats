@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { SF6_STATS_VERSION, type PlayerConfig } from "@sf6-stats/shared";
 import { runBench100kCommand } from "./bench/seed100k";
+import { runExportCommand } from "./commands/export";
 import { runLogCommand } from "./commands/log";
 import { runRebuildCommand } from "./commands/rebuild";
 import { runRecapCommand } from "./commands/recap";
@@ -29,6 +30,7 @@ function formatHelp(player: PlayerConfig): string {
     "  bun run sf6 log          Manually log a ranked match via flags or --interactive",
     "  bun run sf6 recap        Print post-session summary card (MR, matchups, FT2, 1P/2P)",
     "  bun run sf6 rivals       Look up lifetime & current-phase H2H records by CFN ID",
+    "  bun run sf6 export       Export sanitized matches.parquet and summary.json to data/export/",
     "  bun run sf6 rebuild      Rebuild sf6_stats.db from data/archive/*.jsonl",
     "  bun run sf6 bench:100k   Run 100,000-match synthetic rebuild & query benchmark",
     "  bun run sf6 --version    Print CLI version and configured CFN profile",
@@ -58,6 +60,10 @@ export async function runCli(args: readonly string[]): Promise<number> {
 
   if (cmd === "rivals") {
     return runRivalsCommand(args.slice(1));
+  }
+
+  if (cmd === "export") {
+    return runExportCommand(args.slice(1));
   }
 
   if (cmd === "rebuild") {
