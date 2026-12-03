@@ -126,7 +126,15 @@ export function Ft2Adaptation({ data, loading }: Ft2AdaptationProps) {
     };
   }, [isDark, stages]);
 
-  const hasGames = data !== null && data.g1.games > 0;
+  const hasGames =
+    data !== null &&
+    (data.g1.games > 0 ||
+      data.completedWins +
+        data.completedLosses +
+        data.oneAndDoneWins +
+        data.oneAndDoneLosses +
+        data.setDraws >
+        0);
 
   return (
     <section aria-label="FT2 Set Adaptation Curve" className="panel">

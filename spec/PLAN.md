@@ -562,7 +562,7 @@ flowchart LR
 
 ### Implementation Progress Tracker
 
-> **Spec Progress**: 10 / 12 PRs merged (PR #11 in progress) · Last updated: 2026-12-04
+> **Spec Progress**: 10 / 12 PRs merged (PR #11 in review) · Last updated: 2026-12-04
 
 | PR | Phase | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |

@@ -103,7 +103,7 @@ function tokenCountExpr(token: string): string {
     throw new Error(`Invalid round finish token: ${token}`);
   }
   const quoted = `"${token}"`;
-  return `CAST(COALESCE(SUM(CASE WHEN round_finishes IS NULL THEN 0 ELSE (LENGTH(round_finishes) - LENGTH(REPLACE(round_finishes, '${quoted}', ''))) / ${quoted.length} END), 0) AS INTEGER)`;
+  return `CAST(COALESCE(SUM(CASE WHEN round_finishes IS NULL OR NOT CONTAINS(round_finishes, '${quoted}') THEN 0 ELSE (LENGTH(round_finishes) - LENGTH(REPLACE(round_finishes, '${quoted}', ''))) / ${quoted.length} END), 0) AS INTEGER)`;
 }
 
 function buildFilterWhereClauseInternal(
