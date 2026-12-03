@@ -1,0 +1,13 @@
+{
+  "name": "@sf6-stats/extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run build.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@sf6-stats/shared": "workspace:*"
+  }
+}

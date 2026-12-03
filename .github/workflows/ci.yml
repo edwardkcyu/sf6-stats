@@ -31,5 +31,8 @@ jobs:
       - name: Run unit tests
         run: bun test
 
+      - name: Build Chrome extension
+        run: bun run --cwd packages/extension build
+
       - name: Smoke-test CLI entrypoint
         run: bun run sf6 --version
