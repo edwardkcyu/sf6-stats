@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SF6 Stats — Buckler Sync</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header">
+        <div>
+          <h1 class="title">SF6 Stats · Buckler Sync</h1>
+          <p class="subtitle">CFN <span id="cfn-label">1155748759</span> · Ranked Battlelog</p>
+        </div>
+        <span id="progress-pill" class="pill pill-idle">Ready</span>
+      </header>
+
+      <section class="status-grid" aria-label="Connection Status">
+        <div class="status-card">
+          <span class="status-label">Buckler Tab</span>
+          <span id="tab-status" class="status-value">Checking...</span>
+        </div>
+        <div class="status-card">
+          <span class="status-label">Local CLI (`127.0.0.1`)</span>
+          <span id="server-status" class="status-value">Checking...</span>
+        </div>
+      </section>
+
+      <section class="actions">
+        <button id="sync-btn" type="button" class="btn btn-primary">
+          Sync Ranked Matches
+        </button>
+        <div class="secondary-actions">
+          <button id="download-btn" type="button" class="btn btn-secondary">
+            Download Batch JSON
+          </button>
+          <button id="open-buckler-btn" type="button" class="btn btn-ghost">
+            Open Battlelog
+          </button>
+        </div>
+      </section>
+
+      <section id="feedback-box" class="feedback" aria-live="polite">
+        <p id="feedback-text" class="feedback-text">Open your Buckler Ranked Battlelog and click Sync.</p>
+        <p id="calibration-text" class="calibration-text" hidden></p>
+      </section>
+
+      <details class="settings">
+        <summary>Settings</summary>
+        <form id="settings-form" class="settings-form">
+          <label class="field">
+            <span>CFN Short ID</span>
+            <input id="input-cfn" type="number" min="1" step="1" required />
+          </label>
+          <label class="field">
+            <span>Buckler Locale</span>
+            <input id="input-locale" type="text" maxlength="10" required />
+          </label>
+          <label class="field">
+            <span>Local Ingest URL</span>
+            <input id="input-server" type="url" required />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Max Pages (1–10)</span>
+              <input id="input-max-pages" type="number" min="1" max="10" required />
+            </label>
+            <label class="field">
+              <span>Delay (ms)</span>
+              <input id="input-delay" type="number" min="1000" max="15000" step="100" required />
+            </label>
+          </div>
+          <button id="save-settings-btn" type="submit" class="btn btn-secondary">
+            Save Settings
+          </button>
+        </form>
+      </details>
+    </main>
+
+    <script src="popup.js" defer></script>
+  </body>
+</html>

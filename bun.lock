@@ -18,6 +18,13 @@
         "@sf6-stats/shared": "workspace:*",
       },
     },
+    "packages/extension": {
+      "name": "@sf6-stats/extension",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sf6-stats/shared": "workspace:*",
+      },
+    },
     "packages/shared": {
       "name": "@sf6-stats/shared",
       "version": "0.1.0",
@@ -28,6 +35,8 @@
   },
   "packages": {
     "@sf6-stats/cli": ["@sf6-stats/cli@workspace:packages/cli"],
+
+    "@sf6-stats/extension": ["@sf6-stats/extension@workspace:packages/extension"],
 
     "@sf6-stats/shared": ["@sf6-stats/shared@workspace:packages/shared"],
 
