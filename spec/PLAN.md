@@ -562,7 +562,7 @@ flowchart LR
 
 ### Implementation Progress Tracker
 
-> **Spec Progress**: 7 / 12 PRs merged · Last updated: 2026-12-03
+> **Spec Progress**: 7 / 12 PRs merged (PR #8 in progress) · Last updated: 2026-12-03
 
 | PR | Phase | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -573,7 +573,7 @@ flowchart LR
 | PR #5 | Phase 2 | `feat(cli): implement sessionizer, FT2 set builder, and MR delta calculator` | ✅ Done | [#6](https://github.com/edwardkcyu/sf6-stats/pull/6) (`8242601`) | Merged to `main`; modular `packages/cli/src/engine/` reconstruction engine & `packages/cli/test/reconstruct.test.ts`. |
 | PR #6 | Phase 2 | `feat(cli): add Buckler normalizer, inbox watcher, and Bun.serve() ingest server` | ✅ Done | [#7](https://github.com/edwardkcyu/sf6-stats/pull/7) (`65ac1f6`) | Merged to `main`; Buckler normalizer, inbox ingest pipeline & watcher, `Bun.serve()` ingest server, and `sf6 log`. |
 | PR #7 | Phase 2 | `feat(extension): build Manifest V3 Chrome extension & bookmarklet with bun build` | ✅ Done | [#8](https://github.com/edwardkcyu/sf6-stats/pull/8) (`392f900`) | Merged to `main`; MV3 extension, bookmarklet, and live `1155748759` calibration (`pre-match` MR default + Year 2/3/4 character IDs). |
-| PR #8 | Phase 3 | `feat(cli): add sf6 recap session summary card and rival lookup` | ⬜ Not Started | — | — |
+| PR #8 | Phase 3 | `feat(cli): add sf6 recap session summary card and rival lookup` | 🚧 In Progress | `pr-08-recap-rivals` | In progress: `sf6 recap` session summary card & `sf6 rivals` H2H lookup. |
 | PR #9 | Phase 3 | `feat(cli): implement Parquet and summary.json static exporter` | ⬜ Not Started | — | — |
 | PR #10 | Phase 4 | `feat(web): scaffold Vite + ECharts + DuckDB-WASM app with MR & Matchup views` | ⬜ Not Started | — | — |
 | PR #11 | Phase 4 | `feat(web): add adaptation, 1P/2P, finish, stamina & rival views + Pages deploy` | ⬜ Not Started | — | — |
