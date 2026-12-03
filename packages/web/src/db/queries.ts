@@ -2,10 +2,21 @@ import type { ControlType, MatchResult, SetOutcome } from "@sf6-stats/shared";
 import type {
   DashboardFilters,
   FilterOptions,
+  Ft2AdaptationData,
+  Ft2StageBucket,
   MatchupRow,
   MrTrajectoryPoint,
   OverviewKpis,
   PhaseOption,
+  RivalRow,
+  RoundFinishCategory,
+  RoundFinishesData,
+  SessionStaminaData,
+  SideAuditData,
+  SideAuditStats,
+  StaminaBucket,
+  StaminaBucketKey,
+  TiltSplit,
 } from "../types";
 
 export interface ParameterizedQuery {
@@ -85,8 +96,20 @@ export function parseDateRangeToEpochSeconds(
   };
 }
 
-/** Builds a positional-parameterized SQL `WHERE` clause from global `DashboardFilters`. */
-export function buildFilterWhereClause(filters: DashboardFilters): {
+const ROUND_FINISH_TOKEN_RE = /^[WLD]:[A-Z0-9]+$/;
+
+function tokenCountExpr(token: string): string {
+  if (!ROUND_FINISH_TOKEN_RE.test(token)) {
+    throw new Error(`Invalid round finish token: ${token}`);
+  }
+  const quoted = `"${token}"`;
+  return `CAST(COALESCE(SUM(CASE WHEN round_finishes IS NULL THEN 0 ELSE (LENGTH(round_finishes) - LENGTH(REPLACE(round_finishes, '${quoted}', ''))) / ${quoted.length} END), 0) AS INTEGER)`;
+}
+
+function buildFilterWhereClauseInternal(
+  filters: DashboardFilters,
+  includeControlType: boolean,
+): {
   whereSql: string;
   params: Array<string | number>;
 } {
@@ -105,7 +128,10 @@ export function buildFilterWhereClause(filters: DashboardFilters): {
     clauses.push("patch_version = ?");
     params.push(filters.patchVersion);
   }
-  if (filters.oppControlType === "classic" || filters.oppControlType === "modern") {
+  if (
+    includeControlType &&
+    (filters.oppControlType === "classic" || filters.oppControlType === "modern")
+  ) {
     clauses.push("opp_control_type = ?");
     params.push(filters.oppControlType);
   }
@@ -124,6 +150,22 @@ export function buildFilterWhereClause(filters: DashboardFilters): {
     whereSql: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "",
     params,
   };
+}
+
+/** Builds a positional-parameterized SQL `WHERE` clause from global `DashboardFilters`. */
+export function buildFilterWhereClause(filters: DashboardFilters): {
+  whereSql: string;
+  params: Array<string | number>;
+} {
+  return buildFilterWhereClauseInternal(filters, true);
+}
+
+/** Builds a positional-parameterized SQL `WHERE` clause excluding `oppControlType`. */
+export function buildFilterWhereClauseWithoutControl(filters: DashboardFilters): {
+  whereSql: string;
+  params: Array<string | number>;
+} {
+  return buildFilterWhereClauseInternal(filters, false);
 }
 
 /** Queries distinct phases, patches, characters, and date bounds from `matches`. */
@@ -366,6 +408,551 @@ export function mapMatchupRows(rows: ReadonlyArray<Record<string, unknown>>): Ma
       netMr: toFiniteNumber(row.net_mr),
       eloEdgePct: eloEdgeRaw === null ? null : Math.round(eloEdgeRaw * 1000) / 10,
       eloSamples: toFiniteNumber(row.elo_samples),
+    };
+  });
+}
+
+/** Parameterized DuckDB SQL query for View 3 (FT2 Best-of-3 Adaptation Curve). */
+export function buildFt2AdaptationQuery(filters: DashboardFilters): ParameterizedQuery {
+  const { whereSql, params } = buildFilterWhereClause(filters);
+  const sql = `
+    WITH per_set AS (
+      SELECT
+        set_id,
+        ANY_VALUE(set_outcome) AS set_outcome,
+        MAX(CASE WHEN game_in_set = 1 THEN result END) AS g1_result,
+        MAX(CASE WHEN game_in_set = 2 THEN result END) AS g2_result,
+        MAX(CASE WHEN game_in_set = 3 THEN result END) AS g3_result
+      FROM matches
+      ${whereSql}
+      GROUP BY set_id
+    )
+    SELECT
+      CAST(COUNT(*) FILTER (WHERE set_outcome = 'WIN') AS INTEGER) AS completed_wins,
+      CAST(COUNT(*) FILTER (WHERE set_outcome = 'LOSS') AS INTEGER) AS completed_losses,
+      CAST(COUNT(*) FILTER (WHERE set_outcome = 'ONE_AND_DONE_WIN') AS INTEGER) AS one_and_done_wins,
+      CAST(COUNT(*) FILTER (WHERE set_outcome = 'ONE_AND_DONE_LOSS') AS INTEGER) AS one_and_done_losses,
+      CAST(COUNT(*) FILTER (WHERE set_outcome = 'DRAW') AS INTEGER) AS set_draws,
+      CAST(COUNT(*) FILTER (WHERE g1_result IS NOT NULL) AS INTEGER) AS g1_games,
+      CAST(COUNT(*) FILTER (WHERE g1_result = 1) AS INTEGER) AS g1_wins,
+      CAST(COUNT(*) FILTER (WHERE g1_result = 0) AS INTEGER) AS g1_losses,
+      CAST(COUNT(*) FILTER (WHERE g1_result = 1 AND g2_result IS NOT NULL) AS INTEGER) AS g2_after_win_games,
+      CAST(COUNT(*) FILTER (WHERE g1_result = 1 AND g2_result = 1) AS INTEGER) AS g2_after_win_wins,
+      CAST(COUNT(*) FILTER (WHERE g1_result = 1 AND g2_result = 0) AS INTEGER) AS g2_after_win_losses,
+      CAST(COUNT(*) FILTER (WHERE g1_result = 0 AND g2_result IS NOT NULL) AS INTEGER) AS g2_after_loss_games,
+      CAST(COUNT(*) FILTER (WHERE g1_result = 0 AND g2_result = 1) AS INTEGER) AS g2_after_loss_wins,
+      CAST(COUNT(*) FILTER (WHERE g1_result = 0 AND g2_result = 0) AS INTEGER) AS g2_after_loss_losses,
+      CAST(COUNT(*) FILTER (WHERE g3_result IS NOT NULL) AS INTEGER) AS g3_games,
+      CAST(COUNT(*) FILTER (WHERE g3_result = 1) AS INTEGER) AS g3_wins,
+      CAST(COUNT(*) FILTER (WHERE g3_result = 0) AS INTEGER) AS g3_losses
+    FROM per_set
+  `;
+  return { sql, params };
+}
+
+function mapFt2Bucket(
+  row: Record<string, unknown> | undefined,
+  prefix: string,
+): Ft2StageBucket {
+  const games = toFiniteNumber(row?.[`${prefix}_games`]);
+  const wins = toFiniteNumber(row?.[`${prefix}_wins`]);
+  const losses = toFiniteNumber(row?.[`${prefix}_losses`]);
+  return {
+    games,
+    wins,
+    losses,
+    winRatePct: calcPct(wins, games),
+  };
+}
+
+export function mapFt2AdaptationRow(row: Record<string, unknown> | undefined): Ft2AdaptationData {
+  return {
+    completedWins: toFiniteNumber(row?.completed_wins),
+    completedLosses: toFiniteNumber(row?.completed_losses),
+    oneAndDoneWins: toFiniteNumber(row?.one_and_done_wins),
+    oneAndDoneLosses: toFiniteNumber(row?.one_and_done_losses),
+    setDraws: toFiniteNumber(row?.set_draws),
+    g1: mapFt2Bucket(row, "g1"),
+    g2AfterWin: mapFt2Bucket(row, "g2_after_win"),
+    g2AfterLoss: mapFt2Bucket(row, "g2_after_loss"),
+    g3Clutch: mapFt2Bucket(row, "g3"),
+  };
+}
+
+/** Parameterized DuckDB SQL query for View 4 (1P vs 2P Execution Audit). */
+export function buildSideAuditQuery(filters: DashboardFilters): ParameterizedQuery {
+  const { whereSql, params } = buildFilterWhereClause(filters);
+  const sa3Expr = tokenCountExpr("W:SA3");
+  const caExpr = tokenCountExpr("W:CA");
+  const sql = `
+    SELECT
+      CAST(COALESCE(my_side, 0) AS INTEGER) AS side,
+      CAST(COUNT(*) AS INTEGER) AS games,
+      CAST(COALESCE(SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS wins,
+      CAST(COALESCE(SUM(CASE WHEN result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS losses,
+      CAST(COALESCE(SUM(CASE WHEN result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS draws,
+      CAST(COALESCE(SUM(rounds_won), 0) AS INTEGER) AS rounds_won,
+      CAST(COALESCE(SUM(rounds_lost), 0) AS INTEGER) AS rounds_lost,
+      CAST(${sa3Expr} + ${caExpr} AS INTEGER) AS sa3_ca_finishes,
+      CAST(COALESCE(SUM(mr_delta), 0) AS INTEGER) AS net_mr
+    FROM matches
+    ${whereSql}
+    GROUP BY COALESCE(my_side, 0)
+  `;
+  return { sql, params };
+}
+
+function emptySideStats(): SideAuditStats {
+  return {
+    games: 0,
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    winRatePct: null,
+    roundsWon: 0,
+    roundsLost: 0,
+    roundWinRatePct: null,
+    sa3CaFinishes: 0,
+    sa3CaRatePct: null,
+    netMr: 0,
+  };
+}
+
+function mapSingleSideRow(row: Record<string, unknown>): SideAuditStats {
+  const games = toFiniteNumber(row.games);
+  const wins = toFiniteNumber(row.wins);
+  const losses = toFiniteNumber(row.losses);
+  const draws = toFiniteNumber(row.draws);
+  const roundsWon = toFiniteNumber(row.rounds_won);
+  const roundsLost = toFiniteNumber(row.rounds_lost);
+  const sa3CaFinishes = toFiniteNumber(row.sa3_ca_finishes);
+  return {
+    games,
+    wins,
+    losses,
+    draws,
+    winRatePct: calcPct(wins, games),
+    roundsWon,
+    roundsLost,
+    roundWinRatePct: calcPct(roundsWon, roundsWon + roundsLost),
+    sa3CaFinishes,
+    sa3CaRatePct: calcPct(sa3CaFinishes, roundsWon),
+    netMr: toFiniteNumber(row.net_mr),
+  };
+}
+
+export function mapSideAuditRows(rows: ReadonlyArray<Record<string, unknown>>): SideAuditData {
+  let side1 = emptySideStats();
+  let side2 = emptySideStats();
+  let unknownSideGames = 0;
+
+  for (const row of rows) {
+    const side = toFiniteNumber(row.side, -1);
+    if (side === 1) {
+      side1 = mapSingleSideRow(row);
+    } else if (side === 2) {
+      side2 = mapSingleSideRow(row);
+    } else {
+      unknownSideGames += toFiniteNumber(row.games);
+    }
+  }
+
+  const winRateGapPct =
+    side1.winRatePct !== null && side2.winRatePct !== null
+      ? Math.round((side1.winRatePct - side2.winRatePct) * 10) / 10
+      : null;
+
+  return {
+    side1,
+    side2,
+    unknownSideGames,
+    winRateGapPct,
+  };
+}
+
+/** Parameterized DuckDB SQL query for View 5 (Round Finish & Meter Cash-Out Profile). */
+export function buildRoundFinishesQuery(filters: DashboardFilters): ParameterizedQuery {
+  const { whereSql, params } = buildFilterWhereClause(filters);
+  const sql = `
+    SELECT
+      CAST(COUNT(*) FILTER (WHERE round_finishes IS NOT NULL AND LENGTH(round_finishes) > 2) AS INTEGER) AS matches_with_finishes,
+      ${tokenCountExpr("W:KO")} AS w_ko,
+      ${tokenCountExpr("W:OD")} AS w_od,
+      ${tokenCountExpr("W:SA1")} AS w_sa1,
+      ${tokenCountExpr("W:SA2")} AS w_sa2,
+      ${tokenCountExpr("W:SA3")} AS w_sa3,
+      ${tokenCountExpr("W:CA")} AS w_ca,
+      ${tokenCountExpr("W:P")} AS w_p,
+      ${tokenCountExpr("W:TO")} AS w_to,
+      ${tokenCountExpr("W:CHIP")} AS w_chip,
+      ${tokenCountExpr("L:KO")} AS l_ko,
+      ${tokenCountExpr("L:OD")} AS l_od,
+      ${tokenCountExpr("L:SA1")} AS l_sa1,
+      ${tokenCountExpr("L:SA2")} AS l_sa2,
+      ${tokenCountExpr("L:SA3")} AS l_sa3,
+      ${tokenCountExpr("L:CA")} AS l_ca,
+      ${tokenCountExpr("L:P")} AS l_p,
+      ${tokenCountExpr("L:TO")} AS l_to,
+      ${tokenCountExpr("L:CHIP")} AS l_chip,
+      CAST(${tokenCountExpr("D:DRAW")} + ${tokenCountExpr("D:KO")} + ${tokenCountExpr("D:TO")} AS INTEGER) AS draw_rounds
+    FROM matches
+    ${whereSql}
+  `;
+  return { sql, params };
+}
+
+export function mapRoundFinishesRow(row: Record<string, unknown> | undefined): RoundFinishesData {
+  const wKo = toFiniteNumber(row?.w_ko);
+  const wOd = toFiniteNumber(row?.w_od);
+  const wSa1 = toFiniteNumber(row?.w_sa1);
+  const wSa2 = toFiniteNumber(row?.w_sa2);
+  const wSa3 = toFiniteNumber(row?.w_sa3);
+  const wCa = toFiniteNumber(row?.w_ca);
+  const wP = toFiniteNumber(row?.w_p);
+  const wTo = toFiniteNumber(row?.w_to);
+  const wChip = toFiniteNumber(row?.w_chip);
+
+  const lKo = toFiniteNumber(row?.l_ko);
+  const lOd = toFiniteNumber(row?.l_od);
+  const lSa1 = toFiniteNumber(row?.l_sa1);
+  const lSa2 = toFiniteNumber(row?.l_sa2);
+  const lSa3 = toFiniteNumber(row?.l_sa3);
+  const lCa = toFiniteNumber(row?.l_ca);
+  const lP = toFiniteNumber(row?.l_p);
+  const lTo = toFiniteNumber(row?.l_to);
+  const lChip = toFiniteNumber(row?.l_chip);
+
+  const totalWonRounds = wKo + wOd + wSa1 + wSa2 + wSa3 + wCa + wP + wTo + wChip;
+  const totalLostRounds = lKo + lOd + lSa1 + lSa2 + lSa3 + lCa + lP + lTo + lChip;
+  const totalDrawRounds = toFiniteNumber(row?.draw_rounds);
+
+  const rawCategories: Array<{
+    id: RoundFinishCategory["id"];
+    label: string;
+    wonCount: number;
+    lostCount: number;
+  }> = [
+    { id: "sa3_ca", label: "SA3 / CA", wonCount: wSa3 + wCa, lostCount: lSa3 + lCa },
+    { id: "sa1_sa2", label: "SA1 / SA2", wonCount: wSa1 + wSa2, lostCount: lSa1 + lSa2 },
+    { id: "od", label: "OD Finish", wonCount: wOd, lostCount: lOd },
+    { id: "p", label: "Perfect KO", wonCount: wP, lostCount: lP },
+    { id: "ko", label: "Standard KO", wonCount: wKo, lostCount: lKo },
+    { id: "chip", label: "Chip / Burnout", wonCount: wChip, lostCount: lChip },
+    { id: "to", label: "Time Over", wonCount: wTo, lostCount: lTo },
+  ];
+
+  const categories: RoundFinishCategory[] = rawCategories.map((cat) => ({
+    ...cat,
+    wonSharePct: calcPct(cat.wonCount, totalWonRounds),
+    lostSharePct: calcPct(cat.lostCount, totalLostRounds),
+  }));
+
+  return {
+    matchesWithFinishes: toFiniteNumber(row?.matches_with_finishes),
+    totalWonRounds,
+    totalLostRounds,
+    totalDrawRounds,
+    sa3Won: wSa3,
+    caWon: wCa,
+    sa3Lost: lSa3,
+    caLost: lCa,
+    sa3CaWonRatePct: calcPct(wSa3 + wCa, totalWonRounds),
+    sa3CaLostRatePct: calcPct(lSa3 + lCa, totalLostRounds),
+    meteredWonRatePct: calcPct(wOd + wSa1 + wSa2 + wSa3 + wCa, totalWonRounds),
+    categories,
+  };
+}
+
+/** Parameterized DuckDB SQL query for View 6 (Session Stamina & Tilt Guardrail). */
+export function buildSessionStaminaQuery(filters: DashboardFilters): ParameterizedQuery {
+  const { whereSql, params } = buildFilterWhereClauseWithoutControl(filters);
+  const allParams: Array<string | number> = [...params];
+  let controlFilterSql = "";
+  if (filters.oppControlType === "classic" || filters.oppControlType === "modern") {
+    controlFilterSql = "WHERE opp_control_type = ?";
+    allParams.push(filters.oppControlType);
+  }
+
+  const sql = `
+    WITH indexed AS (
+      SELECT
+        session_id,
+        opp_control_type,
+        result,
+        rating_type,
+        mr_delta,
+        ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY played_at ASC, replay_id ASC) AS game_num,
+        LAG(result, 1) OVER (PARTITION BY session_id ORDER BY played_at ASC, replay_id ASC) AS prev1,
+        LAG(result, 2) OVER (PARTITION BY session_id ORDER BY played_at ASC, replay_id ASC) AS prev2,
+        LAG(result, 3) OVER (PARTITION BY session_id ORDER BY played_at ASC, replay_id ASC) AS prev3
+      FROM matches
+      ${whereSql}
+    ),
+    filtered AS (
+      SELECT *
+      FROM indexed
+      ${controlFilterSql}
+    )
+    SELECT
+      'bucket' AS row_kind,
+      CASE
+        WHEN game_num <= 10 THEN '1-10'
+        WHEN game_num <= 20 THEN '11-20'
+        WHEN game_num <= 30 THEN '21-30'
+        ELSE '31+'
+      END AS bucket_key,
+      CAST(COUNT(*) AS INTEGER) AS games,
+      CAST(COALESCE(SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS wins,
+      CAST(COALESCE(SUM(CASE WHEN result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS losses,
+      CAST(COALESCE(SUM(CASE WHEN result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS draws,
+      CAST(COUNT(DISTINCT session_id) AS INTEGER) AS sessions_count,
+      CAST(COALESCE(SUM(mr_delta) FILTER (WHERE rating_type = 'MR' AND mr_delta IS NOT NULL), 0) AS INTEGER) AS net_mr,
+      CAST(AVG(mr_delta) FILTER (WHERE rating_type = 'MR' AND mr_delta IS NOT NULL) AS DOUBLE) AS avg_mr_delta,
+      CAST(MAX(game_num) AS INTEGER) AS max_game_num
+    FROM filtered
+    GROUP BY bucket_key
+
+    UNION ALL
+
+    SELECT
+      CASE
+        WHEN prev1 = 0 AND prev2 = 0 AND prev3 = 0 THEN 'tilt_after3'
+        ELSE 'tilt_other'
+      END AS row_kind,
+      '' AS bucket_key,
+      CAST(COUNT(*) AS INTEGER) AS games,
+      CAST(COALESCE(SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS wins,
+      CAST(COALESCE(SUM(CASE WHEN result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS losses,
+      CAST(COALESCE(SUM(CASE WHEN result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS draws,
+      CAST(0 AS INTEGER) AS sessions_count,
+      CAST(COALESCE(SUM(mr_delta) FILTER (WHERE rating_type = 'MR' AND mr_delta IS NOT NULL), 0) AS INTEGER) AS net_mr,
+      CAST(AVG(mr_delta) FILTER (WHERE rating_type = 'MR' AND mr_delta IS NOT NULL) AS DOUBLE) AS avg_mr_delta,
+      CAST(0 AS INTEGER) AS max_game_num
+    FROM filtered
+    GROUP BY row_kind
+
+    UNION ALL
+
+    SELECT
+      'summary' AS row_kind,
+      '' AS bucket_key,
+      CAST(COUNT(*) AS INTEGER) AS games,
+      CAST(0 AS INTEGER) AS wins,
+      CAST(0 AS INTEGER) AS losses,
+      CAST(0 AS INTEGER) AS draws,
+      CAST(COUNT(DISTINCT session_id) AS INTEGER) AS sessions_count,
+      CAST(0 AS INTEGER) AS net_mr,
+      CAST(NULL AS DOUBLE) AS avg_mr_delta,
+      CAST(COALESCE(MAX(game_num), 0) AS INTEGER) AS max_game_num
+    FROM filtered
+  `;
+
+  return { sql, params: allParams };
+}
+
+const STAMINA_BUCKET_DEFS: ReadonlyArray<{ key: StaminaBucketKey; label: string }> = [
+  { key: "1-10", label: "Games 1–10" },
+  { key: "11-20", label: "Games 11–20" },
+  { key: "21-30", label: "Games 21–30" },
+  { key: "31+", label: "Games 31+" },
+];
+
+function emptyTiltSplit(): TiltSplit {
+  return {
+    games: 0,
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    winRatePct: null,
+    netMr: 0,
+    avgMrDelta: null,
+  };
+}
+
+function mapTiltRow(row: Record<string, unknown>): TiltSplit {
+  const games = toFiniteNumber(row.games);
+  const wins = toFiniteNumber(row.wins);
+  const avgRaw = toNullableNumber(row.avg_mr_delta);
+  return {
+    games,
+    wins,
+    losses: toFiniteNumber(row.losses),
+    draws: toFiniteNumber(row.draws),
+    winRatePct: calcPct(wins, games),
+    netMr: toFiniteNumber(row.net_mr),
+    avgMrDelta: avgRaw === null ? null : Math.round(avgRaw * 10) / 10,
+  };
+}
+
+export function mapSessionStaminaRows(
+  rows: ReadonlyArray<Record<string, unknown>>,
+): SessionStaminaData {
+  const bucketMap = new Map<StaminaBucketKey, StaminaBucket>();
+  let after3Losses = emptyTiltSplit();
+  let baseline = emptyTiltSplit();
+  let totalSessions = 0;
+  let totalGames = 0;
+  let longestSessionGames = 0;
+
+  for (const row of rows) {
+    const rowKind = String(row.row_kind ?? "");
+    if (rowKind === "bucket") {
+      const key = String(row.bucket_key ?? "") as StaminaBucketKey;
+      const def = STAMINA_BUCKET_DEFS.find((d) => d.key === key);
+      if (def) {
+        const games = toFiniteNumber(row.games);
+        const wins = toFiniteNumber(row.wins);
+        const avgRaw = toNullableNumber(row.avg_mr_delta);
+        bucketMap.set(key, {
+          key,
+          label: def.label,
+          games,
+          wins,
+          losses: toFiniteNumber(row.losses),
+          draws: toFiniteNumber(row.draws),
+          winRatePct: calcPct(wins, games),
+          sessionsReached: toFiniteNumber(row.sessions_count),
+          netMr: toFiniteNumber(row.net_mr),
+          avgMrDelta: avgRaw === null ? null : Math.round(avgRaw * 10) / 10,
+        });
+      }
+    } else if (rowKind === "tilt_after3") {
+      after3Losses = mapTiltRow(row);
+    } else if (rowKind === "tilt_other") {
+      baseline = mapTiltRow(row);
+    } else if (rowKind === "summary") {
+      totalSessions = toFiniteNumber(row.sessions_count);
+      totalGames = toFiniteNumber(row.games);
+      longestSessionGames = toFiniteNumber(row.max_game_num);
+    }
+  }
+
+  const buckets: StaminaBucket[] = STAMINA_BUCKET_DEFS.map(
+    (def) =>
+      bucketMap.get(def.key) ?? {
+        key: def.key,
+        label: def.label,
+        games: 0,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        winRatePct: null,
+        sessionsReached: 0,
+        netMr: 0,
+        avgMrDelta: null,
+      },
+  );
+
+  return {
+    totalSessions,
+    totalGames,
+    avgMatchesPerSession:
+      totalSessions > 0 ? Math.round((totalGames / totalSessions) * 10) / 10 : null,
+    longestSessionGames,
+    buckets,
+    after3Losses,
+    baseline,
+  };
+}
+
+/** Parameterized DuckDB SQL query for View 7 (Regional Rivals keyed by immutable `opp_cfn_id`). */
+export function buildRivalsQuery(filters: DashboardFilters, limit = 250): ParameterizedQuery {
+  const { whereSql, params } = buildFilterWhereClause(filters);
+  const allParams: Array<string | number> = [...params, limit];
+  let lifeWhereSql = "";
+  if (filters.charId && filters.charId !== "all") {
+    lifeWhereSql = "WHERE m.my_char_id = ?";
+    allParams.push(filters.charId);
+  }
+
+  const sql = `
+    WITH filtered_opps AS (
+      SELECT
+        CAST(opp_cfn_id AS DOUBLE) AS opp_cfn_id,
+        ARG_MAX(opp_latest_name, STRUCT_PACK(played_at, replay_id)) AS latest_name,
+        CAST(COUNT(DISTINCT opp_name_snapshot) AS INTEGER) AS alias_count,
+        ARG_MAX(opp_char_id, STRUCT_PACK(played_at, replay_id)) AS primary_char_id,
+        ARG_MAX(opp_control_type, STRUCT_PACK(played_at, replay_id)) AS primary_control_type,
+        CAST(COUNT(*) AS INTEGER) AS games,
+        CAST(COALESCE(SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS wins,
+        CAST(COALESCE(SUM(CASE WHEN result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS losses,
+        CAST(COALESCE(SUM(CASE WHEN result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS draws,
+        CAST(COUNT(DISTINCT CASE WHEN set_outcome IN ('WIN', 'LOSS') THEN set_id END) AS INTEGER) AS completed_sets,
+        CAST(COUNT(DISTINCT CASE WHEN set_outcome = 'WIN' THEN set_id END) AS INTEGER) AS sets_won,
+        CAST(COALESCE(SUM(mr_delta), 0) AS INTEGER) AS net_mr,
+        CAST(
+          ARG_MAX(opp_mr, STRUCT_PACK(played_at, replay_id)) FILTER (WHERE opp_mr IS NOT NULL)
+          AS INTEGER
+        ) AS last_opp_mr,
+        CAST(MIN(played_at) AS DOUBLE) AS first_seen_at,
+        CAST(MAX(played_at) AS DOUBLE) AS last_seen_at
+      FROM matches
+      ${whereSql}
+      GROUP BY opp_cfn_id
+      ORDER BY games DESC, last_seen_at DESC, opp_cfn_id ASC
+      LIMIT ?
+    ),
+    lifetime_stats AS (
+      SELECT
+        CAST(m.opp_cfn_id AS DOUBLE) AS opp_cfn_id,
+        CAST(COUNT(*) AS INTEGER) AS life_games,
+        CAST(COALESCE(SUM(CASE WHEN m.result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS life_wins,
+        CAST(COALESCE(SUM(CASE WHEN m.result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS life_losses,
+        CAST(COALESCE(SUM(CASE WHEN m.result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS life_draws,
+        CAST(COALESCE(SUM(m.mr_delta), 0) AS INTEGER) AS life_net_mr
+      FROM matches m
+      JOIN filtered_opps fo ON fo.opp_cfn_id = CAST(m.opp_cfn_id AS DOUBLE)
+      ${lifeWhereSql}
+      GROUP BY m.opp_cfn_id
+    )
+    SELECT
+      fo.*,
+      ls.life_games,
+      ls.life_wins,
+      ls.life_losses,
+      ls.life_draws,
+      ls.life_net_mr
+    FROM filtered_opps fo
+    JOIN lifetime_stats ls ON ls.opp_cfn_id = fo.opp_cfn_id
+    ORDER BY fo.games DESC, fo.last_seen_at DESC, fo.opp_cfn_id ASC
+  `;
+  return { sql, params: allParams };
+}
+
+export function mapRivalRows(rows: ReadonlyArray<Record<string, unknown>>): RivalRow[] {
+  return rows.map((row) => {
+    const games = toFiniteNumber(row.games);
+    const wins = toFiniteNumber(row.wins);
+    const completedSets = toFiniteNumber(row.completed_sets);
+    const setsWon = toFiniteNumber(row.sets_won);
+    const lifeGames = toFiniteNumber(row.life_games);
+    const lifeWins = toFiniteNumber(row.life_wins);
+
+    return {
+      cfnId: toFiniteNumber(row.opp_cfn_id),
+      latestName: String(row.latest_name ?? ""),
+      aliasCount: toFiniteNumber(row.alias_count, 1),
+      primaryCharId: String(row.primary_char_id ?? ""),
+      primaryControlType: String(row.primary_control_type ?? "classic") as ControlType,
+      games,
+      wins,
+      losses: toFiniteNumber(row.losses),
+      draws: toFiniteNumber(row.draws),
+      winRatePct: calcPct(wins, games),
+      completedSets,
+      setsWon,
+      setsLost: Math.max(0, completedSets - setsWon),
+      setWinRatePct: calcPct(setsWon, completedSets),
+      netMr: toFiniteNumber(row.net_mr),
+      lastOppMr: toNullableNumber(row.last_opp_mr),
+      firstSeenAt: toFiniteNumber(row.first_seen_at),
+      lastSeenAt: toFiniteNumber(row.last_seen_at),
+      lifeGames,
+      lifeWins,
+      lifeLosses: toFiniteNumber(row.life_losses),
+      lifeDraws: toFiniteNumber(row.life_draws),
+      lifeWinRatePct: calcPct(lifeWins, lifeGames),
+      lifeNetMr: toFiniteNumber(row.life_net_mr),
     };
   });
 }

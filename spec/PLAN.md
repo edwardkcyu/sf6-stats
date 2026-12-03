@@ -562,7 +562,7 @@ flowchart LR
 
 ### Implementation Progress Tracker
 
-> **Spec Progress**: 9 / 12 PRs merged (PR #10 in review) · Last updated: 2026-12-04
+> **Spec Progress**: 10 / 12 PRs merged (PR #11 in progress) · Last updated: 2026-12-04
 
 | PR | Phase | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -575,8 +575,8 @@ flowchart LR
 | PR #7 | Phase 2 | `feat(extension): build Manifest V3 Chrome extension & bookmarklet with bun build` | ✅ Done | [#8](https://github.com/edwardkcyu/sf6-stats/pull/8) (`392f900`) | Merged to `main`; MV3 extension, bookmarklet, and live `1155748759` calibration (`pre-match` MR default + Year 2/3/4 character IDs). |
 | PR #8 | Phase 3 | `feat(cli): add sf6 recap session summary card and rival lookup` | ✅ Done | [#10](https://github.com/edwardkcyu/sf6-stats/pull/10) (`ae94b47`) | Merged to `main`; `sf6 recap` session summary card & `sf6 rivals` H2H lookup. |
 | PR #9 | Phase 3 | `feat(cli): implement Parquet and summary.json static exporter` | ✅ Done | [#11](https://github.com/edwardkcyu/sf6-stats/pull/11) (`03cd36b`) | Merged to `main`; `hyparquet-writer` Parquet & `summary.json` static exporter stripping all private notes/overlay fields. |
-| PR #10 | Phase 4 | `feat(web): scaffold Vite + ECharts + DuckDB-WASM app with MR & Matchup views` | 👀 In Review | [#12](https://github.com/edwardkcyu/sf6-stats/pull/12) | `pr-10-web-dashboard-mr-matchups` — Vite + React + ECharts + DuckDB-WASM dashboard with FilterBar, MR Trajectory, and Matchup Matrix. |
-| PR #11 | Phase 4 | `feat(web): add adaptation, 1P/2P, finish, stamina & rival views + Pages deploy` | ⬜ Not Started | — | — |
+| PR #10 | Phase 4 | `feat(web): scaffold Vite + ECharts + DuckDB-WASM app with MR & Matchup views` | ✅ Done | [#12](https://github.com/edwardkcyu/sf6-stats/pull/12) (`6d7caae`) | Merged to `main`; Vite + React + ECharts + DuckDB-WASM dashboard with FilterBar, MR Trajectory, and Matchup Matrix. |
+| PR #11 | Phase 4 | `feat(web): add adaptation, 1P/2P, finish, stamina & rival views + Pages deploy` | 🚧 In Progress | `pr-11-web-views-pages` | Implementing FT2 Adaptation, 1P/2P Side Audit, Round Finishes, Session Stamina & Tilt, Regional Rivals, and GitHub Pages deploy workflow. |
 | PR #12 | Phase 5 | `feat(cli): add sf6 sync --push automation, OBS overlay, and Sheets summary export` | ⬜ Not Started | — | — |
 
 ### Phase 1 — Foundation & Storage Core

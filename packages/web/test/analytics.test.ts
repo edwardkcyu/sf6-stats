@@ -2,11 +2,16 @@ import { describe, expect, test } from "bun:test";
 import {
   computeEmaSeries,
   computeMrYAxisBounds,
+  detectFatigueCliff,
+  escapeHtml,
   filterMatchupRows,
+  filterRivalRows,
+  formatSignedFloat,
   getNextMilestone,
   sortMatchupRows,
+  sortRivalRows,
 } from "../src/analytics/math";
-import type { MatchupRow, MrTrajectoryPoint } from "../src/types";
+import type { MatchupRow, MrTrajectoryPoint, RivalRow, StaminaBucket } from "../src/types";
 
 function makeMrPoint(overrides: Partial<MrTrajectoryPoint>): MrTrajectoryPoint {
   return {
@@ -157,5 +162,145 @@ describe("sortMatchupRows & filterMatchupRows", () => {
     expect(filterMatchupRows(rows, "modern", 1).map((r) => r.oppCharId)).toEqual(["jamie"]);
     expect(filterMatchupRows(rows, "", 10).map((r) => r.oppCharId)).toEqual(["ken", "jamie"]);
     expect(filterMatchupRows(rows, "Aku", 5).map((r) => r.oppCharId)).toEqual(["akuma"]);
+  });
+});
+
+describe("PR #11 analytics helpers (escapeHtml, fatigue cliff, rivals sort/filter)", () => {
+  test("escapes HTML special characters and formats signed floats", () => {
+    expect(escapeHtml(`<script>"a"&'b'</script>`)).toBe(
+      "&lt;script&gt;&quot;a&quot;&amp;&#39;b&#39;&lt;/script&gt;",
+    );
+    expect(formatSignedFloat(null)).toBe("—");
+    expect(formatSignedFloat(2.45, 1)).toBe("+2.5");
+    expect(formatSignedFloat(-1.2, 1)).toBe("-1.2");
+  });
+
+  test("detects fatigue cliff only when both baseline and target buckets meet minGames", () => {
+    const buckets: StaminaBucket[] = [
+      {
+        key: "1-10",
+        label: "Games 1–10",
+        games: 20,
+        wins: 11,
+        losses: 9,
+        draws: 0,
+        winRatePct: 55,
+        sessionsReached: 2,
+        netMr: 16,
+        avgMrDelta: 0.8,
+      },
+      {
+        key: "11-20",
+        label: "Games 11–20",
+        games: 15,
+        wins: 8,
+        losses: 7,
+        draws: 0,
+        winRatePct: 53.3,
+        sessionsReached: 2,
+        netMr: 6,
+        avgMrDelta: 0.4,
+      },
+      {
+        key: "21-30",
+        label: "Games 21–30",
+        games: 10,
+        wins: 4,
+        losses: 6,
+        draws: 0,
+        winRatePct: 40,
+        sessionsReached: 1,
+        netMr: -16,
+        avgMrDelta: -1.6,
+      },
+      {
+        key: "31+",
+        label: "Games 31+",
+        games: 2,
+        wins: 0,
+        losses: 2,
+        draws: 0,
+        winRatePct: 0,
+        sessionsReached: 1,
+        netMr: -16,
+        avgMrDelta: -8,
+      },
+    ];
+
+    expect(detectFatigueCliff(buckets, 5, 5)).toEqual({
+      bucketLabel: "Games 21–30",
+      dropPct: 15,
+      baselineWinRatePct: 55,
+      bucketWinRatePct: 40,
+    });
+    expect(detectFatigueCliff(buckets, 5, 20)).toBeNull();
+  });
+
+  test("sorts and filters Regional Rival rows by name, CFN ID, and character", () => {
+    const rivals: RivalRow[] = [
+      {
+        cfnId: 1002,
+        latestName: "Zeta",
+        aliasCount: 1,
+        primaryCharId: "ken",
+        primaryControlType: "classic",
+        games: 8,
+        wins: 5,
+        losses: 3,
+        draws: 0,
+        winRatePct: 62.5,
+        completedSets: 3,
+        setsWon: 2,
+        setsLost: 1,
+        setWinRatePct: 66.7,
+        netMr: 14,
+        lastOppMr: 1510,
+        firstSeenAt: 1795500000,
+        lastSeenAt: 1796000000,
+        lifeGames: 12,
+        lifeWins: 7,
+        lifeLosses: 5,
+        lifeDraws: 0,
+        lifeWinRatePct: 58.3,
+        lifeNetMr: 20,
+      },
+      {
+        cfnId: 1001,
+        latestName: "Alpha",
+        aliasCount: 2,
+        primaryCharId: "akuma",
+        primaryControlType: "modern",
+        games: 4,
+        wins: 1,
+        losses: 3,
+        draws: 0,
+        winRatePct: 25,
+        completedSets: 2,
+        setsWon: 0,
+        setsLost: 2,
+        setWinRatePct: 0,
+        netMr: -18,
+        lastOppMr: 1540,
+        firstSeenAt: 1795400000,
+        lastSeenAt: 1796100000,
+        lifeGames: 4,
+        lifeWins: 1,
+        lifeLosses: 3,
+        lifeDraws: 0,
+        lifeWinRatePct: 25,
+        lifeNetMr: -18,
+      },
+    ];
+
+    expect(sortRivalRows(rivals, "latestName", "ascending").map((r) => r.cfnId)).toEqual([
+      1001,
+      1002,
+    ]);
+    expect(sortRivalRows(rivals, "netMr", "descending").map((r) => r.cfnId)).toEqual([
+      1002,
+      1001,
+    ]);
+    expect(filterRivalRows(rivals, "1001", 1).map((r) => r.latestName)).toEqual(["Alpha"]);
+    expect(filterRivalRows(rivals, "ken", 5).map((r) => r.latestName)).toEqual(["Zeta"]);
   });
 });

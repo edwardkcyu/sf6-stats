@@ -8,7 +8,10 @@ import type {
   MatchupSortKey,
   MrTrajectoryPoint,
   MrTrajectoryWithEma,
+  RivalRow,
+  RivalSortKey,
   SortDirection,
+  StaminaBucket,
 } from "../types";
 
 const TEXT_COLLATOR = new Intl.Collator(undefined, {
@@ -246,6 +249,154 @@ export function filterMatchupRows(
       displayName.includes(q) ||
       row.oppCharId.toLowerCase().includes(q) ||
       row.oppControlType.toLowerCase().includes(q)
+    );
+  });
+}
+
+/** Escapes HTML special characters for safe interpolation inside ECharts HTML tooltips. */
+export function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+/** Formats a signed floating-point number with explicit `+` for positive values. */
+export function formatSignedFloat(value: number | null, decimals = 1): string {
+  if (value === null || !Number.isFinite(value)) {
+    return "—";
+  }
+  const fixed = value.toFixed(decimals);
+  return value > 0 ? `+${fixed}` : fixed;
+}
+
+/**
+ * Detects the first session match-index bucket (`11-20`, `21-30`, `31+`) where win rate
+ * drops by at least `dropThresholdPct` percentage points compared to the opening `1-10` bucket.
+ */
+export function detectFatigueCliff(
+  buckets: readonly StaminaBucket[],
+  minGames = 5,
+  dropThresholdPct = 5,
+): {
+  bucketLabel: string;
+  dropPct: number;
+  baselineWinRatePct: number;
+  bucketWinRatePct: number;
+} | null {
+  const baseline = buckets.find((b) => b.key === "1-10");
+  if (
+    !baseline ||
+    baseline.games < minGames ||
+    baseline.winRatePct === null
+  ) {
+    return null;
+  }
+
+  for (const bucket of buckets) {
+    if (bucket.key === "1-10" || bucket.games < minGames || bucket.winRatePct === null) {
+      continue;
+    }
+    const dropPct = Math.round((baseline.winRatePct - bucket.winRatePct) * 10) / 10;
+    if (dropPct >= dropThresholdPct) {
+      return {
+        bucketLabel: bucket.label,
+        dropPct,
+        baselineWinRatePct: baseline.winRatePct,
+        bucketWinRatePct: bucket.winRatePct,
+      };
+    }
+  }
+  return null;
+}
+
+function getRivalNumericSortValue(row: RivalRow, key: RivalSortKey): number | null {
+  switch (key) {
+    case "games":
+      return row.games;
+    case "winRatePct":
+      return row.winRatePct;
+    case "netMr":
+      return row.netMr;
+    case "lifeGames":
+      return row.lifeGames;
+    case "lifeNetMr":
+      return row.lifeNetMr;
+    case "lastSeenAt":
+      return row.lastSeenAt;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Stably sorts Regional Rival rows using `Intl.Collator` for text columns and numeric
+ * comparison for metrics, always placing `null` values last regardless of sort direction.
+ */
+export function sortRivalRows(
+  rows: readonly RivalRow[],
+  sortKey: RivalSortKey,
+  direction: SortDirection,
+): RivalRow[] {
+  const factor = direction === "ascending" ? 1 : -1;
+
+  return [...rows].sort((a, b) => {
+    if (sortKey === "latestName") {
+      const cmp = TEXT_COLLATOR.compare(a.latestName, b.latestName);
+      if (cmp !== 0) return cmp * factor;
+      return b.games - a.games;
+    }
+
+    if (sortKey === "primaryCharId") {
+      const cmp = TEXT_COLLATOR.compare(
+        formatCharacterName(a.primaryCharId),
+        formatCharacterName(b.primaryCharId),
+      );
+      if (cmp !== 0) return cmp * factor;
+      const ctrlCmp = TEXT_COLLATOR.compare(a.primaryControlType, b.primaryControlType);
+      if (ctrlCmp !== 0) return ctrlCmp * factor;
+      return b.games - a.games;
+    }
+
+    const valA = getRivalNumericSortValue(a, sortKey);
+    const valB = getRivalNumericSortValue(b, sortKey);
+
+    if (valA === null && valB === null) {
+      return b.games - a.games;
+    }
+    if (valA === null) return 1;
+    if (valB === null) return -1;
+
+    if (valA !== valB) {
+      return (valA - valB) * factor;
+    }
+    return b.games - a.games;
+  });
+}
+
+/** Filters Regional Rival rows by fighter name, CFN ID, character, or control type, and min games. */
+export function filterRivalRows(
+  rows: readonly RivalRow[],
+  searchQuery: string,
+  minGames: number,
+): RivalRow[] {
+  const q = searchQuery.trim().toLowerCase();
+  return rows.filter((row) => {
+    if (row.games < minGames) {
+      return false;
+    }
+    if (q.length === 0) {
+      return true;
+    }
+    const charName = formatCharacterName(row.primaryCharId).toLowerCase();
+    return (
+      row.latestName.toLowerCase().includes(q) ||
+      String(row.cfnId).includes(q) ||
+      charName.includes(q) ||
+      row.primaryCharId.toLowerCase().includes(q) ||
+      row.primaryControlType.toLowerCase().includes(q)
     );
   });
 }

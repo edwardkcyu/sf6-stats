@@ -6,20 +6,35 @@ import duckdbEhWorker from "@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js
 import type {
   DashboardFilters,
   FilterOptions,
+  Ft2AdaptationData,
   MatchupRow,
   MrTrajectoryPoint,
   OverviewKpis,
+  RivalRow,
+  RoundFinishesData,
+  SessionStaminaData,
+  SideAuditData,
   SummaryJson,
 } from "../types";
 import {
   buildFilterOptionsQueries,
+  buildFt2AdaptationQuery,
   buildMatchupMatrixQuery,
   buildMrTrajectoryQuery,
   buildOverviewKpisQuery,
+  buildRivalsQuery,
+  buildRoundFinishesQuery,
+  buildSessionStaminaQuery,
+  buildSideAuditQuery,
   mapFilterOptionsRows,
+  mapFt2AdaptationRow,
   mapMatchupRows,
   mapMrTrajectoryRows,
   mapOverviewKpisRow,
+  mapRivalRows,
+  mapRoundFinishesRow,
+  mapSessionStaminaRows,
+  mapSideAuditRows,
 } from "./queries";
 
 const LOCAL_DUCKDB_BUNDLES: duckdb.DuckDBBundles = {
@@ -38,6 +53,11 @@ export interface DashboardDb {
   queryOverviewKpis: (filters: DashboardFilters) => Promise<OverviewKpis>;
   queryMrTrajectory: (filters: DashboardFilters) => Promise<MrTrajectoryPoint[]>;
   queryMatchupMatrix: (filters: DashboardFilters) => Promise<MatchupRow[]>;
+  queryFt2Adaptation: (filters: DashboardFilters) => Promise<Ft2AdaptationData>;
+  querySideAudit: (filters: DashboardFilters) => Promise<SideAuditData>;
+  queryRoundFinishes: (filters: DashboardFilters) => Promise<RoundFinishesData>;
+  querySessionStamina: (filters: DashboardFilters) => Promise<SessionStaminaData>;
+  queryRivals: (filters: DashboardFilters, limit?: number) => Promise<RivalRow[]>;
   close: () => Promise<void>;
 }
 
@@ -107,7 +127,9 @@ export async function createDashboardDb(
     await db.registerFileBuffer("matches.parquet", parquetBytes);
 
     const conn = await db.connect();
-    await conn.query("CREATE OR REPLACE VIEW matches AS SELECT * FROM read_parquet('matches.parquet')");
+    await conn.query(
+      "CREATE OR REPLACE TABLE matches AS SELECT * FROM read_parquet('matches.parquet')",
+    );
 
     return {
       async queryFilterOptions() {
@@ -140,6 +162,36 @@ export async function createDashboardDb(
         const { sql, params } = buildMatchupMatrixQuery(filters);
         const rows = await queryRows(conn, sql, params);
         return mapMatchupRows(rows);
+      },
+
+      async queryFt2Adaptation(filters) {
+        const { sql, params } = buildFt2AdaptationQuery(filters);
+        const rows = await queryRows(conn, sql, params);
+        return mapFt2AdaptationRow(rows[0]);
+      },
+
+      async querySideAudit(filters) {
+        const { sql, params } = buildSideAuditQuery(filters);
+        const rows = await queryRows(conn, sql, params);
+        return mapSideAuditRows(rows);
+      },
+
+      async queryRoundFinishes(filters) {
+        const { sql, params } = buildRoundFinishesQuery(filters);
+        const rows = await queryRows(conn, sql, params);
+        return mapRoundFinishesRow(rows[0]);
+      },
+
+      async querySessionStamina(filters) {
+        const { sql, params } = buildSessionStaminaQuery(filters);
+        const rows = await queryRows(conn, sql, params);
+        return mapSessionStaminaRows(rows);
+      },
+
+      async queryRivals(filters, limit = 250) {
+        const { sql, params } = buildRivalsQuery(filters, limit);
+        const rows = await queryRows(conn, sql, params);
+        return mapRivalRows(rows);
       },
 
       async close() {

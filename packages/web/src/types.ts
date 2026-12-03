@@ -48,6 +48,39 @@ export interface SummaryMatchup {
   eloEdgePct: number | null;
 }
 
+/** FT2 Best-of-3 adaptation summary from `data/export/summary.json`. */
+export interface SummaryFt2 {
+  completedWins: number;
+  completedLosses: number;
+  oneAndDoneWins: number;
+  oneAndDoneLosses: number;
+  setDraws: number;
+  g1WinRatePct: number | null;
+  g2AfterWinPct: number | null;
+  g2AfterLossPct: number | null;
+  g3ClutchWinRatePct: number | null;
+}
+
+/** 1P or 2P side execution summary from `data/export/summary.json`. */
+export interface SummarySideStats {
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRatePct: number | null;
+  roundsWon: number;
+  roundsLost: number;
+  roundWinRatePct: number | null;
+  sa3CaFinishes: number;
+}
+
+/** Pre-aggregated 1P vs 2P side audit from `data/export/summary.json`. */
+export interface SummarySideAudit {
+  side1: SummarySideStats;
+  side2: SummarySideStats;
+  unknownSideGames: number;
+}
+
 /** Public `data/export/summary.json` payload (strictly free of private notes). */
 export interface SummaryJson {
   v: 1;
@@ -76,6 +109,8 @@ export interface SummaryJson {
   phases: SummaryPhase[];
   characters: SummaryCharacter[];
   topMatchups: SummaryMatchup[];
+  ft2?: SummaryFt2;
+  sideAudit?: SummarySideAudit;
 }
 
 /** Global dashboard filter state applied to DuckDB-WASM queries. */
@@ -176,3 +211,151 @@ export type MatchupSortKey =
   | "eloEdgePct";
 
 export type SortDirection = "ascending" | "descending";
+
+/** Single FT2 adaptation stage bucket for View 3. */
+export interface Ft2StageBucket {
+  games: number;
+  wins: number;
+  losses: number;
+  winRatePct: number | null;
+}
+
+/** Complete FT2 Best-of-3 adaptation breakdown for View 3. */
+export interface Ft2AdaptationData {
+  completedWins: number;
+  completedLosses: number;
+  oneAndDoneWins: number;
+  oneAndDoneLosses: number;
+  setDraws: number;
+  g1: Ft2StageBucket;
+  g2AfterWin: Ft2StageBucket;
+  g2AfterLoss: Ft2StageBucket;
+  g3Clutch: Ft2StageBucket;
+}
+
+/** 1P (Left) or 2P (Right) execution audit metrics for View 4. */
+export interface SideAuditStats {
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRatePct: number | null;
+  roundsWon: number;
+  roundsLost: number;
+  roundWinRatePct: number | null;
+  sa3CaFinishes: number;
+  sa3CaRatePct: number | null;
+  netMr: number;
+}
+
+/** 1P vs 2P side comparison payload for View 4. */
+export interface SideAuditData {
+  side1: SideAuditStats;
+  side2: SideAuditStats;
+  unknownSideGames: number;
+  winRateGapPct: number | null;
+}
+
+export type RoundFinishCategoryId = "sa3_ca" | "sa1_sa2" | "od" | "p" | "ko" | "chip" | "to";
+
+/** Aggregated round finish category row for View 5. */
+export interface RoundFinishCategory {
+  id: RoundFinishCategoryId;
+  label: string;
+  wonCount: number;
+  lostCount: number;
+  wonSharePct: number | null;
+  lostSharePct: number | null;
+}
+
+/** Round Finish & Meter Cash-Out profile for View 5. */
+export interface RoundFinishesData {
+  matchesWithFinishes: number;
+  totalWonRounds: number;
+  totalLostRounds: number;
+  totalDrawRounds: number;
+  sa3Won: number;
+  caWon: number;
+  sa3Lost: number;
+  caLost: number;
+  sa3CaWonRatePct: number | null;
+  sa3CaLostRatePct: number | null;
+  meteredWonRatePct: number | null;
+  categories: RoundFinishCategory[];
+}
+
+export type StaminaBucketKey = "1-10" | "11-20" | "21-30" | "31+";
+
+/** Session match-index bucket for View 6 (Session Stamina). */
+export interface StaminaBucket {
+  key: StaminaBucketKey;
+  label: string;
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRatePct: number | null;
+  sessionsReached: number;
+  netMr: number;
+  avgMrDelta: number | null;
+}
+
+/** Post-loss streak vs baseline split for View 6 (Tilt Guardrail). */
+export interface TiltSplit {
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRatePct: number | null;
+  netMr: number;
+  avgMrDelta: number | null;
+}
+
+/** Session Stamina & Tilt Guardrail payload for View 6. */
+export interface SessionStaminaData {
+  totalSessions: number;
+  totalGames: number;
+  avgMatchesPerSession: number | null;
+  longestSessionGames: number;
+  buckets: StaminaBucket[];
+  after3Losses: TiltSplit;
+  baseline: TiltSplit;
+}
+
+/** Regional Rival row keyed by immutable `opp_cfn_id` for View 7. */
+export interface RivalRow {
+  cfnId: number;
+  latestName: string;
+  aliasCount: number;
+  primaryCharId: string;
+  primaryControlType: ControlType;
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRatePct: number | null;
+  completedSets: number;
+  setsWon: number;
+  setsLost: number;
+  setWinRatePct: number | null;
+  netMr: number;
+  lastOppMr: number | null;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  lifeGames: number;
+  lifeWins: number;
+  lifeLosses: number;
+  lifeDraws: number;
+  lifeWinRatePct: number | null;
+  lifeNetMr: number;
+}
+
+export type RivalSortKey =
+  | "latestName"
+  | "primaryCharId"
+  | "games"
+  | "winRatePct"
+  | "netMr"
+  | "lifeGames"
+  | "lifeNetMr"
+  | "lastSeenAt";

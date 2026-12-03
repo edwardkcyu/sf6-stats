@@ -156,15 +156,63 @@ body {
   background: var(--loss);
 }
 
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 .view-tabs {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 0.5rem;
+  overflow-x: auto;
+  scroll-snap-type: inline proximity;
+  scroll-padding-inline: 2.5rem;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--border);
   padding-bottom: 0.625rem;
 }
 
+.view-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+@supports (animation-timeline: scroll()) {
+  .view-tabs {
+    --fade-size: 2.5rem;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+    animation: reveal-fade-start linear both, hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
+}
+
+@keyframes reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
 .tab-button {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
   appearance: none;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -176,10 +224,18 @@ body {
   cursor: pointer;
 }
 
-.tab-button.active {
+.tab-button.active,
+.tab-button[aria-current="page"] {
   background: var(--accent);
   color: #ffffff;
   border-color: var(--accent);
+}
+
+.tab-button[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.5rem -0.625rem;
+  border-block-end: 3px solid var(--accent);
 }
 
 .app-main {
@@ -528,6 +584,49 @@ th[aria-sort="descending"] .sort-icon::after {
 }
 
 .tone-muted {
+  color: var(--muted);
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.875rem;
+}
+
+.side-compare-grid,
+.tilt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.875rem;
+}
+
+.insight-callout {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  font-size: 0.8125rem;
+}
+
+.cfn-sub {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.alias-badge {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0.0625rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
   color: var(--muted);
 }
 
