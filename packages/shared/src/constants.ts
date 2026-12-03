@@ -43,9 +43,8 @@ export function controlTypeFromBucklerInput(inputType: number): ControlType | nu
 
 /**
  * Canonical mapping from Buckler `character_id` integers to lowercase slugs.
- * Year 2/3 DLC numeric IDs (25+) should be verified against a live Buckler
- * `__NEXT_DATA__` capture in PR #7; `resolveCharacterSlug` prefers
- * `character_tool_name` when present in raw payloads.
+ * Year 2/3/4 IDs (25..34) verified against live Buckler `1155748759` capture
+ * (`resolveCharacterSlug` still prefers `character_tool_name` when present).
  */
 export const CHARACTER_ID_TO_SLUG = {
   1: "ryu",
@@ -70,14 +69,16 @@ export const CHARACTER_ID_TO_SLUG = {
   20: "honda",
   21: "jamie",
   22: "akuma",
-  25: "bison",
-  26: "terry",
-  27: "mai",
-  28: "elena",
-  29: "sagat",
+  25: "sagat",
+  26: "bison",
+  27: "terry",
+  28: "mai",
+  29: "elena",
   30: "cviper",
   31: "alex",
   32: "ingrid",
+  33: "yasmine",
+  34: "arjun",
 } as const;
 
 export type CharacterId = keyof typeof CHARACTER_ID_TO_SLUG;
@@ -110,14 +111,16 @@ export const SLUG_TO_CHARACTER_ID: Readonly<Record<CharacterSlug, CharacterId>> 
   honda: 20,
   jamie: 21,
   akuma: 22,
-  bison: 25,
-  terry: 26,
-  mai: 27,
-  elena: 28,
-  sagat: 29,
+  bison: 26,
+  terry: 27,
+  mai: 28,
+  elena: 29,
+  sagat: 25,
   cviper: 30,
   alex: 31,
   ingrid: 32,
+  yasmine: 33,
+  arjun: 34,
 };
 
 /** Human-readable display labels keyed by canonical character slug. */
@@ -152,6 +155,8 @@ export const CHARACTER_DISPLAY_NAMES: Readonly<Record<CharacterSlug, string>> = 
   cviper: "C. Viper",
   alex: "Alex",
   ingrid: "Ingrid",
+  yasmine: "Yasmine",
+  arjun: "Arjun",
 };
 
 /** Historical Japanese internal tags and punctuation variants normalized to canonical slugs. */

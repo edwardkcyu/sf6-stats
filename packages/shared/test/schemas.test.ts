@@ -30,6 +30,16 @@ describe("SF6 constants & domain helpers", () => {
     expect(DEFAULT_MAIN_CHAR_ID).toBe(1);
     expect(CHARACTER_ID_TO_SLUG[1]).toBe("ryu");
     expect(SLUG_TO_CHARACTER_ID.ryu).toBe(1);
+    expect(CHARACTER_ID_TO_SLUG[25]).toBe("sagat");
+    expect(CHARACTER_ID_TO_SLUG[26]).toBe("bison");
+    expect(CHARACTER_ID_TO_SLUG[27]).toBe("terry");
+    expect(CHARACTER_ID_TO_SLUG[28]).toBe("mai");
+    expect(CHARACTER_ID_TO_SLUG[29]).toBe("elena");
+    expect(CHARACTER_ID_TO_SLUG[31]).toBe("alex");
+    expect(CHARACTER_ID_TO_SLUG[33]).toBe("yasmine");
+    expect(CHARACTER_ID_TO_SLUG[34]).toBe("arjun");
+    expect(CHARACTER_DISPLAY_NAMES.yasmine).toBe("Yasmine");
+    expect(CHARACTER_DISPLAY_NAMES.arjun).toBe("Arjun");
 
     const idEntries = Object.entries(CHARACTER_ID_TO_SLUG);
     expect(CHARACTER_SLUGS).toHaveLength(idEntries.length);

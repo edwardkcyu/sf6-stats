@@ -81,7 +81,7 @@ describe("engine/sessions.ts", () => {
       }),
     ];
 
-    const { ratings } = computeMatchRatings(matches);
+    const { ratings } = computeMatchRatings(matches, { snapshotTiming: "post-match" });
     const { sessions, matchSessionIds } = clusterSessions(matches, ratings);
 
     expect(sessions).toHaveLength(3);
@@ -444,7 +444,7 @@ describe("engine/sets.ts", () => {
       }),
     ];
 
-    const { ratings } = computeMatchRatings(matches);
+    const { ratings } = computeMatchRatings(matches, { snapshotTiming: "post-match" });
     const { matchSessionIds } = clusterSessions(matches, ratings);
     const { sets, matchSets } = buildFt2Sets(matches, matchSessionIds, ratings);
 
@@ -550,7 +550,7 @@ describe("engine/ratings.ts", () => {
       }),
     ];
 
-    const result = computeMatchRatings(matches);
+    const result = computeMatchRatings(matches, { snapshotTiming: "post-match" });
 
     expect(result.ratings[0]).toEqual({
       myMrBefore: null,
@@ -631,7 +631,7 @@ describe("engine/ratings.ts", () => {
       }),
     ];
 
-    const result = computeMatchRatings(matches, { snapshotTiming: "pre-match" });
+    const result = computeMatchRatings(matches);
 
     expect(result.ratings[0]).toMatchObject({
       myMrBefore: 1600,
@@ -936,7 +936,7 @@ describe("engine/reconstruct.ts", () => {
       const g1 = makeMatch({ replay_id: "LEG_1", played_at: t0, phase_id: 13, my_mr_reported: 1600 });
       const g2 = makeMatch({ replay_id: "LEG_2", played_at: t0 + 180, phase_id: 13, my_mr_reported: 1608 });
 
-      reconstructDatabase(db, { additionalMatches: [g1, g2] });
+      reconstructDatabase(db, { additionalMatches: [g1, g2], snapshotTiming: "post-match" });
       // Simulate legacy DB written before PRAGMA user_version tracking
       db.exec("PRAGMA user_version = 0;");
 

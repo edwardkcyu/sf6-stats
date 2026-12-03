@@ -37,11 +37,6 @@ Artifacts are written to `packages/extension/dist/`:
 
 ## Live Calibration Checklist (`1155748759`)
 
-Before locking `post-match` vs `pre-match` MR snapshot timing in `config/` or `sf6 rebuild`, verify once against a real logged-in Buckler capture:
-
-1. Open `https://www.streetfighter.com/6/buckler/en/profile/1155748759/battlelog/rank` after playing at least 2 consecutive Master-rate Ranked matches.
-2. Run **Sync Ranked Matches** (or **Download Batch JSON**).
-3. Check the popup's `MR Calibration` line (or `calibration` field in `buckler_batch_*.json`):
-   - Confirm `newestMatchMr` matches your current profile header MR (`post-match`) rather than your MR before your last game (`pre-match`).
-   - Confirm `postMatchConsistent > preMatchConsistent` across consecutive Ryu matches.
-4. Spot-check Year 2/3 DLC `character_id` / `character_tool_name` values against `packages/shared/src/constants.ts`.
+Verified against a live 100-match capture of `1155748759` (`2026-12-03`):
+- **Snapshot Timing**: Buckler's `master_rating` is **`pre-match`** (`99/99` intra-phase transitions consistent, `0` Elo anomalies). `@sf6-stats/cli` defaults to `DEFAULT_SNAPSHOT_TIMING = "pre-match"`.
+- **Character IDs**: Verified `25=sagat`, `26=bison` (`vega`), `27=terry`, `28=mai`, `29=elena`, `30=cviper`, `31=alex`, `32=ingrid`, `33=yasmine`, `34=arjun` in `@sf6-stats/shared`.

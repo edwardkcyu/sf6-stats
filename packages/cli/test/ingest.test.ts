@@ -292,12 +292,18 @@ describe("Ingestion pipeline & inbox watcher", () => {
 
     const db = openDatabase({ path: dbPath });
     try {
+      const m1 = db
+        .query<{ mr_delta: number | null }, [string]>(
+          "SELECT mr_delta FROM matches WHERE replay_id = ?1",
+        )
+        .get("RPL_1");
       const m2 = db
         .query<{ mr_delta: number | null }, [string]>(
           "SELECT mr_delta FROM matches WHERE replay_id = ?1",
         )
         .get("RPL_2");
-      expect(m2?.mr_delta).toBe(8);
+      expect(m1?.mr_delta).toBe(8);
+      expect(m2?.mr_delta).toBeNull();
     } finally {
       db.close();
     }
