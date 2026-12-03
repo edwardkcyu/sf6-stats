@@ -7,6 +7,10 @@
     "sf6": "./src/index.ts"
   },
   "dependencies": {
-    "@sf6-stats/shared": "workspace:*"
+    "@sf6-stats/shared": "workspace:*",
+    "hyparquet-writer": "^0.18.2"
+  },
+  "devDependencies": {
+    "hyparquet": "^1.34.0"
   }
 }
