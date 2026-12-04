@@ -7,15 +7,75 @@ import { createDashboardDb, fetchSummaryJson, type DashboardDb } from "./db/duck
 import type {
   DashboardFilters,
   FilterOptions,
+  Ft2AdaptationData,
   MatchupRow,
   MrTrajectoryPoint,
   OverviewKpis,
+  RivalRow,
+  RoundFinishesData,
+  SessionStaminaData,
+  SideAuditData,
   SummaryJson,
 } from "./types";
+import { Ft2Adaptation } from "./views/Ft2Adaptation";
 import { MatchupMatrix } from "./views/MatchupMatrix";
 import { MrTrajectory } from "./views/MrTrajectory";
+import { RivalsTable } from "./views/RivalsTable";
+import { RoundFinishes } from "./views/RoundFinishes";
+import { SessionStamina } from "./views/SessionStamina";
+import { SideAudit } from "./views/SideAudit";
 
-type ActiveTab = "overview" | "trajectory" | "matchups";
+type ActiveTab =
+  | "overview"
+  | "trajectory"
+  | "matchups"
+  | "adaptation"
+  | "sides"
+  | "finishes"
+  | "stamina"
+  | "rivals";
+
+type DataKey =
+  | "kpis"
+  | "trajectory"
+  | "matchups"
+  | "adaptation"
+  | "sides"
+  | "finishes"
+  | "stamina"
+  | "rivals";
+
+const TAB_ITEMS: ReadonlyArray<{ id: ActiveTab; label: string }> = [
+  { id: "overview", label: "Overview" },
+  { id: "trajectory", label: "MR Trajectory" },
+  { id: "matchups", label: "Matchup Matrix" },
+  { id: "adaptation", label: "FT2 Adaptation" },
+  { id: "sides", label: "1P vs 2P" },
+  { id: "finishes", label: "Round Finishes" },
+  { id: "stamina", label: "Session Stamina" },
+  { id: "rivals", label: "Regional Rivals" },
+];
+
+function getRequiredKeysForTab(tab: ActiveTab): DataKey[] {
+  switch (tab) {
+    case "overview":
+      return ["kpis", "trajectory", "matchups"];
+    case "trajectory":
+      return ["kpis", "trajectory"];
+    case "matchups":
+      return ["kpis", "matchups"];
+    case "adaptation":
+      return ["kpis", "adaptation"];
+    case "sides":
+      return ["kpis", "sides"];
+    case "finishes":
+      return ["kpis", "finishes"];
+    case "stamina":
+      return ["kpis", "stamina"];
+    case "rivals":
+      return ["kpis", "rivals"];
+  }
+}
 
 const INITIAL_FILTERS: DashboardFilters = {
   charId: DEFAULT_MAIN_CHAR,
@@ -78,6 +138,50 @@ function matchupsFromSummary(summary: SummaryJson): MatchupRow[] {
   }));
 }
 
+function ft2FromSummary(summary: SummaryJson): Ft2AdaptationData | null {
+  const f = summary.ft2;
+  if (!f) {
+    return null;
+  }
+  return {
+    completedWins: f.completedWins,
+    completedLosses: f.completedLosses,
+    oneAndDoneWins: f.oneAndDoneWins,
+    oneAndDoneLosses: f.oneAndDoneLosses,
+    setDraws: f.setDraws,
+    g1: { games: 0, wins: 0, losses: 0, winRatePct: f.g1WinRatePct },
+    g2AfterWin: { games: 0, wins: 0, losses: 0, winRatePct: f.g2AfterWinPct },
+    g2AfterLoss: { games: 0, wins: 0, losses: 0, winRatePct: f.g2AfterLossPct },
+    g3Clutch: { games: 0, wins: 0, losses: 0, winRatePct: f.g3ClutchWinRatePct },
+  };
+}
+
+function sideAuditFromSummary(summary: SummaryJson): SideAuditData | null {
+  const sa = summary.sideAudit;
+  if (!sa) {
+    return null;
+  }
+  const mapSide = (s: NonNullable<SummaryJson["sideAudit"]>["side1"]) => ({
+    ...s,
+    sa3CaRatePct:
+      s.roundsWon > 0 ? Math.round((s.sa3CaFinishes / s.roundsWon) * 1000) / 10 : null,
+    netMr: 0,
+  });
+  const side1 = mapSide(sa.side1);
+  const side2 = mapSide(sa.side2);
+  const winRateGapPct =
+    side1.winRatePct !== null && side2.winRatePct !== null
+      ? Math.round((side1.winRatePct - side2.winRatePct) * 10) / 10
+      : null;
+
+  return {
+    side1,
+    side2,
+    unknownSideGames: sa.unknownSideGames,
+    winRateGapPct,
+  };
+}
+
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
   const [summary, setSummary] = useState<SummaryJson | null>(null);
@@ -94,8 +198,21 @@ export function App() {
   const [kpis, setKpis] = useState<OverviewKpis | null>(null);
   const [trajectory, setTrajectory] = useState<MrTrajectoryPoint[]>([]);
   const [matchups, setMatchups] = useState<MatchupRow[]>([]);
+  const [ft2Data, setFt2Data] = useState<Ft2AdaptationData | null>(null);
+  const [sideAuditData, setSideAuditData] = useState<SideAuditData | null>(null);
+  const [roundFinishesData, setRoundFinishesData] = useState<RoundFinishesData | null>(null);
+  const [sessionStaminaData, setSessionStaminaData] = useState<SessionStaminaData | null>(null);
+  const [rivalsData, setRivalsData] = useState<RivalRow[]>([]);
+  const [rivalSearch, setRivalSearch] = useState("");
+  const [debouncedRivalSearch, setDebouncedRivalSearch] = useState("");
+  const [syncedRivalSearch, setSyncedRivalSearch] = useState("");
 
   const dbRef = useRef<DashboardDb | null>(null);
+  const cacheRef = useRef<{ key: string; loaded: Set<DataKey>; rivalsSearch: string }>({
+    key: "",
+    loaded: new Set(),
+    rivalsSearch: "",
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -107,6 +224,8 @@ export function App() {
           setSummary(sum);
           setKpis(kpisFromSummary(sum));
           setMatchups(matchupsFromSummary(sum));
+          setFt2Data(ft2FromSummary(sum));
+          setSideAuditData(sideAuditFromSummary(sum));
           const initialChar = sum.activePhaseScope?.charId ?? sum.player.mainChar;
           const initialPhase = sum.activePhase?.phaseId ?? "all";
           const seededFilters: DashboardFilters = {
@@ -176,24 +295,94 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedRivalSearch(rivalSearch);
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [rivalSearch]);
+
+  useEffect(() => {
     const db = dbRef.current;
     if (!dbReady || !db) {
+      return;
+    }
+
+    const filtersKey = JSON.stringify(filters);
+    if (cacheRef.current.key !== filtersKey) {
+      cacheRef.current = { key: filtersKey, loaded: new Set(), rivalsSearch: "" };
+    }
+
+    const normalizedSearch = debouncedRivalSearch.trim();
+    if (activeTab === "rivals" && cacheRef.current.rivalsSearch !== normalizedSearch) {
+      cacheRef.current.loaded.delete("rivals");
+    }
+
+    const required = getRequiredKeysForTab(activeTab);
+    const missing = required.filter((k) => !cacheRef.current.loaded.has(k));
+    if (missing.length === 0) {
       return;
     }
 
     let cancelled = false;
     setQueryLoading(true);
 
-    Promise.all([
-      db.queryOverviewKpis(filters),
-      db.queryMrTrajectory(filters),
-      db.queryMatchupMatrix(filters),
-    ])
-      .then(([nextKpis, nextTrajectory, nextMatchups]) => {
+    Promise.all(
+      missing.map(async (key) => {
+        switch (key) {
+          case "kpis":
+            return ["kpis", await db.queryOverviewKpis(filters)] as const;
+          case "trajectory":
+            return ["trajectory", await db.queryMrTrajectory(filters)] as const;
+          case "matchups":
+            return ["matchups", await db.queryMatchupMatrix(filters)] as const;
+          case "adaptation":
+            return ["adaptation", await db.queryFt2Adaptation(filters)] as const;
+          case "sides":
+            return ["sides", await db.querySideAudit(filters)] as const;
+          case "finishes":
+            return ["finishes", await db.queryRoundFinishes(filters)] as const;
+          case "stamina":
+            return ["stamina", await db.querySessionStamina(filters)] as const;
+          case "rivals":
+            return ["rivals", await db.queryRivals(filters, 250, normalizedSearch)] as const;
+        }
+      }),
+    )
+      .then((results) => {
         if (cancelled) return;
-        setKpis(nextKpis);
-        setTrajectory(nextTrajectory);
-        setMatchups(nextMatchups);
+        for (const [key, value] of results) {
+          cacheRef.current.loaded.add(key);
+          switch (key) {
+            case "kpis":
+              setKpis(value);
+              break;
+            case "trajectory":
+              setTrajectory(value);
+              break;
+            case "matchups":
+              setMatchups(value);
+              break;
+            case "adaptation":
+              setFt2Data(value);
+              break;
+            case "sides":
+              setSideAuditData(value);
+              break;
+            case "finishes":
+              setRoundFinishesData(value);
+              break;
+            case "stamina":
+              setSessionStaminaData(value);
+              break;
+            case "rivals":
+              cacheRef.current.rivalsSearch = normalizedSearch;
+              setSyncedRivalSearch(normalizedSearch);
+              setRivalsData(value);
+              break;
+          }
+        }
         setDbError(null);
       })
       .catch((err) => {
@@ -209,7 +398,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [dbReady, filters]);
+  }, [activeTab, dbReady, debouncedRivalSearch, filters]);
 
   const statusText = useMemo(() => {
     if (dbError) return dbError;
@@ -240,19 +429,16 @@ export function App() {
       </header>
 
       <nav aria-label="Dashboard Views" className="view-tabs">
-        {(
-          [
-            { id: "overview", label: "Overview" },
-            { id: "trajectory", label: "MR Trajectory" },
-            { id: "matchups", label: "Matchup Matrix" },
-          ] as const
-        ).map((tab) => (
+        {TAB_ITEMS.map((tab) => (
           <button
             key={tab.id}
             type="button"
             className={`tab-button ${activeTab === tab.id ? "active" : ""}`}
             aria-current={activeTab === tab.id ? "page" : undefined}
-            onClick={() => setActiveTab(tab.id)}
+            onClick={(e) => {
+              setActiveTab(tab.id);
+              e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+            }}
           >
             {tab.label}
           </button>
@@ -283,6 +469,32 @@ export function App() {
 
         {(activeTab === "overview" || activeTab === "matchups") && (
           <MatchupMatrix rows={matchups} loading={queryLoading} />
+        )}
+
+        {activeTab === "adaptation" && (
+          <Ft2Adaptation data={ft2Data} loading={queryLoading || !dbReady} />
+        )}
+
+        {activeTab === "sides" && (
+          <SideAudit data={sideAuditData} loading={queryLoading || !dbReady} />
+        )}
+
+        {activeTab === "finishes" && (
+          <RoundFinishes data={roundFinishesData} loading={queryLoading || !dbReady} />
+        )}
+
+        {activeTab === "stamina" && (
+          <SessionStamina data={sessionStaminaData} loading={queryLoading || !dbReady} />
+        )}
+
+        {activeTab === "rivals" && (
+          <RivalsTable
+            rows={rivalsData}
+            loading={queryLoading || !dbReady}
+            searchQuery={rivalSearch}
+            syncedSearchQuery={syncedRivalSearch}
+            onSearchChange={setRivalSearch}
+          />
         )}
       </main>
     </div>
