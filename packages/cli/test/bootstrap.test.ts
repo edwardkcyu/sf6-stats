@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -169,7 +169,14 @@ describe("PR #1 workspace bootstrap", () => {
     expect(specStatusScript).not.toContain("python3");
   });
 
-  test("create-worktree.sh validates branch names and sync-only targets", async () => {
+  test(".worktreeinclude declares local data files and create-worktree.sh validates inputs", async () => {
+    const manifest = await Bun.file(new URL(".worktreeinclude", WORKTREE_ROOT)).text();
+    expect(manifest).toContain("data/export/matches.parquet");
+    expect(manifest).toContain("data/export/summary.json");
+    expect(manifest).toContain("data/archive/*.jsonl");
+    expect(manifest).toContain("data/sf6_stats.db");
+    expect(manifest).toContain("data/private/notes.json");
+
     const scriptPath = ".agents/skills/git-pr-workflow/scripts/create-worktree.sh";
 
     const badBranch = Bun.spawn(["bash", scriptPath, "bad..branch"], {
@@ -187,6 +194,8 @@ describe("PR #1 workspace bootstrap", () => {
         stderr: "pipe",
       });
       expect(await syncTemp.exited).toBe(0);
+      expect(existsSync(join(tempTarget, "data/sf6_stats.db.rebuild.lock"))).toBe(false);
+      expect(existsSync(join(tempTarget, "data/inbox"))).toBe(false);
     } finally {
       rmSync(tempTarget, { recursive: true, force: true });
     }
