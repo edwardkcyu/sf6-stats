@@ -203,11 +203,15 @@ export function App() {
   const [roundFinishesData, setRoundFinishesData] = useState<RoundFinishesData | null>(null);
   const [sessionStaminaData, setSessionStaminaData] = useState<SessionStaminaData | null>(null);
   const [rivalsData, setRivalsData] = useState<RivalRow[]>([]);
+  const [rivalSearch, setRivalSearch] = useState("");
+  const [debouncedRivalSearch, setDebouncedRivalSearch] = useState("");
+  const [syncedRivalSearch, setSyncedRivalSearch] = useState("");
 
   const dbRef = useRef<DashboardDb | null>(null);
-  const cacheRef = useRef<{ key: string; loaded: Set<DataKey> }>({
+  const cacheRef = useRef<{ key: string; loaded: Set<DataKey>; rivalsSearch: string }>({
     key: "",
     loaded: new Set(),
+    rivalsSearch: "",
   });
 
   useEffect(() => {
@@ -291,6 +295,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedRivalSearch(rivalSearch);
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [rivalSearch]);
+
+  useEffect(() => {
     const db = dbRef.current;
     if (!dbReady || !db) {
       return;
@@ -298,7 +311,12 @@ export function App() {
 
     const filtersKey = JSON.stringify(filters);
     if (cacheRef.current.key !== filtersKey) {
-      cacheRef.current = { key: filtersKey, loaded: new Set() };
+      cacheRef.current = { key: filtersKey, loaded: new Set(), rivalsSearch: "" };
+    }
+
+    const normalizedSearch = debouncedRivalSearch.trim();
+    if (activeTab === "rivals" && cacheRef.current.rivalsSearch !== normalizedSearch) {
+      cacheRef.current.loaded.delete("rivals");
     }
 
     const required = getRequiredKeysForTab(activeTab);
@@ -328,7 +346,7 @@ export function App() {
           case "stamina":
             return ["stamina", await db.querySessionStamina(filters)] as const;
           case "rivals":
-            return ["rivals", await db.queryRivals(filters)] as const;
+            return ["rivals", await db.queryRivals(filters, 250, normalizedSearch)] as const;
         }
       }),
     )
@@ -359,6 +377,8 @@ export function App() {
               setSessionStaminaData(value);
               break;
             case "rivals":
+              cacheRef.current.rivalsSearch = normalizedSearch;
+              setSyncedRivalSearch(normalizedSearch);
               setRivalsData(value);
               break;
           }
@@ -378,7 +398,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, dbReady, filters]);
+  }, [activeTab, dbReady, debouncedRivalSearch, filters]);
 
   const statusText = useMemo(() => {
     if (dbError) return dbError;
@@ -468,7 +488,13 @@ export function App() {
         )}
 
         {activeTab === "rivals" && (
-          <RivalsTable rows={rivalsData} loading={queryLoading || !dbReady} />
+          <RivalsTable
+            rows={rivalsData}
+            loading={queryLoading || !dbReady}
+            searchQuery={rivalSearch}
+            syncedSearchQuery={syncedRivalSearch}
+            onSearchChange={setRivalSearch}
+          />
         )}
       </main>
     </div>

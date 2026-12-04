@@ -57,7 +57,11 @@ export interface DashboardDb {
   querySideAudit: (filters: DashboardFilters) => Promise<SideAuditData>;
   queryRoundFinishes: (filters: DashboardFilters) => Promise<RoundFinishesData>;
   querySessionStamina: (filters: DashboardFilters) => Promise<SessionStaminaData>;
-  queryRivals: (filters: DashboardFilters, limit?: number) => Promise<RivalRow[]>;
+  queryRivals: (
+    filters: DashboardFilters,
+    limit?: number,
+    searchQuery?: string,
+  ) => Promise<RivalRow[]>;
   close: () => Promise<void>;
 }
 
@@ -188,8 +192,8 @@ export async function createDashboardDb(
         return mapSessionStaminaRows(rows);
       },
 
-      async queryRivals(filters, limit = 250) {
-        const { sql, params } = buildRivalsQuery(filters, limit);
+      async queryRivals(filters, limit = 250, searchQuery = "") {
+        const { sql, params } = buildRivalsQuery(filters, limit, searchQuery);
         const rows = await queryRows(conn, sql, params);
         return mapRivalRows(rows);
       },

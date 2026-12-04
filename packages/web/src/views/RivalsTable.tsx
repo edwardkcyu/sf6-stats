@@ -12,6 +12,9 @@ import type { RivalRow, RivalSortKey, SortDirection } from "../types";
 export interface RivalsTableProps {
   rows: readonly RivalRow[];
   loading: boolean;
+  searchQuery: string;
+  syncedSearchQuery: string;
+  onSearchChange: (next: string) => void;
 }
 
 const COLUMNS: ReadonlyArray<{
@@ -29,8 +32,13 @@ const COLUMNS: ReadonlyArray<{
   { key: "lastSeenAt", label: "Last Played", align: "right" },
 ];
 
-export function RivalsTable({ rows, loading }: RivalsTableProps) {
-  const [searchQuery, setSearchQuery] = useState("");
+export function RivalsTable({
+  rows,
+  loading,
+  searchQuery,
+  syncedSearchQuery,
+  onSearchChange,
+}: RivalsTableProps) {
   const [minGames, setMinGames] = useState(2);
   const [sortKey, setSortKey] = useState<RivalSortKey>("games");
   const [sortDirection, setSortDirection] = useState<SortDirection>("descending");
@@ -40,10 +48,12 @@ export function RivalsTable({ rows, loading }: RivalsTableProps) {
   const minGamesId = useId();
   const captionId = useId();
 
-  const filteredRows = useMemo(
-    () => filterRivalRows(rows, searchQuery, minGames),
-    [rows, searchQuery, minGames],
-  );
+  const filteredRows = useMemo(() => {
+    if (searchQuery.trim() === syncedSearchQuery.trim()) {
+      return rows.filter((row) => row.games >= minGames);
+    }
+    return filterRivalRows(rows, searchQuery, minGames);
+  }, [rows, searchQuery, syncedSearchQuery, minGames]);
 
   const sortedRows = useMemo(
     () => sortRivalRows(filteredRows, sortKey, sortDirection),
@@ -84,7 +94,7 @@ export function RivalsTable({ rows, loading }: RivalsTableProps) {
               type="search"
               placeholder="Name, CFN ID, or char…"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => onSearchChange(e.target.value)}
             />
           </div>
 

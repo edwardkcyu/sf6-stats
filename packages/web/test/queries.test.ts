@@ -289,9 +289,11 @@ describe("DuckDB row mappers", () => {
     expect(finMapped.meteredWonRatePct).toBe(43.8);
 
     const stamAllQ = buildSessionStaminaQuery({ ...BASE_FILTERS, oppControlType: "all" });
+    expect(stamAllQ.sql).not.toContain("WHERE opp_control_type");
+    expect(stamAllQ.sql).toContain("WHERE played_at >= ? AND played_at <= ?");
     expect(stamAllQ.params).toHaveLength(5);
     const stamModQ = buildSessionStaminaQuery(BASE_FILTERS);
-    expect(stamModQ.sql).toContain("WHERE opp_control_type = ?");
+    expect(stamModQ.sql).toContain("WHERE opp_control_type = ? AND played_at >= ? AND played_at <= ?");
     expect(stamModQ.params).toHaveLength(6);
 
     const stamMapped = mapSessionStaminaRows([
@@ -332,8 +334,24 @@ describe("DuckDB row mappers", () => {
     expect(stamMapped.longestSessionGames).toBe(12);
 
     const rivalsQ = buildRivalsQuery(BASE_FILTERS, 100);
-    expect(rivalsQ.sql).toContain("WITH filtered_opps AS");
+    expect(rivalsQ.sql).toContain("filtered_opps AS (");
     expect(rivalsQ.params).toEqual([...buildFilterWhereClause(BASE_FILTERS).params, 100, "ryu"]);
+
+    const rivalsSearchQ = buildRivalsQuery(BASE_FILTERS, 250, "Chun-Li");
+    expect(rivalsSearchQ.sql).toContain("grouped_opps AS");
+    expect(rivalsSearchQ.sql).toContain("alias_matched");
+    expect(rivalsSearchQ.sql).toContain("primary_char_id IN (?)");
+    expect(rivalsSearchQ.params).toEqual([
+      "chun-li",
+      ...buildFilterWhereClause(BASE_FILTERS).params,
+      "chun-li",
+      "chun-li",
+      "chun-li",
+      "chun-li",
+      "chunli",
+      250,
+      "ryu",
+    ]);
 
     const rivalMapped = mapRivalRows([
       {

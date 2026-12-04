@@ -1,4 +1,9 @@
-import type { ControlType, MatchResult, SetOutcome } from "@sf6-stats/shared";
+import {
+  CHARACTER_DISPLAY_NAMES,
+  type ControlType,
+  type MatchResult,
+  type SetOutcome,
+} from "@sf6-stats/shared";
 import type {
   DashboardFilters,
   FilterOptions,
@@ -109,6 +114,7 @@ function tokenCountExpr(token: string): string {
 function buildFilterWhereClauseInternal(
   filters: DashboardFilters,
   includeControlType: boolean,
+  includeDateRange = true,
 ): {
   whereSql: string;
   params: Array<string | number>;
@@ -136,14 +142,16 @@ function buildFilterWhereClauseInternal(
     params.push(filters.oppControlType);
   }
 
-  const { fromSec, toSec } = parseDateRangeToEpochSeconds(filters.dateFrom, filters.dateTo);
-  if (fromSec !== null) {
-    clauses.push("played_at >= ?");
-    params.push(fromSec);
-  }
-  if (toSec !== null) {
-    clauses.push("played_at <= ?");
-    params.push(toSec);
+  if (includeDateRange) {
+    const { fromSec, toSec } = parseDateRangeToEpochSeconds(filters.dateFrom, filters.dateTo);
+    if (fromSec !== null) {
+      clauses.push("played_at >= ?");
+      params.push(fromSec);
+    }
+    if (toSec !== null) {
+      clauses.push("played_at <= ?");
+      params.push(toSec);
+    }
   }
 
   return {
@@ -157,7 +165,7 @@ export function buildFilterWhereClause(filters: DashboardFilters): {
   whereSql: string;
   params: Array<string | number>;
 } {
-  return buildFilterWhereClauseInternal(filters, true);
+  return buildFilterWhereClauseInternal(filters, true, true);
 }
 
 /** Builds a positional-parameterized SQL `WHERE` clause excluding `oppControlType`. */
@@ -165,7 +173,15 @@ export function buildFilterWhereClauseWithoutControl(filters: DashboardFilters):
   whereSql: string;
   params: Array<string | number>;
 } {
-  return buildFilterWhereClauseInternal(filters, false);
+  return buildFilterWhereClauseInternal(filters, false, true);
+}
+
+/** Builds a session-invariant SQL `WHERE` clause excluding `oppControlType` and date range. */
+export function buildSessionScopeWhereClause(filters: DashboardFilters): {
+  whereSql: string;
+  params: Array<string | number>;
+} {
+  return buildFilterWhereClauseInternal(filters, false, false);
 }
 
 /** Queries distinct phases, patches, characters, and date bounds from `matches`. */
@@ -665,18 +681,32 @@ export function mapRoundFinishesRow(row: Record<string, unknown> | undefined): R
 
 /** Parameterized DuckDB SQL query for View 6 (Session Stamina & Tilt Guardrail). */
 export function buildSessionStaminaQuery(filters: DashboardFilters): ParameterizedQuery {
-  const { whereSql, params } = buildFilterWhereClauseWithoutControl(filters);
+  const { whereSql, params } = buildSessionScopeWhereClause(filters);
   const allParams: Array<string | number> = [...params];
-  let controlFilterSql = "";
+  const outerClauses: string[] = [];
+
   if (filters.oppControlType === "classic" || filters.oppControlType === "modern") {
-    controlFilterSql = "WHERE opp_control_type = ?";
+    outerClauses.push("opp_control_type = ?");
     allParams.push(filters.oppControlType);
   }
+
+  const { fromSec, toSec } = parseDateRangeToEpochSeconds(filters.dateFrom, filters.dateTo);
+  if (fromSec !== null) {
+    outerClauses.push("played_at >= ?");
+    allParams.push(fromSec);
+  }
+  if (toSec !== null) {
+    outerClauses.push("played_at <= ?");
+    allParams.push(toSec);
+  }
+
+  const outerFilterSql = outerClauses.length > 0 ? `WHERE ${outerClauses.join(" AND ")}` : "";
 
   const sql = `
     WITH indexed AS (
       SELECT
         session_id,
+        played_at,
         opp_control_type,
         result,
         rating_type,
@@ -691,7 +721,7 @@ export function buildSessionStaminaQuery(filters: DashboardFilters): Parameteriz
     filtered AS (
       SELECT *
       FROM indexed
-      ${controlFilterSql}
+      ${outerFilterSql}
     )
     SELECT
       'bucket' AS row_kind,
@@ -856,18 +886,24 @@ export function mapSessionStaminaRows(
 }
 
 /** Parameterized DuckDB SQL query for View 7 (Regional Rivals keyed by immutable `opp_cfn_id`). */
-export function buildRivalsQuery(filters: DashboardFilters, limit = 250): ParameterizedQuery {
+export function buildRivalsQuery(
+  filters: DashboardFilters,
+  limit = 250,
+  searchQuery = "",
+): ParameterizedQuery {
   const { whereSql, params } = buildFilterWhereClause(filters);
-  const allParams: Array<string | number> = [...params, limit];
-  let lifeWhereSql = "";
-  if (filters.charId && filters.charId !== "all") {
-    lifeWhereSql = "WHERE m.my_char_id = ?";
-    allParams.push(filters.charId);
+  const q = searchQuery.trim().toLowerCase();
+  const hasSearch = q.length > 0;
+  const allParams: Array<string | number> = [];
+
+  let matchedCharSlugs: string[] = [];
+  if (hasSearch) {
+    matchedCharSlugs = Object.entries(CHARACTER_DISPLAY_NAMES)
+      .filter(([, label]) => label.toLowerCase().includes(q))
+      .map(([slug]) => slug);
   }
 
-  const sql = `
-    WITH filtered_opps AS (
-      SELECT
+  const baseSelectCols = `
         CAST(opp_cfn_id AS DOUBLE) AS opp_cfn_id,
         ARG_MAX(opp_latest_name, STRUCT_PACK(played_at, replay_id)) AS latest_name,
         CAST(COUNT(DISTINCT opp_name_snapshot) AS INTEGER) AS alias_count,
@@ -885,13 +921,75 @@ export function buildRivalsQuery(filters: DashboardFilters, limit = 250): Parame
           AS INTEGER
         ) AS last_opp_mr,
         CAST(MIN(played_at) AS DOUBLE) AS first_seen_at,
-        CAST(MAX(played_at) AS DOUBLE) AS last_seen_at
+        CAST(MAX(played_at) AS DOUBLE) AS last_seen_at`;
+
+  let rivalsCteSql: string;
+  if (!hasSearch) {
+    allParams.push(...params, limit);
+    rivalsCteSql = `
+    filtered_opps AS (
+      SELECT
+        ${baseSelectCols}
       FROM matches
       ${whereSql}
       GROUP BY opp_cfn_id
       ORDER BY games DESC, last_seen_at DESC, opp_cfn_id ASC
       LIMIT ?
+    )`;
+  } else {
+    allParams.push(q, ...params, q, q, q, q, ...matchedCharSlugs, limit);
+    const charSlugClause =
+      matchedCharSlugs.length > 0
+        ? ` OR primary_char_id IN (${matchedCharSlugs.map(() => "?").join(", ")})`
+        : "";
+
+    rivalsCteSql = `
+    grouped_opps AS (
+      SELECT
+        ${baseSelectCols},
+        CAST(opp_cfn_id AS VARCHAR) AS opp_cfn_str,
+        BOOL_OR(CONTAINS(LOWER(opp_name_snapshot), ?)) AS alias_matched
+      FROM matches
+      ${whereSql}
+      GROUP BY opp_cfn_id
     ),
+    filtered_opps AS (
+      SELECT
+        opp_cfn_id,
+        latest_name,
+        alias_count,
+        primary_char_id,
+        primary_control_type,
+        games,
+        wins,
+        losses,
+        draws,
+        completed_sets,
+        sets_won,
+        net_mr,
+        last_opp_mr,
+        first_seen_at,
+        last_seen_at
+      FROM grouped_opps
+      WHERE
+        CONTAINS(LOWER(latest_name), ?)
+        OR alias_matched
+        OR CONTAINS(opp_cfn_str, ?)
+        OR CONTAINS(LOWER(primary_char_id), ?)
+        OR CONTAINS(LOWER(primary_control_type), ?)${charSlugClause}
+      ORDER BY games DESC, last_seen_at DESC, opp_cfn_id ASC
+      LIMIT ?
+    )`;
+  }
+
+  let lifeWhereSql = "";
+  if (filters.charId && filters.charId !== "all") {
+    lifeWhereSql = "WHERE m.my_char_id = ?";
+    allParams.push(filters.charId);
+  }
+
+  const sql = `
+    WITH ${rivalsCteSql},
     lifetime_stats AS (
       SELECT
         CAST(m.opp_cfn_id AS DOUBLE) AS opp_cfn_id,

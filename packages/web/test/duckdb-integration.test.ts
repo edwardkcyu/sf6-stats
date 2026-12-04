@@ -189,6 +189,77 @@ describe("DuckDB-WASM query correctness on 36-column matches schema", () => {
     expect(rival9001!.lifeGames).toBe(4);
     expect(rival9001!.lifeNetMr).toBe(18);
   });
+
+  test("preserves midnight-crossing session history before applying dateFrom/dateTo filters", () => {
+    conn.query(`
+      CREATE OR REPLACE TABLE matches (
+        replay_id VARCHAR,
+        played_at BIGINT,
+        phase_id INTEGER,
+        season INTEGER,
+        phase_name VARCHAR,
+        patch_version VARCHAR,
+        session_id VARCHAR,
+        set_id VARCHAR,
+        game_in_set INTEGER,
+        set_outcome VARCHAR,
+        my_cfn_id BIGINT,
+        my_char_id VARCHAR,
+        my_control_type VARCHAR,
+        my_side INTEGER,
+        result INTEGER,
+        rounds_won INTEGER,
+        rounds_lost INTEGER,
+        round_finishes VARCHAR,
+        rating_type VARCHAR,
+        my_mr_before INTEGER,
+        my_mr_after INTEGER,
+        mr_delta INTEGER,
+        my_lp_before INTEGER,
+        my_lp_after INTEGER,
+        lp_delta INTEGER,
+        my_rank_code INTEGER,
+        opp_cfn_id BIGINT,
+        opp_name_snapshot VARCHAR,
+        opp_latest_name VARCHAR,
+        opp_char_id VARCHAR,
+        opp_control_type VARCHAR,
+        opp_mr INTEGER,
+        opp_lp INTEGER,
+        opp_rank_code INTEGER,
+        raw_source VARCHAR,
+        ingested_at BIGINT
+      );
+
+      INSERT INTO matches VALUES
+        ('M1', 1796082900, 14, 4, 'Phase 14', '4.02', 'sess_mid', 's_m1', 1, 'LOSS', 1155748759, 'ryu', 'classic', 1, 0, 0, 2, '["L:KO","L:KO"]', 'MR', 1500, 1492, -8, 30000, 30040, 40, 36, 9010, 'OppA', 'OppA', 'ken', 'classic', 1500, 40000, 36, 'buckler-ext', 1796084000),
+        ('M2', 1796083020, 14, 4, 'Phase 14', '4.02', 'sess_mid', 's_m1', 2, 'LOSS', 1155748759, 'ryu', 'classic', 1, 0, 0, 2, '["L:KO","L:KO"]', 'MR', 1492, 1484, -8, 30040, 30080, 40, 36, 9010, 'OppA', 'OppA', 'ken', 'classic', 1508, 40040, 36, 'buckler-ext', 1796084000),
+        ('M3', 1796083140, 14, 4, 'Phase 14', '4.02', 'sess_mid', 's_m2', 1, 'ONE_AND_DONE_LOSS', 1155748759, 'ryu', 'classic', 2, 0, 0, 2, '["L:KO","L:KO"]', 'MR', 1484, 1476, -8, 30080, 30120, 40, 36, 9011, 'OppB', 'OppB', 'luke', 'classic', 1510, 40100, 36, 'buckler-ext', 1796084000),
+        ('M4', 1796083320, 14, 4, 'Phase 14', '4.02', 'sess_mid', 's_m3', 1, 'ONE_AND_DONE_WIN', 1155748759, 'ryu', 'classic', 2, 1, 2, 0, '["W:KO","W:KO"]', 'MR', 1476, 1485, 9, 30120, 30370, 250, 36, 9012, 'OppC', 'OppC', 'cammy', 'modern', 1505, 40200, 36, 'buckler-ext', 1796084000);
+    `);
+
+    // 1796083200 = 2026-12-01T00:00:00Z; M1..M3 are 2026-11-30T23:55..23:59Z, M4 is 2026-12-01T00:02Z.
+    const day2Filters: DashboardFilters = {
+      ...filters,
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-01",
+    };
+
+    const stamQ = buildSessionStaminaQuery(day2Filters);
+    const stamina = mapSessionStaminaRows(queryDuckDb(stamQ.sql, stamQ.params));
+    expect(stamina.totalGames).toBe(1);
+    expect(stamina.longestSessionGames).toBe(4);
+    expect(stamina.after3Losses).toEqual({
+      games: 1,
+      wins: 1,
+      losses: 0,
+      draws: 0,
+      winRatePct: 100,
+      netMr: 9,
+      avgMrDelta: 9,
+    });
+    expect(stamina.baseline.games).toBe(0);
+  });
 });
 
 describe("DuckDB-WASM 100k-row query latency (< 200 ms per filter update)", () => {
@@ -281,5 +352,13 @@ describe("DuckDB-WASM 100k-row query latency (< 200 ms per filter update)", () =
       expect(rows.length).toBeGreaterThan(0);
       expect(elapsedMs).toBeLessThan(maxLatencyMs);
     }
+
+    // Verify full-dataset rival search reaches opponents ranked beyond the 250-row cap under latency budget
+    const searchQ = buildRivalsQuery(allPhasesFilters, 250, "Opp_19999");
+    const tSearch0 = performance.now();
+    const searchRows = mapRivalRows(queryDuckDb(searchQ.sql, searchQ.params));
+    const searchElapsedMs = performance.now() - tSearch0;
+    expect(searchRows.some((r) => r.latestName === "Opp_19999")).toBe(true);
+    expect(searchElapsedMs).toBeLessThan(maxLatencyMs);
   });
 });
