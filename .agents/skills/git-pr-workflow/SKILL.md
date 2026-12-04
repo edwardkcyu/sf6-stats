@@ -15,11 +15,11 @@ Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alte
 1. **Lock Local Repository Identity**:
    Run [ensure-git-identity.sh](./scripts/ensure-git-identity.sh) so `.git/config` uses `edwardkcyu <edwardkcyu@gmail.com>`, SSH key `~/.ssh/github_edwardkcyu`, and `git@github.com:edwardkcyu/sf6-stats.git`.
 2. **Create a Focused Branch or Worktree Aligned to `spec/PLAN.md`**:
-   - Pick the next PR from `spec/PLAN.md` Section 9 and isolate work in a dedicated git worktree under `.worktrees/<branch>` so `main` stays clean (e.g., `git worktree add -b pr-02-shared-schemas-elo .worktrees/pr-02-shared-schemas-elo main`).
+   - Pick the next PR from `spec/PLAN.md` Section 9 and isolate work in a dedicated git worktree under `.worktrees/<branch>` using [create-worktree.sh](./scripts/create-worktree.sh) (e.g., `./.agents/skills/git-pr-workflow/scripts/create-worktree.sh pr-02-shared-schemas-elo main` or `bun run worktree:create -- pr-02-shared-schemas-elo main`). This locks git identity, creates `.worktrees/<branch>`, copies local test data declared in [`.worktreeinclude`](../../../.worktreeinclude) (`data/export/{matches.parquet,summary.json}`, `data/archive/*.jsonl`, `data/sf6_stats.db*`, `data/private/notes.json`), and installs workspace dependencies. Use `--sync-only <worktree-path>` to refresh local data in an existing worktree.
    - Keep the diff tightly scoped (~150–400 LOC) and mark the PR `🚧 In Progress` in `spec/PLAN.md` using [spec-status](../spec-status/SKILL.md).
 3. **Verify Tests & Public-Repo Safety Before Committing**:
    - Run the PR's Bun verification command (e.g., `bun test`).
-   - Stage changes and run [check-public-safety.sh](./scripts/check-public-safety.sh) to block work emails, tokens, local SQLite DBs, or `data/private/` files from entering public history.
+   - Stage only intended code/doc files explicitly (`git add <paths>`) rather than blind `git add -A` so copied local `data/archive/*.jsonl` and `data/export/*` files are not unintentionally committed into code-only PRs, then run [check-public-safety.sh](./scripts/check-public-safety.sh) to block work emails, tokens, local SQLite DBs, or `data/private/` files from entering public history.
 4. **Commit & Push as `edwardkcyu`**:
    - Commit with conventional messages (`feat(cli): ...`, `docs: ...`).
    - Push via SSH (`git push -u origin <branch>`).

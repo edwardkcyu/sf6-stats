@@ -5,6 +5,7 @@
 - Never use or commit the machine's global work email, and **never run `gh auth switch`** globally (it affects other workspaces).
 - For any `gh` CLI operation in this repo, run `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh <args>`.
 - Before every commit, ensure local git config is locked (`./.agents/skills/git-pr-workflow/scripts/ensure-git-identity.sh`) and run `./.agents/skills/git-pr-workflow/scripts/check-public-safety.sh`.
+- Create feature worktrees via `./.agents/skills/git-pr-workflow/scripts/create-worktree.sh <branch> [base-ref]` (or `bun run worktree:create -- <branch> [base-ref]`) so local `data/` test files declared in `.worktreeinclude` are copied into the worktree; stage explicit paths (avoid blind `git add -A`) so copied local `data/archive/*.jsonl` and `data/export/*` stay uncommitted in code PRs.
 
 ## 2. Public Repository Privacy Invariants (`edwardkcyu/sf6-stats`)
 - This is a **Public GitHub repository** (`https://github.com/edwardkcyu/sf6-stats`). Treat every committed file as world-readable.

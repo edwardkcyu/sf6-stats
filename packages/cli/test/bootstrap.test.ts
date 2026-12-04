@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   SF6_STATS_VERSION,
   resolvePhaseForTimestamp,
@@ -129,6 +132,7 @@ describe("PR #1 workspace bootstrap", () => {
   test("skill shell scripts pass bash -n without Python dependencies", async () => {
     const scripts = [
       ".agents/skills/git-pr-workflow/scripts/ensure-git-identity.sh",
+      ".agents/skills/git-pr-workflow/scripts/create-worktree.sh",
       ".agents/skills/git-pr-workflow/scripts/check-public-safety.sh",
       ".agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh",
       ".agents/skills/pr-review/scripts/post-pr-review.sh",
@@ -146,6 +150,9 @@ describe("PR #1 workspace bootstrap", () => {
       expect(exitCode).toBe(0);
     }
 
+    const createWorktreeScript = await Bun.file(
+      new URL(".agents/skills/git-pr-workflow/scripts/create-worktree.sh", WORKTREE_ROOT),
+    ).text();
     const postScript = await Bun.file(
       new URL(".agents/skills/pr-review/scripts/post-pr-review.sh", WORKTREE_ROOT),
     ).text();
@@ -156,8 +163,58 @@ describe("PR #1 workspace bootstrap", () => {
       new URL(".agents/skills/spec-status/scripts/check-spec-status.sh", WORKTREE_ROOT),
     ).text();
 
+    expect(createWorktreeScript).not.toContain("python3");
     expect(postScript).not.toContain("python3");
     expect(fetchScript).not.toContain("python3");
     expect(specStatusScript).not.toContain("python3");
+  });
+
+  test(".worktreeinclude declares local data files and create-worktree.sh validates inputs", async () => {
+    const manifest = await Bun.file(new URL(".worktreeinclude", WORKTREE_ROOT)).text();
+    expect(manifest).toContain("data/export/matches.parquet");
+    expect(manifest).toContain("data/export/summary.json");
+    expect(manifest).toContain("data/archive/*.jsonl");
+    expect(manifest).toContain("data/sf6_stats.db");
+    expect(manifest).toContain("data/private/notes.json");
+
+    const scriptPath = ".agents/skills/git-pr-workflow/scripts/create-worktree.sh";
+
+    const badBranch = Bun.spawn(["bash", scriptPath, "bad..branch"], {
+      cwd: WORKTREE_CWD,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(await badBranch.exited).toBe(1);
+
+    const tempTarget = mkdtempSync(join(tmpdir(), "sf6-worktree-sync-"));
+    try {
+      const syncTemp = Bun.spawn(["bash", scriptPath, "--sync-only", tempTarget], {
+        cwd: WORKTREE_CWD,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(await syncTemp.exited).toBe(0);
+      expect(existsSync(join(tempTarget, "data/sf6_stats.db.rebuild.lock"))).toBe(false);
+      expect(existsSync(join(tempTarget, "data/inbox"))).toBe(false);
+    } finally {
+      rmSync(tempTarget, { recursive: true, force: true });
+    }
+
+    const commonDirProc = Bun.spawn(
+      ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { cwd: WORKTREE_CWD, stdout: "pipe", stderr: "pipe" },
+    );
+    const commonDir = (await new Response(commonDirProc.stdout).text()).trim();
+    if ((await commonDirProc.exited) === 0 && commonDir.length > 0) {
+      const mainRoot = dirname(commonDir);
+      const syncMain = Bun.spawn(["bash", scriptPath, "--sync-only", mainRoot], {
+        cwd: WORKTREE_CWD,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const syncMainErr = await new Response(syncMain.stderr).text();
+      expect(await syncMain.exited).toBe(1);
+      expect(syncMainErr).toContain("Refusing to sync onto the main repository root");
+    }
   });
 });
