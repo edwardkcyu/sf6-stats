@@ -42,3 +42,18 @@ export {
   type IngestServerHandle,
   type IngestServerOptions,
 } from "./server";
+
+export {
+  DEFAULT_OVERLAY_POLL_MS,
+  MAX_OVERLAY_POLL_MS,
+  MIN_OVERLAY_POLL_MS,
+  getOverlaySnapshot,
+  renderOverlayHtml,
+  type GetOverlaySnapshotOptions,
+  type OverlayLastMatch,
+  type OverlaySessionSnapshot,
+  type OverlayStreak,
+  type OverlayTheme,
+  type RenderOverlayOptions,
+  type RenderedOverlayResponse,
+} from "./overlay";
