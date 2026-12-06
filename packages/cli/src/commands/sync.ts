@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   DEFAULT_CFN_ID,
   DEFAULT_MAIN_CHAR,
@@ -161,6 +161,19 @@ async function runGitChecked(
   return res.stdout.trim();
 }
 
+async function resolveCanonicalOrParent(targetPath: string): Promise<string> {
+  try {
+    return await realpath(targetPath);
+  } catch {
+    const abs = resolve(targetPath);
+    try {
+      return join(await realpath(dirname(abs)), basename(abs));
+    } catch {
+      return abs;
+    }
+  }
+}
+
 async function resolveSafeAllowlist(params: {
   repoRoot: string;
   archiveDir: string;
@@ -168,7 +181,7 @@ async function resolveSafeAllowlist(params: {
 }): Promise<string[]> {
   const [canonRepo, canonArchive, canonExport] = await Promise.all([
     realpath(params.repoRoot),
-    realpath(params.archiveDir).catch(() => resolve(params.archiveDir)),
+    resolveCanonicalOrParent(params.archiveDir),
     realpath(params.exportDir),
   ]);
 

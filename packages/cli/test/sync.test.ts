@@ -180,7 +180,7 @@ describe("sf6 sync --push automation", () => {
       "data/export/summary.json",
     ]);
 
-    const committedFiles = await gitExec(["ls-tree", "-r", "--name-only", "HEAD"], env.remoteDir);
+    const committedFiles = await gitExec(["ls-tree", "-r", "--name-only", "main"], env.remoteDir);
     expect(committedFiles).toContain("data/archive/phase_14.jsonl");
     expect(committedFiles).toContain("data/export/matches.parquet");
     expect(committedFiles).toContain("data/export/summary.json");
