@@ -294,4 +294,108 @@ describe("sf6 sync --push automation", () => {
     ]);
     expect(code).toBe(0);
   });
+
+  test("strips inherited GIT_*_EMAIL overrides, rejects branch mismatch, retries unpushed commits, and blocks unapproved outgoing commits", async () => {
+    const env = await createTempSyncRepo();
+    await mkdir(env.inboxDir, { recursive: true });
+    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("SYNC_SEC_1")));
+
+    // 1. Inherited GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL must not override expected identity.
+    const prevAuthorEmail = process.env.GIT_AUTHOR_EMAIL;
+    const prevCommitterEmail = process.env.GIT_COMMITTER_EMAIL;
+    process.env.GIT_AUTHOR_EMAIL = "leak@work.example";
+    process.env.GIT_COMMITTER_EMAIL = "leak@work.example";
+    try {
+      const res = await runSyncPipeline({
+        push: true,
+        repoDir: env.repoDir,
+        inboxDir: env.inboxDir,
+        dbPath: env.dbPath,
+        archiveDir: env.archiveDir,
+        exportDir: env.exportDir,
+        phasesConfigPath: env.phasesConfigPath,
+        notesPath: env.notesPath,
+      });
+      expect(res.git.pushed).toBe(true);
+      const committedEmails = await gitExec(["log", "-1", "--format=%ae|%ce"], env.repoDir);
+      expect(committedEmails).toBe(`${EXPECTED_GIT_EMAIL}|${EXPECTED_GIT_EMAIL}`);
+    } finally {
+      if (prevAuthorEmail === undefined) {
+        delete process.env.GIT_AUTHOR_EMAIL;
+      } else {
+        process.env.GIT_AUTHOR_EMAIL = prevAuthorEmail;
+      }
+      if (prevCommitterEmail === undefined) {
+        delete process.env.GIT_COMMITTER_EMAIL;
+      } else {
+        process.env.GIT_COMMITTER_EMAIL = prevCommitterEmail;
+      }
+    }
+
+    // 2. Mismatched --branch is rejected.
+    await expect(
+      runSyncPipeline({
+        push: true,
+        branch: "other-branch",
+        repoDir: env.repoDir,
+        inboxDir: env.inboxDir,
+        dbPath: env.dbPath,
+        archiveDir: env.archiveDir,
+        exportDir: env.exportDir,
+        phasesConfigPath: env.phasesConfigPath,
+        notesPath: env.notesPath,
+      }),
+    ).rejects.toThrow("does not match checked-out branch");
+
+    // 3. Unapproved local commit ahead of origin/main blocks push.
+    await Bun.write(join(env.repoDir, "secret-notes.txt"), "private\n");
+    await gitExec(["add", "secret-notes.txt"], env.repoDir);
+    await gitExec(["commit", "-m", "chore: accidental local commit"], env.repoDir);
+
+    await expect(
+      runSyncPipeline({
+        push: true,
+        repoDir: env.repoDir,
+        inboxDir: env.inboxDir,
+        dbPath: env.dbPath,
+        archiveDir: env.archiveDir,
+        exportDir: env.exportDir,
+        phasesConfigPath: env.phasesConfigPath,
+        notesPath: env.notesPath,
+      }),
+    ).rejects.toThrow("outgoing commit range includes unapproved file");
+
+    // Reset back to origin/main and test retry of an approved unpushed commit.
+    await gitExec(["reset", "--hard", "origin/main"], env.repoDir);
+    await Bun.write(join(env.inboxDir, "batch2.json"), JSON.stringify(makeRawBucklerBatch("SYNC_SEC_2", 1795731000)));
+    await runSyncPipeline({
+      push: false,
+      repoDir: env.repoDir,
+      inboxDir: env.inboxDir,
+      dbPath: env.dbPath,
+      archiveDir: env.archiveDir,
+      exportDir: env.exportDir,
+      phasesConfigPath: env.phasesConfigPath,
+      notesPath: env.notesPath,
+    });
+    await gitExec(
+      ["add", "data/archive/phase_14.jsonl", "data/export/matches.parquet", "data/export/summary.json"],
+      env.repoDir,
+    );
+    await gitExec(["commit", "-m", "data(sync): offline commit"], env.repoDir);
+
+    const retryRes = await runSyncPipeline({
+      push: true,
+      repoDir: env.repoDir,
+      inboxDir: env.inboxDir,
+      dbPath: env.dbPath,
+      archiveDir: env.archiveDir,
+      exportDir: env.exportDir,
+      phasesConfigPath: env.phasesConfigPath,
+      notesPath: env.notesPath,
+    });
+    expect(retryRes.git.committed).toBe(false);
+    expect(retryRes.git.pushed).toBe(true);
+    expect(retryRes.git.commitSha).toBeTruthy();
+  });
 });

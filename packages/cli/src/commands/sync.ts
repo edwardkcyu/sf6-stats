@@ -111,8 +111,16 @@ async function defaultGitRunner(
   args: readonly string[],
   cwd: string,
 ): Promise<GitCommandResult> {
+  const sanitizedEnv: Record<string, string | undefined> = { ...process.env };
+  delete sanitizedEnv.GIT_AUTHOR_NAME;
+  delete sanitizedEnv.GIT_AUTHOR_EMAIL;
+  delete sanitizedEnv.GIT_COMMITTER_NAME;
+  delete sanitizedEnv.GIT_COMMITTER_EMAIL;
+  delete sanitizedEnv.EMAIL;
+
   const proc = Bun.spawn(["git", ...args], {
     cwd,
+    env: sanitizedEnv,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -394,19 +402,115 @@ export async function runSyncPipeline(options: SyncOptions = {}): Promise<SyncRe
     );
   }
 
-  const remote = validateGitRefToken(options.remote ?? "origin", "remote");
-  const currentBranch =
-    options.branch !== undefined
-      ? validateGitRefToken(options.branch, "branch")
-      : await runGitChecked(
-          runner,
-          ["rev-parse", "--abbrev-ref", "HEAD"],
-          repoRoot,
-          "rev-parse --abbrev-ref HEAD",
-        );
-  if (currentBranch === "HEAD") {
-    throw new Error("Cannot push from a detached HEAD; pass --branch <name> or checkout a branch.");
+async function getUnpushedCommitCount(
+  runner: GitCommandRunner,
+  repoRoot: string,
+  remote: string,
+  branch: string,
+): Promise<number> {
+  const remoteRef = `refs/remotes/${remote}/${branch}`;
+  const refCheck = await runner(["rev-parse", "--verify", "--quiet", remoteRef], repoRoot);
+  if (refCheck.exitCode !== 0) {
+    return 0;
   }
+  const countRaw = await runGitChecked(
+    runner,
+    ["rev-list", "--count", `${remoteRef}..HEAD`],
+    repoRoot,
+    "rev-list --count",
+  );
+  const count = Number(countRaw);
+  return Number.isFinite(count) ? count : 0;
+}
+
+async function verifyOutgoingCommitsSafe(params: {
+  runner: GitCommandRunner;
+  repoRoot: string;
+  remote: string;
+  branch: string;
+  candidateSet: ReadonlySet<string>;
+  expectedEmail: string;
+}): Promise<void> {
+  const { runner, repoRoot, remote, branch, candidateSet, expectedEmail } = params;
+  const remoteRef = `refs/remotes/${remote}/${branch}`;
+  const refCheck = await runner(["rev-parse", "--verify", "--quiet", remoteRef], repoRoot);
+  if (refCheck.exitCode !== 0) {
+    return;
+  }
+
+  const range = `${remoteRef}..HEAD`;
+  const changedRaw = await runGitChecked(
+    runner,
+    ["diff", "--name-only", range],
+    repoRoot,
+    "diff --name-only outgoing",
+  );
+  const changedFiles = changedRaw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  for (const file of changedFiles) {
+    if (!candidateSet.has(file) || FORBIDDEN_PATH_RE.test(file)) {
+      throw new Error(
+        `Public-safety check blocked push: outgoing commit range includes unapproved file '${file}'.`,
+      );
+    }
+  }
+
+  const authorsRaw = await runGitChecked(
+    runner,
+    ["log", "--format=%ae|%ce", range],
+    repoRoot,
+    "log outgoing identities",
+  );
+  for (const line of authorsRaw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const [authorEmail, committerEmail] = trimmed.split("|");
+    if (authorEmail !== expectedEmail || committerEmail !== expectedEmail) {
+      throw new Error(
+        `Public-safety check blocked push: outgoing commit identity '${trimmed}' does not match '${expectedEmail}'.`,
+      );
+    }
+  }
+
+  const textFiles = changedFiles.filter((file) => !file.endsWith(".parquet"));
+  if (textFiles.length > 0) {
+    const outgoingDiff = await runGitChecked(
+      runner,
+      ["diff", range, "--", ...textFiles],
+      repoRoot,
+      "diff outgoing",
+    );
+    if (SECRET_DIFF_RE.test(outgoingDiff)) {
+      throw new Error(
+        "Public-safety check blocked push: outgoing diff contains a potential secret or private pattern.",
+      );
+    }
+  }
+}
+
+  const remote = validateGitRefToken(options.remote ?? "origin", "remote");
+  const checkedOutBranch = await runGitChecked(
+    runner,
+    ["rev-parse", "--abbrev-ref", "HEAD"],
+    repoRoot,
+    "rev-parse --abbrev-ref HEAD",
+  );
+  if (checkedOutBranch === "HEAD") {
+    throw new Error("Cannot push from a detached HEAD; checkout a branch first.");
+  }
+  const requestedBranch =
+    options.branch !== undefined ? validateGitRefToken(options.branch, "branch") : checkedOutBranch;
+  if (requestedBranch !== checkedOutBranch) {
+    throw new Error(
+      `Requested --branch '${requestedBranch}' does not match checked-out branch '${checkedOutBranch}'.`,
+    );
+  }
+  const currentBranch = checkedOutBranch;
 
   const statusOutput =
     candidateFiles.length > 0
@@ -457,6 +561,48 @@ export async function runSyncPipeline(options: SyncOptions = {}): Promise<SyncRe
     .filter((line) => line.length > 0);
 
   if (stagedFiles.length === 0) {
+    const unpushedCount = await getUnpushedCommitCount(runner, repoRoot, remote, currentBranch);
+    if (unpushedCount > 0) {
+      await verifyOutgoingCommitsSafe({
+        runner,
+        repoRoot,
+        remote,
+        branch: currentBranch,
+        candidateSet,
+        expectedEmail,
+      });
+      const headSha = await runGitChecked(
+        runner,
+        ["rev-parse", "--short", "HEAD"],
+        repoRoot,
+        "rev-parse --short HEAD",
+      );
+      await runGitChecked(
+        runner,
+        ["push", remote, `HEAD:refs/heads/${currentBranch}`],
+        repoRoot,
+        "push",
+      );
+      return {
+        ingest,
+        rebuiltFromArchive,
+        export: exportResult,
+        git: {
+          attempted: true,
+          dryRun: false,
+          repoRoot,
+          branch: currentBranch,
+          remote,
+          candidateFiles,
+          changedFiles: [],
+          stagedFiles: [],
+          committed: false,
+          pushed: true,
+          commitSha: headSha,
+        },
+      };
+    }
+
     return {
       ingest,
       rebuiltFromArchive,
@@ -511,7 +657,20 @@ export async function runSyncPipeline(options: SyncOptions = {}): Promise<SyncRe
     repoRoot,
     "rev-parse --short HEAD",
   );
-  await runGitChecked(runner, ["push", remote, currentBranch], repoRoot, "push");
+  await verifyOutgoingCommitsSafe({
+    runner,
+    repoRoot,
+    remote,
+    branch: currentBranch,
+    candidateSet,
+    expectedEmail,
+  });
+  await runGitChecked(
+    runner,
+    ["push", remote, `HEAD:refs/heads/${currentBranch}`],
+    repoRoot,
+    "push",
+  );
 
   return {
     ingest,

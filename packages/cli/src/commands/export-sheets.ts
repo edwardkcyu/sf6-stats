@@ -818,17 +818,31 @@ export async function pushSummaryToGoogleSheets(
   const fetchImpl = options.fetchFn ?? fetch;
   const tables = buildTabTables(bundle);
 
+function columnCountToA1Letter(count: number): string {
+  let n = Math.max(1, count);
+  let out = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
   const tabPayloads = [
     {
       tabName: SHEETS_TAB_NAMES.phaseRollups,
+      colCount: tables.phaseRollups.headers.length,
       values: toSheetsApiValues(tables.phaseRollups.headers, tables.phaseRollups.rows),
     },
     {
       tabName: SHEETS_TAB_NAMES.dailySummary,
+      colCount: tables.dailySummary.headers.length,
       values: toSheetsApiValues(tables.dailySummary.headers, tables.dailySummary.rows),
     },
     {
       tabName: SHEETS_TAB_NAMES.matchupMatrix,
+      colCount: tables.matchupMatrix.headers.length,
       values: toSheetsApiValues(tables.matchupMatrix.headers, tables.matchupMatrix.rows),
     },
   ];
@@ -843,13 +857,19 @@ export async function pushSummaryToGoogleSheets(
     method: "POST",
     headers,
     body: JSON.stringify({
-      ranges: tabPayloads.map((t) => `'${t.tabName.replaceAll("'", "''")}'!A:Z`),
+      ranges: tabPayloads.map(
+        (t) => `'${t.tabName.replaceAll("'", "''")}'!A:${columnCountToA1Letter(t.colCount)}`,
+      ),
     }),
   });
   if (!clearRes.ok) {
     const bodyText = await clearRes.text().catch(() => "");
+    const tabHint =
+      clearRes.status === 400
+        ? ` (ensure tabs '${SHEETS_TAB_NAMES.phaseRollups}', '${SHEETS_TAB_NAMES.dailySummary}', and '${SHEETS_TAB_NAMES.matchupMatrix}' exist)`
+        : "";
     throw new Error(
-      `Google Sheets batchClear failed with HTTP ${clearRes.status}${bodyText ? `: ${bodyText.slice(0, 200)}` : ""}`,
+      `Google Sheets batchClear failed with HTTP ${clearRes.status}${tabHint}${bodyText ? `: ${bodyText.slice(0, 200)}` : ""}`,
     );
   }
 
@@ -924,7 +944,7 @@ function formatExportSheetsHelp(): string {
     "  --phase <id>             Restrict all tabs to a specific phase_id",
     "  --all-phases             Include all phases in Matchup Matrix",
     `  --max-rows <1..${MAX_SHEETS_TOTAL_ROWS}>      Max total summary rows across tabs (default: ${MAX_SHEETS_TOTAL_ROWS})`,
-    "  --spreadsheet-id <id>    Push summary tabs to Google Sheets API v4",
+    "  --spreadsheet-id <id>    Push to Google Sheets API v4 (requires tabs: Phase Rollups, Daily Summary, Matchup Matrix)",
     "  --no-csv                 Skip writing local CSV files",
     "  --json                   Output structured JSON result",
     "  --help, -h               Show help for export:sheets",

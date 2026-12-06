@@ -236,6 +236,9 @@ describe("Google Sheets < 1,000-row summary exporter", () => {
       expect(pushRes.updatedCells).toBe(42);
       expect(calls).toHaveLength(2);
       expect(calls[0]?.url).toContain(":batchClear");
+      expect(calls[0]?.body).toEqual({
+        ranges: ["'Phase Rollups'!A:O", "'Daily Summary'!A:L", "'Matchup Matrix'!A:N"],
+      });
       expect(calls[1]?.url).toContain(":batchUpdate");
       expect(calls[0]?.auth).toBe("Bearer test-oauth-token-secret");
 
