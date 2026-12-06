@@ -23,6 +23,14 @@ import {
 } from "../db";
 import { reconstructDatabase } from "../engine";
 import { NormalizationError } from "./normalize";
+import {
+  DEFAULT_OVERLAY_POLL_MS,
+  MAX_OVERLAY_POLL_MS,
+  MIN_OVERLAY_POLL_MS,
+  getOverlaySnapshot,
+  renderOverlayHtml,
+  type OverlayTheme,
+} from "./overlay";
 import { IngestBatchError, ingestBucklerPayload } from "./pipeline";
 
 /** Default loopback host for the local extension ingest server. */
@@ -263,26 +271,179 @@ export async function startIngestServer(
     throw error;
   }
 
+  const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  let serverPort = port;
+
+  const parseOverlayQuery = (
+    url: URL,
+    includeRenderOptions: boolean,
+  ):
+    | {
+        ok: true;
+        charId: string;
+        phaseId?: number;
+        pollMs: number;
+        theme: OverlayTheme;
+      }
+    | { ok: false; error: string } => {
+    const rawChar = url.searchParams.get("char");
+    const charId = rawChar !== null && rawChar.trim().length > 0 ? rawChar.trim() : primaryCharId;
+
+    const rawPhase = url.searchParams.get("phase");
+    let phaseId: number | undefined;
+    if (rawPhase !== null) {
+      if (rawPhase.trim().length === 0) {
+        return { ok: false, error: "Query parameter 'phase' must be a non-negative integer" };
+      }
+      const parsedPhase = Number(rawPhase);
+      if (!Number.isInteger(parsedPhase) || parsedPhase < 0) {
+        return { ok: false, error: "Query parameter 'phase' must be a non-negative integer" };
+      }
+      phaseId = parsedPhase;
+    }
+
+    let pollMs = DEFAULT_OVERLAY_POLL_MS;
+    let theme: OverlayTheme = "dark";
+    if (includeRenderOptions) {
+      const rawPoll = url.searchParams.get("poll");
+      if (rawPoll !== null) {
+        if (rawPoll.trim().length === 0) {
+          return {
+            ok: false,
+            error: `Query parameter 'poll' must be an integer between ${MIN_OVERLAY_POLL_MS} and ${MAX_OVERLAY_POLL_MS}`,
+          };
+        }
+        const parsedPoll = Number(rawPoll);
+        if (
+          !Number.isInteger(parsedPoll) ||
+          parsedPoll < MIN_OVERLAY_POLL_MS ||
+          parsedPoll > MAX_OVERLAY_POLL_MS
+        ) {
+          return {
+            ok: false,
+            error: `Query parameter 'poll' must be an integer between ${MIN_OVERLAY_POLL_MS} and ${MAX_OVERLAY_POLL_MS}`,
+          };
+        }
+        pollMs = parsedPoll;
+      }
+
+      const rawTheme = url.searchParams.get("theme");
+      if (rawTheme !== null) {
+        const normalizedTheme = rawTheme.trim().toLowerCase();
+        if (normalizedTheme !== "dark" && normalizedTheme !== "transparent") {
+          return { ok: false, error: "Query parameter 'theme' must be 'dark' or 'transparent'" };
+        }
+        theme = normalizedTheme;
+      }
+    }
+
+    return { ok: true, charId, phaseId, pollMs, theme };
+  };
+
   const server = Bun.serve({
     hostname: host,
     port,
     async fetch(req: Request): Promise<Response> {
-      const origin = req.headers.get("origin");
-      if (origin !== null && !isAllowedOrigin(origin, options.extraAllowedOrigins)) {
-        return jsonResponse({ error: "Origin not allowed" }, 403);
-      }
-
-      const corsHeaders = buildCorsHeaders(origin);
       const url = new URL(req.url);
       const pathname = url.pathname;
       const method = req.method.toUpperCase();
+      const isOverlayRoute = pathname === "/overlay" || pathname === "/overlay/data";
+      const selfOrigin = `http://${formattedHost}:${serverPort}`;
 
-      if (pathname !== "/health" && pathname !== "/known-replays" && pathname !== "/ingest") {
+      const origin = req.headers.get("origin");
+      if (origin !== null) {
+        const allowed =
+          isAllowedOrigin(origin, options.extraAllowedOrigins) ||
+          (isOverlayRoute && origin === selfOrigin);
+        if (!allowed) {
+          return jsonResponse({ error: "Origin not allowed" }, 403);
+        }
+      }
+
+      const corsHeaders = buildCorsHeaders(origin);
+
+      if (
+        pathname !== "/health" &&
+        pathname !== "/known-replays" &&
+        pathname !== "/ingest" &&
+        !isOverlayRoute
+      ) {
         return jsonResponse({ error: "Not found" }, 404, corsHeaders);
       }
 
       if (method === "OPTIONS") {
         return new Response(null, { status: 204, headers: corsHeaders });
+      }
+
+      if (pathname === "/overlay") {
+        if (method !== "GET") {
+          return jsonResponse(
+            { error: "Method not allowed" },
+            405,
+            { ...corsHeaders, Allow: "GET, OPTIONS" },
+          );
+        }
+
+        const parsedQuery = parseOverlayQuery(url, true);
+        if (!parsedQuery.ok) {
+          return jsonResponse({ error: parsedQuery.error }, 400, corsHeaders);
+        }
+
+        const dataParams = new URLSearchParams();
+        dataParams.set("char", parsedQuery.charId);
+        if (parsedQuery.phaseId !== undefined) {
+          dataParams.set("phase", String(parsedQuery.phaseId));
+        }
+
+        const snapshot = getOverlaySnapshot(db, {
+          charId: parsedQuery.charId,
+          phaseId: parsedQuery.phaseId,
+        });
+        const rendered = renderOverlayHtml(snapshot, {
+          pollMs: parsedQuery.pollMs,
+          theme: parsedQuery.theme,
+          dataEndpoint: `/overlay/data?${dataParams.toString()}`,
+        });
+
+        return new Response(rendered.html, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": rendered.csp,
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+            "Cross-Origin-Resource-Policy": "same-origin",
+            "Cache-Control": "no-store",
+            ...corsHeaders,
+          },
+        });
+      }
+
+      if (pathname === "/overlay/data") {
+        if (method !== "GET") {
+          return jsonResponse(
+            { error: "Method not allowed" },
+            405,
+            { ...corsHeaders, Allow: "GET, OPTIONS" },
+          );
+        }
+
+        const parsedQuery = parseOverlayQuery(url, false);
+        if (!parsedQuery.ok) {
+          return jsonResponse({ error: parsedQuery.error }, 400, corsHeaders);
+        }
+
+        const snapshot = getOverlaySnapshot(db, {
+          charId: parsedQuery.charId,
+          phaseId: parsedQuery.phaseId,
+        });
+        return jsonResponse(snapshot, 200, {
+          "X-Content-Type-Options": "nosniff",
+          "Cross-Origin-Resource-Policy": "same-origin",
+          "Cache-Control": "no-store",
+          ...corsHeaders,
+        });
       }
 
       if (pathname === "/health") {
@@ -422,7 +583,7 @@ export async function startIngestServer(
   });
 
   const boundPort = server.port ?? port;
-  const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  serverPort = boundPort;
   const serverUrl = `http://${formattedHost}:${boundPort}`;
 
   const stop = async (): Promise<void> => {
@@ -518,7 +679,9 @@ export async function runListenCommand(args: readonly string[]): Promise<number>
   try {
     const handle = await startIngestServer(options);
     console.log(`Listening on ${handle.url}`);
-    console.log(`Endpoints: GET /health | GET /known-replays | POST /ingest`);
+    console.log(
+      `Endpoints: GET /health | GET /known-replays | POST /ingest | GET /overlay | GET /overlay/data`,
+    );
 
     await new Promise<void>((resolve) => {
       const shutdown = (): void => {
