@@ -562,7 +562,7 @@ flowchart LR
 
 ### Implementation Progress Tracker
 
-> **Spec Progress**: 11 / 12 PRs merged (PR #12 in review) · Last updated: 2026-12-06
+> **Spec Progress**: 12 / 12 PRs merged (all phases complete) · Last updated: 2026-12-07
 
 | PR | Phase | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -577,7 +577,7 @@ flowchart LR
 | PR #9 | Phase 3 | `feat(cli): implement Parquet and summary.json static exporter` | ✅ Done | [#11](https://github.com/edwardkcyu/sf6-stats/pull/11) (`03cd36b`) | Merged to `main`; `hyparquet-writer` Parquet & `summary.json` static exporter stripping all private notes/overlay fields. |
 | PR #10 | Phase 4 | `feat(web): scaffold Vite + ECharts + DuckDB-WASM app with MR & Matchup views` | ✅ Done | [#12](https://github.com/edwardkcyu/sf6-stats/pull/12) (`6d7caae`) | Merged to `main`; Vite + React + ECharts + DuckDB-WASM dashboard with FilterBar, MR Trajectory, and Matchup Matrix. |
 | PR #11 | Phase 4 | `feat(web): add adaptation, 1P/2P, finish, stamina & rival views + Pages deploy` | ✅ Done | [#13](https://github.com/edwardkcyu/sf6-stats/pull/13) (`c970d9d`) | Merged to `main`; FT2 Adaptation, 1P/2P Side Audit, Round Finishes, Session Stamina & Tilt, Regional Rivals, and GitHub Pages deploy workflow. |
-| PR #12 | Phase 5 | `feat(cli): add sf6 sync --push automation, OBS overlay, and Sheets summary export` | 👀 In Review | [#15](https://github.com/edwardkcyu/sf6-stats/pull/15) | `pr-12-sync-overlay-sheets` — `sf6 sync --push` automation, local OBS `/overlay` widget, and `< 1,000`-row Google Sheets CSV/API exporter. |
+| PR #12 | Phase 5 | `feat(cli): add sf6 sync --push automation, OBS overlay, and Sheets summary export` | ✅ Done | [#15](https://github.com/edwardkcyu/sf6-stats/pull/15) (`c6e862f`) | Merged to `main`; `sf6 sync --push` automation, local OBS `/overlay` widget, and `< 1,000`-row Google Sheets CSV/API exporter. |
 
 ### Phase 1 — Foundation & Storage Core
 
