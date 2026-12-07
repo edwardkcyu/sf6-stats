@@ -1,13 +1,14 @@
 import { getRankLabel } from "@sf6-stats/shared";
-import { formatPct, formatSigned, getNextMilestone } from "../analytics/math";
-import type { OverviewKpis } from "../types";
+import { formatPct, formatSigned, formatUnixDateTime, getNextMilestone } from "../analytics/math";
+import type { OverviewKpis, SummaryLatestProfileRating } from "../types";
 
 export interface KpiStripProps {
   kpis: OverviewKpis | null;
   loading?: boolean;
+  latestProfileMr?: SummaryLatestProfileRating | null;
 }
 
-export function KpiStrip({ kpis, loading = false }: KpiStripProps) {
+export function KpiStrip({ kpis, loading = false, latestProfileMr = null }: KpiStripProps) {
   const milestone = getNextMilestone(kpis?.currentMr ?? null);
   const rankLabel =
     kpis?.currentRankCode !== null && kpis?.currentRankCode !== undefined
@@ -20,6 +21,11 @@ export function KpiStrip({ kpis, loading = false }: KpiStripProps) {
       : kpis.netMr > 0
         ? "tone-win"
         : "tone-loss";
+
+  const showUnlinkedBadge =
+    latestProfileMr !== null &&
+    !latestProfileMr.linkedToLatestMatch &&
+    latestProfileMr.masterRating !== kpis?.currentMr;
 
   return (
     <section aria-label="Key Performance Indicators" className="kpi-grid">
@@ -41,6 +47,14 @@ export function KpiStrip({ kpis, loading = false }: KpiStripProps) {
                 ? `${kpis.lpMatches} LP matches in filter`
                 : "No MR matches in filter"}
         </div>
+        {showUnlinkedBadge && (
+          <div
+            className="kpi-profile-badge tabular-nums"
+            title={`Captured from Buckler /play at ${formatUnixDateTime(latestProfileMr.capturedAt)}`}
+          >
+            Live /play: {latestProfileMr.masterRating} MR (unlinked)
+          </div>
+        )}
       </article>
 
       <article className="kpi-card">

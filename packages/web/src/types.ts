@@ -81,6 +81,18 @@ export interface SummarySideAudit {
   unknownSideGames: number;
 }
 
+/** Latest `/play` per-character rating snapshot metadata from `data/export/summary.json`. */
+export interface SummaryLatestProfileRating {
+  charId: string;
+  phaseId: number;
+  masterRating: number;
+  masterRatingRanking: number;
+  leaguePoint: number | null;
+  leagueRank: number;
+  capturedAt: number;
+  linkedToLatestMatch: boolean;
+}
+
 /** Public `data/export/summary.json` payload (strictly free of private notes). */
 export interface SummaryJson {
   v: 1;
@@ -106,6 +118,7 @@ export interface SummaryJson {
     charId: string;
     phaseId: number;
   } | null;
+  latestProfileMr?: SummaryLatestProfileRating | null;
   phases: SummaryPhase[];
   characters: SummaryCharacter[];
   topMatchups: SummaryMatchup[];

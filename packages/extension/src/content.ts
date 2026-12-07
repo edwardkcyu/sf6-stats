@@ -1,6 +1,45 @@
 import { getChromeApi, type ContentRequest, type ContentResponse } from "./chrome-api";
 import { extractNextDataFromHtmlText, isBucklerDataUrl } from "./parser";
 
+async function fetchBucklerDataJson(url: string, label: string): Promise<ContentResponse> {
+  if (!isBucklerDataUrl(url)) {
+    return {
+      ok: false,
+      error: `Refused non-Buckler _next/data URL: ${url}`,
+    };
+  }
+
+  const res = await fetch(url, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      Accept: "application/json",
+    },
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: `Buckler returned HTTP ${res.status} while fetching ${label}`,
+    };
+  }
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return {
+      ok: false,
+      error:
+        "Buckler returned non-JSON content (Capcom ID login session may have expired — refresh the page and log in).",
+    };
+  }
+
+  const payload: unknown = await res.json();
+  return {
+    ok: true,
+    payload,
+  };
+}
+
 async function handleContentRequest(request: ContentRequest): Promise<ContentResponse> {
   if (request.type === "GET_NEXT_DATA") {
     const nextDataEl = document.getElementById("__NEXT_DATA__");
@@ -21,42 +60,11 @@ async function handleContentRequest(request: ContentRequest): Promise<ContentRes
   }
 
   if (request.type === "FETCH_BATTLELOG_PAGE") {
-    if (!isBucklerDataUrl(request.url)) {
-      return {
-        ok: false,
-        error: `Refused non-Buckler _next/data URL: ${request.url}`,
-      };
-    }
+    return fetchBucklerDataJson(request.url, "battlelog page");
+  }
 
-    const res = await fetch(request.url, {
-      method: "GET",
-      credentials: "include",
-      headers: {
-        Accept: "application/json",
-      },
-    });
-
-    if (!res.ok) {
-      return {
-        ok: false,
-        error: `Buckler returned HTTP ${res.status} while fetching battlelog page`,
-      };
-    }
-
-    const contentType = res.headers.get("content-type") ?? "";
-    if (!contentType.toLowerCase().includes("application/json")) {
-      return {
-        ok: false,
-        error:
-          "Buckler returned non-JSON content (Capcom ID login session may have expired — refresh the page and log in).",
-      };
-    }
-
-    const payload: unknown = await res.json();
-    return {
-      ok: true,
-      payload,
-    };
+  if (request.type === "FETCH_PLAY_PAGE") {
+    return fetchBucklerDataJson(request.url, "play data");
   }
 
   return {
@@ -70,7 +78,12 @@ const chromeApi = getChromeApi();
 // Synchronous top-level listener registration required for MV3 content scripts.
 chromeApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const req = message as ContentRequest | undefined;
-  if (!req || (req.type !== "GET_NEXT_DATA" && req.type !== "FETCH_BATTLELOG_PAGE")) {
+  if (
+    !req ||
+    (req.type !== "GET_NEXT_DATA" &&
+      req.type !== "FETCH_BATTLELOG_PAGE" &&
+      req.type !== "FETCH_PLAY_PAGE")
+  ) {
     return;
   }
 

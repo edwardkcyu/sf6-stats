@@ -376,6 +376,20 @@ body {
   color: var(--muted);
 }
 
+.kpi-profile-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  margin-top: 0.15rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
 .panel {
   padding: 1rem;
   border-radius: 0.75rem;

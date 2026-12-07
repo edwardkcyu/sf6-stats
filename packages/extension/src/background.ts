@@ -28,8 +28,10 @@ import {
 import {
   buildCaptureBatch,
   deliverCaptureBatch,
+  fetchBucklerPlaySnapshot,
   fetchKnownReplayIds,
   fetchLocalServerHealth,
+  hasDeliverableCaptureData,
   paginateBucklerBattlelog,
 } from "./sync";
 
@@ -161,6 +163,7 @@ async function findBucklerTab(
       onTargetBattlelog: Boolean(
         parsed && parsed.isBattlelogRank && parsed.cfnId === settings.cfnId,
       ),
+      onTargetPlay: Boolean(parsed && parsed.isPlayPage && parsed.cfnId === settings.cfnId),
     };
   };
 
@@ -173,7 +176,12 @@ async function findBucklerTab(
     url: ["https://www.streetfighter.com/6/buckler/*"],
   });
   const preferred =
-    bucklerTabs.find((t) => evaluateTab(t).onTargetBattlelog) ?? bucklerTabs[0] ?? null;
+    bucklerTabs.find((t) => {
+      const evaluated = evaluateTab(t);
+      return evaluated.onTargetBattlelog || evaluated.onTargetPlay;
+    }) ??
+    bucklerTabs[0] ??
+    null;
   if (preferred && preferred.id !== undefined) {
     return { tab: preferred, status: evaluateTab(preferred) };
   }
@@ -319,14 +327,47 @@ async function runSync(
       },
     });
 
+    const playResult = await fetchBucklerPlaySnapshot({
+      buildId: context.buildId,
+      cfnId: settings.cfnId,
+      locale: activeLocale,
+      shouldDelay: pagination.pagesFetched > 0,
+      baseDelayMs: Math.max(DEFAULT_DELAY_MS, settings.delayMs),
+      jitterMs: DEFAULT_JITTER_MS,
+      fetchPlay: async (dataUrl) => {
+        const resp = await sendTabMessage(api, tabId, {
+          type: "FETCH_PLAY_PAGE",
+          url: dataUrl,
+        });
+        if (!("payload" in resp)) {
+          throw new Error("Unexpected play page response");
+        }
+        return resp.payload;
+      },
+      onProgress: async (message) => {
+        await saveProgress(api, {
+          state: "syncing",
+          startedAt,
+          updatedAt: Date.now(),
+          currentPage: pagination.pagesProcessed,
+          maxPages: settings.maxPages,
+          collectedCount: pagination.matches.length,
+          message,
+        });
+      },
+    });
+
     const batch = buildCaptureBatch({
       cfnId: settings.cfnId,
       locale: activeLocale,
       pagination,
-      profileCurrentMr: context.profileCurrentMr,
+      profileCurrentMr: playResult.favoriteMr ?? context.profileCurrentMr,
+      playSnapshot: playResult.playSnapshot,
     });
 
-    if (batch.matches.length === 0) {
+    const playSnapshotChars = playResult.playSnapshot?.characters.length ?? 0;
+
+    if (!hasDeliverableCaptureData(batch)) {
       const summary: SyncSummaryRecord = {
         completedAt: Date.now(),
         ok: true,
@@ -336,6 +377,8 @@ async function runSync(
         collectedCount: 0,
         earlyExitHit: pagination.earlyExitHit,
         stopReason: pagination.stopReason,
+        playSnapshotChars,
+        ...(playResult.error ? { playSnapshotError: playResult.error } : {}),
         calibration: batch.calibration,
       };
       await api.storage.local.set({ [LAST_SYNC_STORAGE_KEY]: summary });
@@ -354,6 +397,10 @@ async function runSync(
       },
     });
 
+    const snapshotsArchived = delivery.ingestResponse?.snapshotsArchived ?? 0;
+    const tailSettledCount =
+      delivery.ingestResponse?.tailSettlements?.filter((t) => t.status === "settled").length ?? 0;
+
     const summary: SyncSummaryRecord = {
       completedAt: Date.now(),
       ok: delivery.ok,
@@ -367,6 +414,10 @@ async function runSync(
       duplicateCount: delivery.ingestResponse?.duplicateCount,
       archivedCount: delivery.ingestResponse?.archivedCount,
       totalMatches: delivery.ingestResponse?.totalMatches,
+      playSnapshotChars,
+      ...(playResult.error ? { playSnapshotError: playResult.error } : {}),
+      snapshotsArchived,
+      tailSettledCount,
       filename: delivery.filename,
       calibration: batch.calibration,
       error: delivery.error,
@@ -374,8 +425,14 @@ async function runSync(
 
     await api.storage.local.set({ [LAST_SYNC_STORAGE_KEY]: summary });
     if (delivery.ok) {
-      const countText = String(delivery.ingestResponse?.insertedCount ?? batch.matches.length);
-      await setBadge(api, countText, "#16a34a");
+      if (batch.matches.length > 0) {
+        const countText = String(delivery.ingestResponse?.insertedCount ?? batch.matches.length);
+        await setBadge(api, countText, "#16a34a");
+      } else if (delivery.delivery === "download" || snapshotsArchived > 0 || tailSettledCount > 0) {
+        await setBadge(api, "MR", "#16a34a");
+      } else {
+        await setBadge(api, "0", "#64748b");
+      }
     } else {
       await setBadge(api, "ERR", "#dc2626");
     }

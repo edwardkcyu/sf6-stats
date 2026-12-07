@@ -8,10 +8,17 @@ import {
   filterRivalRows,
   formatSignedFloat,
   getNextMilestone,
+  selectUnlinkedProfileMr,
   sortMatchupRows,
   sortRivalRows,
 } from "../src/analytics/math";
-import type { MatchupRow, MrTrajectoryPoint, RivalRow, StaminaBucket } from "../src/types";
+import type {
+  DashboardFilters,
+  MatchupRow,
+  MrTrajectoryPoint,
+  RivalRow,
+  StaminaBucket,
+} from "../src/types";
 
 function makeMrPoint(overrides: Partial<MrTrajectoryPoint>): MrTrajectoryPoint {
   return {
@@ -302,5 +309,55 @@ describe("PR #11 analytics helpers (escapeHtml, fatigue cliff, rivals sort/filte
     ]);
     expect(filterRivalRows(rivals, "1001", 1).map((r) => r.latestName)).toEqual(["Alpha"]);
     expect(filterRivalRows(rivals, "ken", 5).map((r) => r.latestName)).toEqual(["Zeta"]);
+  });
+
+  test("selectUnlinkedProfileMr respects linked state and active dashboard filters", () => {
+    const baseFilters: DashboardFilters = {
+      charId: "ryu",
+      phaseId: 14,
+      patchVersion: "all",
+      oppControlType: "all",
+      dateFrom: "",
+      dateTo: "",
+    };
+
+    const unlinkedSnap = {
+      charId: "ryu",
+      phaseId: 14,
+      masterRating: 1310,
+      masterRatingRanking: 490000,
+      leaguePoint: 35500,
+      leagueRank: 36,
+      capturedAt: 1796600000,
+      linkedToLatestMatch: false,
+    };
+
+    expect(selectUnlinkedProfileMr({ latestProfileMr: unlinkedSnap }, baseFilters)).toEqual(
+      unlinkedSnap,
+    );
+    expect(
+      selectUnlinkedProfileMr(
+        { latestProfileMr: { ...unlinkedSnap, linkedToLatestMatch: true } },
+        baseFilters,
+      ),
+    ).toBeNull();
+    expect(
+      selectUnlinkedProfileMr(
+        { latestProfileMr: unlinkedSnap },
+        { ...baseFilters, charId: "ken" },
+      ),
+    ).toBeNull();
+    expect(
+      selectUnlinkedProfileMr(
+        { latestProfileMr: unlinkedSnap },
+        { ...baseFilters, phaseId: 13 },
+      ),
+    ).toBeNull();
+    expect(
+      selectUnlinkedProfileMr(
+        { latestProfileMr: unlinkedSnap },
+        { ...baseFilters, oppControlType: "modern" },
+      ),
+    ).toBeNull();
   });
 });

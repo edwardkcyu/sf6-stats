@@ -1,4 +1,12 @@
-import { DEFAULT_CFN_ID } from "@sf6-stats/shared/constants";
+import {
+  DEFAULT_CFN_ID,
+  LEGEND_MAX_RANKING,
+  MAX_RANK_CODE,
+  MIN_RANK_CODE,
+  isSyntheticBucklerCharacterId,
+  resolveCharacterSlug,
+  resolveMasterRankCode,
+} from "@sf6-stats/shared/constants";
 import { estimatedMrDelta } from "@sf6-stats/shared/elo";
 
 export const BUCKLER_ORIGIN = "https://www.streetfighter.com" as const;
@@ -41,7 +49,42 @@ export interface ParsedBucklerUrl {
   locale: string;
   cfnId: number;
   isBattlelogRank: boolean;
+  isPlayPage: boolean;
   page: number | null;
+}
+
+/** Minimal `league_info` shape inside Buckler `/play.json` `character_league_infos`. */
+export interface PlayLeagueInfoLike {
+  league_point: number;
+  league_rank: number;
+  master_league?: number;
+  master_rating: number;
+  master_rating_ranking?: number;
+}
+
+/** Minimal character entry inside Buckler `/play.json` `character_league_infos`. */
+export interface PlayCharacterLeagueLike {
+  character_id: number;
+  character_tool_name?: string | null;
+  character_name?: string | null;
+  is_played?: boolean;
+  league_info: PlayLeagueInfoLike;
+}
+
+/** Normalized `playSnapshot` payload matching `@sf6-stats/shared` `PlaySnapshotPayloadSchema`. */
+export interface PlaySnapshotPayloadLike {
+  capturedAt: string;
+  cfnId?: number;
+  seasonId?: number | null;
+  characters: PlayCharacterLeagueLike[];
+}
+
+/** Parsed Buckler `/play.json` response with normalized snapshot and filter counts. */
+export interface ParsedPlayPage {
+  snapshot: PlaySnapshotPayloadLike;
+  favoriteMr: number | null;
+  skippedUnranked: number;
+  skippedSynthetic: number;
 }
 
 /** Extracted `__NEXT_DATA__` metadata from an active Buckler battlelog tab. */
@@ -127,15 +170,16 @@ export function normalizeServerUrl(serverUrl: string): string {
   return trimmed.replace(/\/+$/, "");
 }
 
-/** Extracts `locale`, `cfnId`, and battlelog status from a Buckler profile URL. */
+/** Extracts `locale`, `cfnId`, and battlelog/play status from a Buckler profile URL. */
 export function parseBucklerProfileUrl(url: string): ParsedBucklerUrl | null {
   if (!isBucklerUrl(url)) {
     return null;
   }
   const parsed = new URL(url);
-  const match = /^\/6\/buckler\/([a-z]{2}(?:-[a-z0-9]+)?)\/profile\/([1-9]\d*)(?:\/(battlelog\/rank))?/i.exec(
-    parsed.pathname,
-  );
+  const match =
+    /^\/6\/buckler\/([a-z]{2}(?:-[a-z0-9]+)?)\/profile\/([1-9]\d*)(?:\/(battlelog\/rank|play))?\/?$/i.exec(
+      parsed.pathname,
+    );
   if (!match) {
     return null;
   }
@@ -144,12 +188,14 @@ export function parseBucklerProfileUrl(url: string): ParsedBucklerUrl | null {
   if (!Number.isSafeInteger(cfnId) || cfnId <= 0) {
     return null;
   }
+  const subPath = match[3]?.toLowerCase() ?? null;
   const rawPage = parsed.searchParams.get("page");
   const parsedPage = rawPage !== null ? Number(rawPage) : null;
   return {
     locale,
     cfnId,
-    isBattlelogRank: match[3] === "battlelog/rank",
+    isBattlelogRank: subPath === "battlelog/rank",
+    isPlayPage: subPath === "play",
     page: parsedPage !== null && Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : null,
   };
 }
@@ -188,6 +234,28 @@ export function buildBattlelogDataUrl(params: {
   );
   url.searchParams.set("sid", String(cfnId));
   url.searchParams.set("page", String(page));
+  return url.toString();
+}
+
+/** Builds Buckler's internal Next.js `_next/data` JSON route for per-character `/play` ratings. */
+export function buildPlayDataUrl(params: {
+  buildId: string;
+  locale?: string;
+  cfnId?: number;
+}): string {
+  const buildId = params.buildId.trim();
+  if (buildId.length === 0 || buildId.includes("/") || buildId.includes("..")) {
+    throw new Error(`Invalid Buckler Next.js buildId: "${params.buildId}"`);
+  }
+  const cfnId = params.cfnId ?? DEFAULT_CFN_ID;
+  if (!Number.isInteger(cfnId) || cfnId <= 0) {
+    throw new RangeError(`cfnId must be a positive integer, received ${cfnId}`);
+  }
+  const locale = encodeURIComponent((params.locale ?? DEFAULT_LOCALE).trim() || DEFAULT_LOCALE);
+  const url = new URL(
+    `${BUCKLER_ORIGIN}${BUCKLER_BASE_PATH}/_next/data/${encodeURIComponent(buildId)}/${locale}/profile/${cfnId}/play.json`,
+  );
+  url.searchParams.set("sid", String(cfnId));
   return url.toString();
 }
 
@@ -314,6 +382,156 @@ export function parseBattlelogPagePayload(payload: unknown): ParsedBattlelogPage
     matches,
     currentPage: readOptionalPositiveInt(pageProps.current_page),
     totalPages: readOptionalPositiveInt(pageProps.total_page ?? pageProps.total_pages),
+  };
+}
+
+/**
+ * Parses a Next.js `_next/data/.../profile/<cfnId>/play.json` response into a sanitized
+ * `PlaySnapshotPayloadLike`, filtering synthetic roster IDs (`253`/`254`) and unranked
+ * sentinels (`master_rating <= 0 && league_point < 0`).
+ */
+export function parsePlayPagePayload(
+  payload: unknown,
+  options: { cfnId?: number; now?: Date } = {},
+): ParsedPlayPage {
+  const root = asRecord(payload);
+  if (root === null) {
+    throw new Error("Buckler play response must be a JSON object");
+  }
+
+  const pageProps = asRecord(root.pageProps) ?? asRecord(asRecord(root.props)?.pageProps);
+  if (pageProps === null) {
+    throw new Error("Buckler play response is missing pageProps (session may have expired)");
+  }
+
+  const play = asRecord(pageProps.play);
+  if (play === null || !Array.isArray(play.character_league_infos)) {
+    throw new Error("Buckler play pageProps is missing play.character_league_infos array");
+  }
+
+  const characters: PlayCharacterLeagueLike[] = [];
+  let skippedUnranked = 0;
+  let skippedSynthetic = 0;
+
+  for (const rawItem of play.character_league_infos) {
+    const item = asRecord(rawItem);
+    if (item === null) {
+      continue;
+    }
+
+    const characterId = item.character_id;
+    if (typeof characterId !== "number" || !Number.isInteger(characterId) || characterId <= 0) {
+      continue;
+    }
+
+    if (isSyntheticBucklerCharacterId(characterId)) {
+      skippedSynthetic += 1;
+      continue;
+    }
+
+    const leagueInfo = asRecord(item.league_info);
+    if (leagueInfo === null) {
+      continue;
+    }
+
+    const leaguePoint = leagueInfo.league_point;
+    const masterRating = leagueInfo.master_rating;
+    if (
+      typeof leaguePoint !== "number" ||
+      !Number.isInteger(leaguePoint) ||
+      typeof masterRating !== "number" ||
+      !Number.isInteger(masterRating) ||
+      masterRating < 0
+    ) {
+      continue;
+    }
+
+    if (masterRating <= 0 && leaguePoint < 0) {
+      skippedUnranked += 1;
+      continue;
+    }
+
+    const rawRanking = leagueInfo.master_rating_ranking;
+    const ranking =
+      typeof rawRanking === "number" && Number.isInteger(rawRanking) && rawRanking >= 0
+        ? rawRanking
+        : undefined;
+
+    const rawMasterLeague = leagueInfo.master_league;
+    const masterLeague =
+      typeof rawMasterLeague === "number" &&
+      Number.isInteger(rawMasterLeague) &&
+      rawMasterLeague >= MIN_RANK_CODE &&
+      rawMasterLeague <= MAX_RANK_CODE
+        ? rawMasterLeague
+        : undefined;
+
+    const rawLeagueRank = leagueInfo.league_rank;
+    const isValidLeagueRank =
+      typeof rawLeagueRank === "number" &&
+      Number.isInteger(rawLeagueRank) &&
+      rawLeagueRank >= MIN_RANK_CODE &&
+      rawLeagueRank <= MAX_RANK_CODE;
+
+    let leagueRank: number;
+    if (masterRating > 0) {
+      if (isValidLeagueRank) {
+        leagueRank = rawLeagueRank;
+      } else {
+        const isLegend =
+          (ranking !== undefined && ranking > 0 && ranking <= LEGEND_MAX_RANKING) ||
+          masterLeague === 40;
+        leagueRank = resolveMasterRankCode(masterRating, isLegend);
+      }
+    } else if (isValidLeagueRank) {
+      leagueRank = rawLeagueRank;
+    } else {
+      continue;
+    }
+
+    const rawToolName =
+      typeof item.character_tool_name === "string" ? item.character_tool_name : null;
+    const canonicalSlug = resolveCharacterSlug(characterId, rawToolName);
+
+    const cleanLeagueInfo: PlayLeagueInfoLike = {
+      league_point: leaguePoint,
+      league_rank: leagueRank,
+      master_rating: masterRating,
+      ...(masterLeague !== undefined ? { master_league: masterLeague } : {}),
+      ...(ranking !== undefined ? { master_rating_ranking: ranking } : {}),
+    };
+
+    characters.push({
+      character_id: characterId,
+      character_tool_name: canonicalSlug,
+      ...(typeof item.character_name === "string" ? { character_name: item.character_name } : {}),
+      ...(typeof item.is_played === "boolean" ? { is_played: item.is_played } : {}),
+      league_info: cleanLeagueInfo,
+    });
+  }
+
+  const rawSid = pageProps.sid;
+  const parsedSid = readOptionalPositiveInt(
+    typeof rawSid === "string" ? Number(rawSid) : rawSid,
+  );
+  const cfnId = options.cfnId ?? parsedSid ?? undefined;
+
+  const rawSeasonId = play.current_season_id;
+  const seasonId =
+    typeof rawSeasonId === "number" && Number.isInteger(rawSeasonId) && rawSeasonId >= 0
+      ? rawSeasonId
+      : undefined;
+
+  return {
+    snapshot: {
+      capturedAt: (options.now ?? new Date()).toISOString(),
+      ...(cfnId !== undefined ? { cfnId } : {}),
+      ...(seasonId !== undefined ? { seasonId } : {}),
+      characters,
+    },
+    favoriteMr: extractProfileCurrentMr(pageProps),
+    skippedUnranked,
+    skippedSynthetic,
   };
 }
 

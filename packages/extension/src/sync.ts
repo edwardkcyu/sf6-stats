@@ -6,12 +6,15 @@ import {
   DEFAULT_LOCALE,
   DEFAULT_MAX_PAGES,
   buildBattlelogDataUrl,
+  buildPlayDataUrl,
   formatBatchFilename,
   inspectMrCalibration,
   normalizeServerUrl,
   parseBattlelogPagePayload,
+  parsePlayPagePayload,
   type BucklerRawMatchLike,
   type MrCalibrationReport,
+  type PlaySnapshotPayloadLike,
 } from "./parser";
 
 /** Canonical JSON batch posted to `POST /ingest` or saved to `data/inbox/buckler_batch_<ts>.json`. */
@@ -29,6 +32,7 @@ export interface BucklerCaptureBatch {
     | "total_pages_reached"
     | "max_pages_reached";
   calibration: MrCalibrationReport;
+  playSnapshot?: PlaySnapshotPayloadLike;
   matches: BucklerRawMatchLike[];
 }
 
@@ -74,6 +78,16 @@ export interface LocalServerHealth {
   error?: string;
 }
 
+export interface TailSettlementSummary {
+  replayId: string;
+  phaseId: number;
+  myCharId: string;
+  snapshotMr: number;
+  status: "settled" | "rejected";
+  reason?: string;
+  delta?: number;
+}
+
 export interface IngestServerSuccessPayload {
   status: "ok";
   receivedCount: number;
@@ -86,6 +100,32 @@ export interface IngestServerSuccessPayload {
   totalMatches: number;
   sessionsCount: number;
   setsCount: number;
+  snapshotsReceived?: number;
+  snapshotsArchived?: number;
+  tailSettlements?: TailSettlementSummary[];
+}
+
+export interface FetchPlaySnapshotOptions {
+  buildId: string;
+  cfnId?: number;
+  locale?: string;
+  shouldDelay?: boolean;
+  baseDelayMs?: number;
+  jitterMs?: number;
+  fetchPlay: (dataUrl: string) => Promise<unknown>;
+  sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
+  now?: () => Date;
+  onProgress?: (message: string) => Promise<void> | void;
+}
+
+export interface FetchPlaySnapshotResult {
+  ok: boolean;
+  playSnapshot: PlaySnapshotPayloadLike | null;
+  favoriteMr: number | null;
+  skippedUnranked: number;
+  skippedSynthetic: number;
+  error?: string;
 }
 
 export interface DeliverBatchOptions {
@@ -231,12 +271,13 @@ export async function paginateBucklerBattlelog(
   };
 }
 
-/** Wraps paginated matches with capture metadata and MR calibration diagnostics. */
+/** Wraps paginated matches with capture metadata, optional `/play` snapshot, and MR calibration diagnostics. */
 export function buildCaptureBatch(params: {
   cfnId: number;
   locale: string;
   pagination: PaginateBucklerResult;
   profileCurrentMr?: number | null;
+  playSnapshot?: PlaySnapshotPayloadLike | null;
   now?: Date;
 }): BucklerCaptureBatch {
   const now = params.now ?? new Date();
@@ -255,8 +296,70 @@ export function buildCaptureBatch(params: {
     earlyExitHit: params.pagination.earlyExitHit,
     stopReason: params.pagination.stopReason,
     calibration,
+    ...(params.playSnapshot ? { playSnapshot: params.playSnapshot } : {}),
     matches: params.pagination.matches,
   };
+}
+
+/** Returns true when a capture batch contains unseen matches or non-empty `/play` character ratings. */
+export function hasDeliverableCaptureData(batch: BucklerCaptureBatch): boolean {
+  return (
+    batch.matches.length > 0 ||
+    (batch.playSnapshot !== undefined && batch.playSnapshot.characters.length > 0)
+  );
+}
+
+/**
+ * Fetches Buckler's per-character `/play.json` rating snapshot non-fatally after battlelog
+ * pagination completes, applying `>= 2500ms` jittered pacing when prior page fetches occurred.
+ */
+export async function fetchBucklerPlaySnapshot(
+  options: FetchPlaySnapshotOptions,
+): Promise<FetchPlaySnapshotResult> {
+  const cfnId = options.cfnId ?? DEFAULT_CFN_ID;
+  const locale = options.locale ?? DEFAULT_LOCALE;
+  const baseDelayMs = options.baseDelayMs ?? DEFAULT_DELAY_MS;
+  const jitterMs = options.jitterMs ?? DEFAULT_JITTER_MS;
+  const sleep = options.sleep ?? defaultSleep;
+  const random = options.random ?? Math.random;
+
+  try {
+    if (options.shouldDelay !== false) {
+      const delayMs = computePacedDelayMs(baseDelayMs, jitterMs, random);
+      if (delayMs > 0) {
+        await sleep(delayMs);
+      }
+    }
+
+    await options.onProgress?.("Fetching per-character ratings (/play)...");
+    const dataUrl = buildPlayDataUrl({
+      buildId: options.buildId,
+      locale,
+      cfnId,
+    });
+    const payload = await options.fetchPlay(dataUrl);
+    const parsed = parsePlayPagePayload(payload, {
+      cfnId,
+      now: options.now?.() ?? new Date(),
+    });
+
+    return {
+      ok: true,
+      playSnapshot: parsed.snapshot,
+      favoriteMr: parsed.favoriteMr,
+      skippedUnranked: parsed.skippedUnranked,
+      skippedSynthetic: parsed.skippedSynthetic,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      playSnapshot: null,
+      favoriteMr: null,
+      skippedUnranked: 0,
+      skippedSynthetic: 0,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 /** Queries `GET /health` on the local loopback `sf6 listen` server. */
