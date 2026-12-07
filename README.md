@@ -14,4 +14,5 @@ bun run sf6 --help
 ## Documentation
 
 - [Architecture & 12-PR Implementation Plan](./spec/PLAN.md) — system design, SQLite schema, 100k-match scale targets, and live PR progress tracker
+- [Buckler `/play` Stats Page — Latest MR Settlement Plan](./spec/PLAY_STATS_MR_PLAN.md) — using `/profile/{cfnId}/play` per-character ratings to settle the newest match's MR safely
 - [Workspace Rules & Privacy Invariants](./AGENTS.md) — public-repo safety guardrails, pure Bun stack constraints, and SF6 domain rules
