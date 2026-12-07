@@ -62,6 +62,12 @@ export type GitCommandRunner = (
   cwd: string,
 ) => Promise<GitCommandResult>;
 
+/** Injectable GitHub PR CLI runner (`gh-edwardkcyu.sh`) for `runSyncPipeline`. */
+export type PrCommandRunner = (
+  args: readonly string[],
+  cwd: string,
+) => Promise<GitCommandResult>;
+
 /** Options configuring `runSyncPipeline`. */
 export interface SyncOptions {
   push?: boolean;
@@ -79,10 +85,14 @@ export interface SyncOptions {
   repoDir?: string;
   remote?: string;
   branch?: string;
+  baseBranch?: string;
+  direct?: boolean;
   commitMessage?: string;
   expectedGitName?: string;
   expectedGitEmail?: string;
   gitRunner?: GitCommandRunner;
+  prRunner?: PrCommandRunner;
+  now?: Date;
 }
 
 /** Git commit & push outcome reported by `runSyncPipeline`. */
@@ -91,7 +101,11 @@ export interface SyncGitOutcome {
   dryRun: boolean;
   repoRoot: string | null;
   branch: string | null;
+  baseBranch?: string | null;
   remote: string | null;
+  prMode?: boolean;
+  prUrl?: string | null;
+  prCreated?: boolean;
   candidateFiles: string[];
   changedFiles: string[];
   stagedFiles: string[];
@@ -132,6 +146,38 @@ async function defaultGitRunner(
     proc.exited,
   ]);
   return { exitCode, stdout, stderr };
+}
+
+async function defaultPrRunner(
+  args: readonly string[],
+  cwd: string,
+): Promise<GitCommandResult> {
+  const ghScriptPath = join(cwd, ".agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh");
+  if (!(await Bun.file(ghScriptPath).exists())) {
+    throw new Error(
+      `Required edwardkcyu GitHub CLI wrapper not found at '${ghScriptPath}'.`,
+    );
+  }
+  const proc = Bun.spawn(["bash", ghScriptPath, ...args], {
+    cwd,
+    env: { ...process.env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { exitCode, stdout, stderr };
+}
+
+/** Formats a UTC branch name for automated `sf6 sync --push` PRs (e.g. `data-sync-20261207-164800`). */
+export function formatSyncBranchName(now: Date = new Date()): string {
+  const iso = now.toISOString();
+  const datePart = iso.slice(0, 10).replaceAll("-", "");
+  const timePart = iso.slice(11, 19).replaceAll(":", "");
+  return `data-sync-${datePart}-${timePart}`;
 }
 
 function toPosixRelative(rootDir: string, targetPath: string): string {
@@ -417,20 +463,39 @@ export async function runSyncPipeline(options: SyncOptions = {}): Promise<SyncRe
     );
   }
 
-async function getUnpushedCommitCount(
+async function resolveComparisonRef(
   runner: GitCommandRunner,
   repoRoot: string,
   remote: string,
-  branch: string,
+  baseBranch: string,
+  checkedOutBranch: string,
+): Promise<string | null> {
+  const remoteRef = `refs/remotes/${remote}/${baseBranch}`;
+  const remoteCheck = await runner(["rev-parse", "--verify", "--quiet", remoteRef], repoRoot);
+  if (remoteCheck.exitCode === 0) {
+    return remoteRef;
+  }
+  if (checkedOutBranch !== baseBranch) {
+    const localBaseRef = `refs/heads/${baseBranch}`;
+    const localCheck = await runner(["rev-parse", "--verify", "--quiet", localBaseRef], repoRoot);
+    if (localCheck.exitCode === 0) {
+      return localBaseRef;
+    }
+  }
+  return null;
+}
+
+async function getUnpushedCommitCountForRef(
+  runner: GitCommandRunner,
+  repoRoot: string,
+  comparisonRef: string | null,
 ): Promise<number> {
-  const remoteRef = `refs/remotes/${remote}/${branch}`;
-  const refCheck = await runner(["rev-parse", "--verify", "--quiet", remoteRef], repoRoot);
-  if (refCheck.exitCode !== 0) {
+  if (comparisonRef === null) {
     return 0;
   }
   const countRaw = await runGitChecked(
     runner,
-    ["rev-list", "--count", `${remoteRef}..HEAD`],
+    ["rev-list", "--count", `${comparisonRef}..HEAD`],
     repoRoot,
     "rev-list --count",
   );
@@ -441,19 +506,16 @@ async function getUnpushedCommitCount(
 async function verifyOutgoingCommitsSafe(params: {
   runner: GitCommandRunner;
   repoRoot: string;
-  remote: string;
-  branch: string;
+  comparisonRef: string | null;
   candidateSet: ReadonlySet<string>;
   expectedEmail: string;
 }): Promise<void> {
-  const { runner, repoRoot, remote, branch, candidateSet, expectedEmail } = params;
-  const remoteRef = `refs/remotes/${remote}/${branch}`;
-  const refCheck = await runner(["rev-parse", "--verify", "--quiet", remoteRef], repoRoot);
-  if (refCheck.exitCode !== 0) {
+  const { runner, repoRoot, comparisonRef, candidateSet, expectedEmail } = params;
+  if (comparisonRef === null) {
     return;
   }
 
-  const range = `${remoteRef}..HEAD`;
+  const range = `${comparisonRef}..HEAD`;
   const changedRaw = await runGitChecked(
     runner,
     ["diff", "--name-only", range],
@@ -508,7 +570,97 @@ async function verifyOutgoingCommitsSafe(params: {
   }
 }
 
+async function localBranchExists(
+  runner: GitCommandRunner,
+  repoRoot: string,
+  branchName: string,
+): Promise<boolean> {
+  const check = await runner(
+    ["rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`],
+    repoRoot,
+  );
+  return check.exitCode === 0;
+}
+
+async function resolveUniqueSyncBranchName(
+  runner: GitCommandRunner,
+  repoRoot: string,
+  now?: Date,
+): Promise<string> {
+  const baseName = formatSyncBranchName(now);
+  if (!(await localBranchExists(runner, repoRoot, baseName))) {
+    return baseName;
+  }
+  for (let suffix = 2; suffix <= 100; suffix += 1) {
+    const candidate = `${baseName}-${suffix}`;
+    if (!(await localBranchExists(runner, repoRoot, candidate))) {
+      return candidate;
+    }
+  }
+  throw new Error(`Could not allocate a unique sync branch name starting with '${baseName}'.`);
+}
+
+async function ensureSyncPullRequest(params: {
+  prRunner: PrCommandRunner;
+  repoRoot: string;
+  baseBranch: string;
+  headBranch: string;
+  title: string;
+  body: string;
+}): Promise<{ prUrl: string; prCreated: boolean }> {
+  const { prRunner, repoRoot, baseBranch, headBranch, title, body } = params;
+  const listRes = await prRunner(
+    [
+      "pr",
+      "list",
+      "--head",
+      headBranch,
+      "--base",
+      baseBranch,
+      "--state",
+      "open",
+      "--json",
+      "url",
+      "--limit",
+      "1",
+    ],
+    repoRoot,
+  );
+  if (listRes.exitCode !== 0) {
+    const detail = listRes.stderr.trim() || listRes.stdout.trim() || `exit code ${listRes.exitCode}`;
+    throw new Error(`gh pr list failed: ${detail}`);
+  }
+
+  try {
+    const existing = JSON.parse(listRes.stdout) as Array<{ url?: unknown }>;
+    const existingUrl = existing[0]?.url;
+    if (typeof existingUrl === "string" && existingUrl.trim().length > 0) {
+      return { prUrl: existingUrl.trim(), prCreated: false };
+    }
+  } catch {
+    // Fall through to pr create if list output could not be parsed cleanly.
+  }
+
+  const createRes = await prRunner(
+    ["pr", "create", "--base", baseBranch, "--head", headBranch, "--title", title, "--body", body],
+    repoRoot,
+  );
+  if (createRes.exitCode !== 0) {
+    const detail =
+      createRes.stderr.trim() || createRes.stdout.trim() || `exit code ${createRes.exitCode}`;
+    throw new Error(`gh pr create failed: ${detail}`);
+  }
+
+  const urlMatch = /https:\/\/\S+/.exec(createRes.stdout);
+  const prUrl = urlMatch ? urlMatch[0] : createRes.stdout.trim();
+  return { prUrl, prCreated: true };
+}
+
   const remote = validateGitRefToken(options.remote ?? "origin", "remote");
+  const baseBranch = validateGitRefToken(options.baseBranch ?? "main", "base branch");
+  const prMode = options.direct !== true;
+  const prRunner = options.prRunner ?? defaultPrRunner;
+
   const checkedOutBranch = await runGitChecked(
     runner,
     ["rev-parse", "--abbrev-ref", "HEAD"],
@@ -518,14 +670,78 @@ async function verifyOutgoingCommitsSafe(params: {
   if (checkedOutBranch === "HEAD") {
     throw new Error("Cannot push from a detached HEAD; checkout a branch first.");
   }
-  const requestedBranch =
-    options.branch !== undefined ? validateGitRefToken(options.branch, "branch") : checkedOutBranch;
-  if (requestedBranch !== checkedOutBranch) {
-    throw new Error(
-      `Requested --branch '${requestedBranch}' does not match checked-out branch '${checkedOutBranch}'.`,
+
+  let targetBranch: string;
+  let comparisonRef: string | null;
+  let branchedFromBase = false;
+  let hadUnpushedOnBase = false;
+
+  if (!prMode) {
+    const requestedBranch =
+      options.branch !== undefined
+        ? validateGitRefToken(options.branch, "branch")
+        : checkedOutBranch;
+    if (requestedBranch !== checkedOutBranch) {
+      throw new Error(
+        `Requested --branch '${requestedBranch}' does not match checked-out branch '${checkedOutBranch}'.`,
+      );
+    }
+    targetBranch = checkedOutBranch;
+    comparisonRef = await resolveComparisonRef(
+      runner,
+      repoRoot,
+      remote,
+      targetBranch,
+      checkedOutBranch,
     );
+  } else {
+    comparisonRef = await resolveComparisonRef(
+      runner,
+      repoRoot,
+      remote,
+      baseBranch,
+      checkedOutBranch,
+    );
+    if (checkedOutBranch === baseBranch) {
+      if (options.branch !== undefined) {
+        const requestedBranch = validateGitRefToken(options.branch, "branch");
+        if (requestedBranch === baseBranch) {
+          throw new Error(
+            `Cannot use protected base branch '${baseBranch}' as PR head branch; omit --branch for an automatic data-sync branch or pass --direct.`,
+          );
+        }
+        if (await localBranchExists(runner, repoRoot, requestedBranch)) {
+          throw new Error(
+            `Branch '${requestedBranch}' already exists; choose a new --branch name or check it out first.`,
+          );
+        }
+        targetBranch = requestedBranch;
+      } else {
+        targetBranch = await resolveUniqueSyncBranchName(runner, repoRoot, options.now);
+      }
+    } else {
+      if (options.branch !== undefined) {
+        const requestedBranch = validateGitRefToken(options.branch, "branch");
+        if (requestedBranch !== checkedOutBranch) {
+          throw new Error(
+            `Requested --branch '${requestedBranch}' does not match checked-out branch '${checkedOutBranch}'.`,
+          );
+        }
+      }
+      targetBranch = checkedOutBranch;
+    }
   }
-  const currentBranch = checkedOutBranch;
+
+  const unpushedCount = await getUnpushedCommitCountForRef(runner, repoRoot, comparisonRef);
+  if (unpushedCount > 0) {
+    await verifyOutgoingCommitsSafe({
+      runner,
+      repoRoot,
+      comparisonRef,
+      candidateSet,
+      expectedEmail,
+    });
+  }
 
   const statusOutput =
     candidateFiles.length > 0
@@ -538,6 +754,32 @@ async function verifyOutgoingCommitsSafe(params: {
       : "";
   const changedFiles = parsePorcelainPaths(statusOutput);
 
+  if (changedFiles.length === 0 && unpushedCount === 0) {
+    return {
+      ingest,
+      rebuiltFromArchive,
+      export: exportResult,
+      git: {
+        attempted: true,
+        dryRun: options.dryRun === true,
+        repoRoot,
+        branch: targetBranch,
+        baseBranch: prMode ? baseBranch : null,
+        remote,
+        prMode,
+        prUrl: null,
+        prCreated: false,
+        candidateFiles,
+        changedFiles: [],
+        stagedFiles: [],
+        committed: false,
+        pushed: false,
+        commitSha: null,
+        skippedReason: "no-changes",
+      },
+    };
+  }
+
   if (options.dryRun === true) {
     return {
       ingest,
@@ -547,18 +789,36 @@ async function verifyOutgoingCommitsSafe(params: {
         attempted: true,
         dryRun: true,
         repoRoot,
-        branch: currentBranch,
+        branch: targetBranch,
+        baseBranch: prMode ? baseBranch : null,
         remote,
+        prMode,
+        prUrl: null,
+        prCreated: false,
         candidateFiles,
         changedFiles,
         stagedFiles: [],
         committed: false,
         pushed: false,
         commitSha: null,
-        skippedReason: changedFiles.length === 0 ? "no-changes" : "dry-run",
+        skippedReason: "dry-run",
       },
     };
   }
+
+  if (prMode && checkedOutBranch === baseBranch) {
+    await runGitChecked(runner, ["checkout", "-b", targetBranch], repoRoot, "checkout -b");
+    branchedFromBase = true;
+    hadUnpushedOnBase = unpushedCount > 0;
+  }
+
+  const rollbackCreatedBranch = async (): Promise<void> => {
+    if (!branchedFromBase) {
+      return;
+    }
+    await runner(["checkout", baseBranch], repoRoot);
+    await runner(["branch", "-D", targetBranch], repoRoot);
+  };
 
   if (candidateFiles.length > 0) {
     await runGitChecked(runner, ["add", "--", ...candidateFiles], repoRoot, "add");
@@ -575,73 +835,10 @@ async function verifyOutgoingCommitsSafe(params: {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-  if (stagedFiles.length === 0) {
-    const unpushedCount = await getUnpushedCommitCount(runner, repoRoot, remote, currentBranch);
-    if (unpushedCount > 0) {
-      await verifyOutgoingCommitsSafe({
-        runner,
-        repoRoot,
-        remote,
-        branch: currentBranch,
-        candidateSet,
-        expectedEmail,
-      });
-      const headSha = await runGitChecked(
-        runner,
-        ["rev-parse", "--short", "HEAD"],
-        repoRoot,
-        "rev-parse --short HEAD",
-      );
-      await runGitChecked(
-        runner,
-        ["push", remote, `HEAD:refs/heads/${currentBranch}`],
-        repoRoot,
-        "push",
-      );
-      return {
-        ingest,
-        rebuiltFromArchive,
-        export: exportResult,
-        git: {
-          attempted: true,
-          dryRun: false,
-          repoRoot,
-          branch: currentBranch,
-          remote,
-          candidateFiles,
-          changedFiles: [],
-          stagedFiles: [],
-          committed: false,
-          pushed: true,
-          commitSha: headSha,
-        },
-      };
-    }
-
-    return {
-      ingest,
-      rebuiltFromArchive,
-      export: exportResult,
-      git: {
-        attempted: true,
-        dryRun: false,
-        repoRoot,
-        branch: currentBranch,
-        remote,
-        candidateFiles,
-        changedFiles: [],
-        stagedFiles: [],
-        committed: false,
-        pushed: false,
-        commitSha: null,
-        skippedReason: "no-changes",
-      },
-    };
-  }
-
   for (const staged of stagedFiles) {
     if (!candidateSet.has(staged) || FORBIDDEN_PATH_RE.test(staged)) {
       await runner(["reset", "HEAD", "--", ...stagedFiles], repoRoot);
+      await rollbackCreatedBranch();
       throw new Error(`Public-safety check blocked forbidden staged file: ${staged}`);
     }
   }
@@ -656,6 +853,7 @@ async function verifyOutgoingCommitsSafe(params: {
     );
     if (SECRET_DIFF_RE.test(stagedDiff)) {
       await runner(["reset", "HEAD", "--", ...stagedFiles], repoRoot);
+      await rollbackCreatedBranch();
       throw new Error(
         "Public-safety check blocked commit: staged archive/summary diff contains a potential secret or private pattern.",
       );
@@ -665,27 +863,80 @@ async function verifyOutgoingCommitsSafe(params: {
   const commitMessage =
     options.commitMessage?.trim() ||
     `data(sync): update match archive and web exports (${exportResult.matchCount} matches)`;
-  await runGitChecked(runner, ["commit", "-m", commitMessage], repoRoot, "commit");
+
+  let committed = false;
+  if (stagedFiles.length > 0) {
+    await runGitChecked(runner, ["commit", "-m", commitMessage], repoRoot, "commit");
+    committed = true;
+  }
+
   const commitSha = await runGitChecked(
     runner,
     ["rev-parse", "--short", "HEAD"],
     repoRoot,
     "rev-parse --short HEAD",
   );
+
   await verifyOutgoingCommitsSafe({
     runner,
     repoRoot,
-    remote,
-    branch: currentBranch,
+    comparisonRef,
     candidateSet,
     expectedEmail,
   });
+
   await runGitChecked(
     runner,
-    ["push", remote, `HEAD:refs/heads/${currentBranch}`],
+    ["push", ...(prMode ? ["-u"] : []), remote, `HEAD:refs/heads/${targetBranch}`],
     repoRoot,
     "push",
   );
+
+  if (branchedFromBase && hadUnpushedOnBase) {
+    const remoteBaseRef = `refs/remotes/${remote}/${baseBranch}`;
+    const remoteBaseCheck = await runner(
+      ["rev-parse", "--verify", "--quiet", remoteBaseRef],
+      repoRoot,
+    );
+    if (remoteBaseCheck.exitCode === 0) {
+      await runGitChecked(
+        runner,
+        ["branch", "-f", baseBranch, remoteBaseRef],
+        repoRoot,
+        "branch -f",
+      );
+    }
+  }
+
+  let prUrl: string | null = null;
+  let prCreated = false;
+  if (prMode) {
+    try {
+      const prBody = [
+        "Automated `sf6 sync --push` archive & web export update.",
+        "",
+        `- Matches exported: ${exportResult.matchCount}`,
+        `- Phases: ${exportResult.phaseCount} | Sessions: ${exportResult.sessionCount}`,
+        `- Public-safety verified for \`${expectedEmail}\``,
+      ].join("\n");
+      const prResult = await ensureSyncPullRequest({
+        prRunner,
+        repoRoot,
+        baseBranch,
+        headBranch: targetBranch,
+        title: commitMessage,
+        body: prBody,
+      });
+      prUrl = prResult.prUrl;
+      prCreated = prResult.prCreated;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Pushed branch '${targetBranch}' to '${remote}', but failed to create/check PR against '${baseBranch}': ${msg}`,
+        { cause: error },
+      );
+    }
+  }
 
   return {
     ingest,
@@ -695,12 +946,16 @@ async function verifyOutgoingCommitsSafe(params: {
       attempted: true,
       dryRun: false,
       repoRoot,
-      branch: currentBranch,
+      branch: targetBranch,
+      baseBranch: prMode ? baseBranch : null,
       remote,
+      prMode,
+      prUrl,
+      prCreated,
       candidateFiles,
       changedFiles,
       stagedFiles,
-      committed: true,
+      committed,
       pushed: true,
       commitSha,
     },
@@ -727,7 +982,7 @@ function formatSyncHelp(): string {
     "Usage: bun run sf6 sync [options]",
     "",
     "Options:",
-    "  --push              Commit & push updated archive/*.jsonl + export/* to GitHub",
+    "  --push              Commit & push updated archive/*.jsonl + export/* via a PR branch",
     "  --dry-run           Show allowlisted archive/export changes without committing or pushing",
     "  --inbox <dir>       Inbox directory (default: data/inbox)",
     "  --move-processed    Move processed inbox JSON files to data/inbox/processed/",
@@ -739,7 +994,9 @@ function formatSyncHelp(): string {
     "  --char <slug>       Primary character for summary scope (default: config/player.json)",
     "  --codec <name>      Parquet compression codec: snappy | zstd | uncompressed",
     "  --remote <name>     Git remote for --push (default: origin)",
-    "  --branch <name>     Git branch for --push (default: current checked-out branch)",
+    "  --branch <name>     PR head branch (auto data-sync-<ts> from main) or branch for --direct",
+    "  --base <name>       Target base branch for PR creation (default: main)",
+    "  --direct            Push directly to current branch instead of opening a PR",
     "  --message <msg>     Custom git commit message",
     "  --json              Output structured JSON result",
     "  --help, -h          Show help for sync",
@@ -810,6 +1067,13 @@ export async function runSyncCommand(args: readonly string[]): Promise<number> {
           options.branch = parseFlagValue(value, flag);
           i += 1;
           break;
+        case "--base":
+          options.baseBranch = parseFlagValue(value, flag);
+          i += 1;
+          break;
+        case "--direct":
+          options.direct = true;
+          break;
         case "--message":
           options.commitMessage = parseFlagValue(value, flag);
           i += 1;
@@ -842,6 +1106,15 @@ export async function runSyncCommand(args: readonly string[]): Promise<number> {
         );
       } else if (result.git.skippedReason === "no-changes") {
         lines.push("Git push: no archive or export changes to commit.");
+      } else if (result.git.prMode) {
+        const prAction = result.git.prCreated ? "opened PR" : "updated PR";
+        const prSuffix = result.git.prUrl ? ` (${prAction}: ${result.git.prUrl})` : "";
+        const commitInfo = result.git.committed
+          ? `committed ${result.git.commitSha} (${result.git.stagedFiles.length} file(s))`
+          : `pushed ${result.git.commitSha}`;
+        lines.push(
+          `Git push: ${commitInfo} -> ${result.git.remote}/${result.git.branch}${prSuffix}`,
+        );
       } else {
         lines.push(
           `Git push: committed ${result.git.commitSha} (${result.git.stagedFiles.length} file(s)) -> ${result.git.remote}/${result.git.branch}`,
