@@ -138,6 +138,55 @@ function getLatestMatchAtByStream(
   return map;
 }
 
+function formatSnapshotKey(snapshot: {
+  captured_at: number;
+  phase_id: number;
+  my_cfn_id: number;
+  my_char_id: string;
+  master_rating: number;
+  league_point: number | null;
+  league_rank: number;
+}): string {
+  return [
+    snapshot.captured_at,
+    snapshot.phase_id,
+    snapshot.my_cfn_id,
+    snapshot.my_char_id,
+    snapshot.master_rating,
+    snapshot.league_point ?? "null",
+    snapshot.league_rank,
+  ].join("|");
+}
+
+function getKnownSnapshotKeysFromDb(db: Database): Set<string> {
+  const hasTable =
+    db
+      .query<{ found: number }, []>(
+        "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'rating_snapshots' LIMIT 1",
+      )
+      .get() !== null;
+  if (!hasTable) {
+    return new Set<string>();
+  }
+  const rows = db
+    .query<
+      {
+        captured_at: number;
+        phase_id: number;
+        my_cfn_id: number;
+        my_char_id: string;
+        master_rating: number;
+        league_point: number | null;
+        league_rank: number;
+      },
+      []
+    >(
+      "SELECT captured_at, phase_id, my_cfn_id, my_char_id, master_rating, league_point, league_rank FROM rating_snapshots",
+    )
+    .all();
+  return new Set(rows.map(formatSnapshotKey));
+}
+
 /**
  * Idempotently ingests validated `ArchiveMatch[]` records into SQLite (updating sessions,
  * FT2 sets, and intra-phase MR/LP deltas) and appends unseen matches to `phase_XX.jsonl`.
@@ -284,13 +333,25 @@ export async function ingestArchiveMatches(
             appendedSnapshots: [] as RatingSnapshot[],
           };
 
+    // Recover any archived snapshots missing from SQLite (e.g. if a previous run failed after archive append).
+    const knownDbSnapshotKeys = getKnownSnapshotKeysFromDb(db);
+    const archivedSnapshots = await readRatingSnapshots(archiveDir);
+    const unappliedArchivedSnapshots = archivedSnapshots.filter(
+      (s) => !knownDbSnapshotKeys.has(formatSnapshotKey(s)),
+    );
+    const snapshotsToApplyMap = new Map<string, RatingSnapshot>();
+    for (const s of [...unappliedArchivedSnapshots, ...snapshotArchiveResult.appendedSnapshots]) {
+      snapshotsToApplyMap.set(formatSnapshotKey(s), s);
+    }
+    const snapshotsToApply = Array.from(snapshotsToApplyMap.values());
+
     let tailSettlements: TailSettlementDiagnostic[] = [];
     const counts =
-      unseenDbMatches.length > 0 || snapshotArchiveResult.appendedSnapshots.length > 0
+      unseenDbMatches.length > 0 || snapshotsToApply.length > 0
         ? (() => {
             const reconstructed = reconstructDatabase(db, {
               additionalMatches: unseenDbMatches,
-              additionalSnapshots: snapshotArchiveResult.appendedSnapshots,
+              additionalSnapshots: snapshotsToApply,
               trackedCfnId,
               primaryCharId,
               snapshotTiming: options.snapshotTiming,

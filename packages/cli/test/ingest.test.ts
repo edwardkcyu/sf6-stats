@@ -1048,5 +1048,86 @@ describe("Buckler /play snapshot normalization, ingest, and rebuild", () => {
     } finally {
       coldDb.close();
     }
+
+    // 4. Retry after failed reconstruction recovers archived-but-unapplied snapshots into SQLite
+    const retryDbPath = join(dir, "retry.db");
+    const seedMatchPayload = [
+      {
+        replay_id: "RETRY_M1",
+        replay_battle_type: 1,
+        uploaded_at: 1796545862,
+        player1_info: {
+          player: { short_id: DEFAULT_CFN_ID, fighter_id: "EdRyu" },
+          character_id: 1,
+          character_tool_name: "ryu",
+          battle_input_type: 0,
+          master_rating: 1244,
+          master_rating_ranking: 0,
+          league_point: 34500,
+          league_rank: 36,
+          round_results: [1, 1],
+        },
+        player2_info: {
+          player: { short_id: 2147146972, fighter_id: "JamieOpp" },
+          character_id: 21,
+          character_tool_name: "jamie",
+          battle_input_type: 0,
+          master_rating: 1302,
+          master_rating_ranking: 0,
+          league_point: 59000,
+          league_rank: 36,
+          round_results: [0, 0],
+        },
+      },
+    ];
+    const retryArchiveDir = join(dir, "retry-archive");
+    await ingestBucklerPayload(seedMatchPayload, {
+      dbPath: retryDbPath,
+      archiveDir: retryArchiveDir,
+      phasesConfigPath: phasesPath,
+      notesPath,
+    });
+
+    const snapPayload = {
+      matches: [],
+      playSnapshot: {
+        capturedAt: 1796545900,
+        cfnId: DEFAULT_CFN_ID,
+        characters: [
+          {
+            character_id: 1,
+            character_tool_name: "ryu",
+            league_info: {
+              league_point: 35172,
+              league_rank: 36,
+              master_league: 36,
+              master_rating: 1253,
+              master_rating_ranking: 531524,
+            },
+          },
+        ],
+      },
+    };
+    // Simulate failure during reconstructDatabase (e.g. conflicting snapshotTiming) after archive append
+    await expect(
+      ingestBucklerPayload(snapPayload, {
+        dbPath: retryDbPath,
+        archiveDir: retryArchiveDir,
+        phasesConfigPath: phasesPath,
+        notesPath,
+        snapshotTiming: "post-match",
+      }),
+    ).rejects.toThrow(/snapshotTiming/);
+
+    // Corrected retry must recover the archived snapshot and settle RETRY_M1
+    const recovered = await ingestBucklerPayload(snapPayload, {
+      dbPath: retryDbPath,
+      archiveDir: retryArchiveDir,
+      phasesConfigPath: phasesPath,
+      notesPath,
+    });
+    expect(recovered.snapshotsArchived).toBe(0);
+    expect(recovered.tailSettlements[0]?.status).toBe("settled");
+    expect(recovered.tailSettlements[0]?.delta).toBe(9);
   });
 });
