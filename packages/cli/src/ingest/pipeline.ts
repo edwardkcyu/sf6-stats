@@ -6,8 +6,10 @@ import {
   ArchiveMatchSchema,
   DEFAULT_CFN_ID,
   DEFAULT_MAIN_CHAR,
+  RatingSnapshotSchema,
   type ArchiveMatch,
   type PhaseDefinition,
+  type RatingSnapshot,
   type RawSource,
 } from "@sf6-stats/shared";
 import {
@@ -16,6 +18,7 @@ import {
   DEFAULT_PHASES_CONFIG_PATH,
   DEFAULT_PRIVATE_NOTES_PATH,
   appendMatchesToArchive,
+  appendRatingSnapshots,
   applyPrivateNotesToDatabase,
   getKnownReplayIds,
   listArchiveFiles,
@@ -24,10 +27,20 @@ import {
   openDatabase,
   readArchiveMatches,
   readArchiveReplayIds,
+  readRatingSnapshots,
   seedPhases,
 } from "../db";
-import { reconstructDatabase, type RatingSnapshotTiming } from "../engine";
-import { normalizeBucklerPayload, type NormalizationItemError } from "./normalize";
+import {
+  reconstructDatabase,
+  type RatingSnapshotTiming,
+  type TailSettlementDiagnostic,
+} from "../engine";
+import {
+  extractPlaySnapshotFromPayload,
+  normalizeBucklerPayload,
+  normalizePlaySnapshot,
+  type NormalizationItemError,
+} from "./normalize";
 
 /** Default local drop folder for Buckler JSON capture batches (git-ignored). */
 export const DEFAULT_INBOX_DIR = Bun.fileURLToPath(
@@ -60,6 +73,7 @@ export interface IngestOptions {
   allowDropUnmatchedSessionNotes?: boolean;
   ingestedAt?: number;
   knownArchiveIds?: Set<string>;
+  additionalSnapshots?: readonly RatingSnapshot[];
 }
 
 /** Summary returned after ingesting a batch of matches or Buckler payload. */
@@ -75,6 +89,9 @@ export interface IngestResult {
   totalMatches: number;
   sessionsCount: number;
   setsCount: number;
+  snapshotsReceived: number;
+  snapshotsArchived: number;
+  tailSettlements: TailSettlementDiagnostic[];
 }
 
 function getDatabaseCounts(db: Database): {
@@ -91,6 +108,25 @@ function getDatabaseCounts(db: Database): {
   return { totalMatches, sessionsCount, setsCount };
 }
 
+function getLatestMatchAtByStream(db: Database): Map<string, number> {
+  const rows = db
+    .query<
+      { my_cfn_id: number; phase_id: number; my_char_id: string; max_played_at: number },
+      []
+    >(
+      `SELECT my_cfn_id, phase_id, my_char_id, MAX(played_at) AS max_played_at
+       FROM matches
+       GROUP BY my_cfn_id, phase_id, my_char_id`,
+    )
+    .all();
+
+  const map = new Map<string, number>();
+  for (const row of rows) {
+    map.set(`${row.my_cfn_id}:${row.phase_id}:${row.my_char_id}`, row.max_played_at);
+  }
+  return map;
+}
+
 /**
  * Idempotently ingests validated `ArchiveMatch[]` records into SQLite (updating sessions,
  * FT2 sets, and intra-phase MR/LP deltas) and appends unseen matches to `phase_XX.jsonl`.
@@ -100,6 +136,9 @@ export async function ingestArchiveMatches(
   options: IngestOptions = {},
 ): Promise<IngestResult> {
   const validated = matches.map((match) => ArchiveMatchSchema.parse(match));
+  const incomingSnapshots = (options.additionalSnapshots ?? []).map((snapshot) =>
+    RatingSnapshotSchema.parse(snapshot),
+  );
 
   // Deduplicate within the incoming batch (first occurrence wins).
   const batchSeen = new Set<string>();
@@ -155,11 +194,15 @@ export async function ingestArchiveMatches(
     // Cold-DB hydration: if SQLite is empty but archive/*.jsonl exists, hydrate first so
     // session clustering, FT2 sets, MR deltas, and private notes stay consistent.
     if (existingDbIds.size === 0 && (archiveFiles ?? (await listArchiveFiles(archiveDir))).length > 0) {
-      const archiveMatches = await readArchiveMatches(archiveDir);
-      if (archiveMatches.length > 0) {
+      const [archiveMatches, archiveSnapshots] = await Promise.all([
+        readArchiveMatches(archiveDir),
+        readRatingSnapshots(archiveDir),
+      ]);
+      if (archiveMatches.length > 0 || archiveSnapshots.length > 0) {
         const privateNotes = await loadPrivateNotes(notesPath);
         reconstructDatabase(db, {
           additionalMatches: archiveMatches,
+          additionalSnapshots: archiveSnapshots,
           trackedCfnId,
           primaryCharId,
           snapshotTiming: options.snapshotTiming,
@@ -189,7 +232,11 @@ export async function ingestArchiveMatches(
 
     const duplicateCount = intraBatchDuplicates + dbDuplicates;
 
-    if (unseenDbMatches.length === 0 && unseenArchiveMatches.length === 0) {
+    if (
+      unseenDbMatches.length === 0 &&
+      unseenArchiveMatches.length === 0 &&
+      incomingSnapshots.length === 0
+    ) {
       const counts = getDatabaseCounts(db);
       return {
         receivedCount: matches.length,
@@ -203,19 +250,25 @@ export async function ingestArchiveMatches(
         totalMatches: counts.totalMatches,
         sessionsCount: counts.sessionsCount,
         setsCount: counts.setsCount,
+        snapshotsReceived: 0,
+        snapshotsArchived: 0,
+        tailSettlements: [],
       };
     }
 
+    let tailSettlements: TailSettlementDiagnostic[] = [];
     const counts =
-      unseenDbMatches.length > 0
+      unseenDbMatches.length > 0 || incomingSnapshots.length > 0
         ? (() => {
             const reconstructed = reconstructDatabase(db, {
               additionalMatches: unseenDbMatches,
+              additionalSnapshots: incomingSnapshots,
               trackedCfnId,
               primaryCharId,
               snapshotTiming: options.snapshotTiming,
               allowDropUnmatchedSessionNotes: options.allowDropUnmatchedSessionNotes,
             });
+            tailSettlements = reconstructed.tailSettlements;
             return {
               totalMatches: reconstructed.matchesCount,
               sessionsCount: reconstructed.sessionsCount,
@@ -232,10 +285,23 @@ export async function ingestArchiveMatches(
           })
         : { appendedCount: 0, filesWritten: [] as string[], appendedReplayIds: [] as string[] };
 
+    const snapshotArchiveResult =
+      incomingSnapshots.length > 0
+        ? await appendRatingSnapshots(incomingSnapshots, {
+            archiveDir,
+            latestMatchAtByStream: getLatestMatchAtByStream(db),
+          })
+        : { appendedCount: 0, skippedCount: 0, filePath: null };
+
     if (options.knownArchiveIds !== undefined) {
       for (const id of archiveResult.appendedReplayIds) {
         options.knownArchiveIds.add(id);
       }
+    }
+
+    const archiveFilesWritten = [...archiveResult.filesWritten];
+    if (snapshotArchiveResult.filePath !== null) {
+      archiveFilesWritten.push(snapshotArchiveResult.filePath);
     }
 
     return {
@@ -246,10 +312,13 @@ export async function ingestArchiveMatches(
       insertedCount: unseenDbMatches.length,
       duplicateCount,
       archivedCount: archiveResult.appendedCount,
-      archiveFilesWritten: archiveResult.filesWritten,
+      archiveFilesWritten,
       totalMatches: counts.totalMatches,
       sessionsCount: counts.sessionsCount,
       setsCount: counts.setsCount,
+      snapshotsReceived: incomingSnapshots.length,
+      snapshotsArchived: snapshotArchiveResult.appendedCount,
+      tailSettlements,
     };
   } finally {
     if (ownsDb) {
@@ -258,9 +327,42 @@ export async function ingestArchiveMatches(
   }
 }
 
+function hasMatchListInPayload(payload: unknown): boolean {
+  if (Array.isArray(payload)) {
+    return true;
+  }
+  if (typeof payload !== "object" || payload === null) {
+    return false;
+  }
+  const record = payload as Record<string, unknown>;
+  if (Array.isArray(record.matches)) {
+    return true;
+  }
+  const pageProps = record.pageProps;
+  if (
+    typeof pageProps === "object" &&
+    pageProps !== null &&
+    Array.isArray((pageProps as Record<string, unknown>).replay_list)
+  ) {
+    return true;
+  }
+  const props = record.props;
+  if (typeof props === "object" && props !== null) {
+    const nestedPageProps = (props as Record<string, unknown>).pageProps;
+    if (
+      typeof nestedPageProps === "object" &&
+      nestedPageProps !== null &&
+      Array.isArray((nestedPageProps as Record<string, unknown>).replay_list)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Normalizes a raw Buckler payload (array, `{ matches }`, or Next.js `replay_list`) and
- * ingests all valid ranked matches atomically. Rejects the batch if any match fails validation.
+ * Normalizes a raw Buckler payload (array, `{ matches }`, Next.js `replay_list`, and/or
+ * `/play` `playSnapshot`) and ingests all valid ranked matches and rating snapshots atomically.
  */
 export async function ingestBucklerPayload(
   payload: unknown,
@@ -270,12 +372,32 @@ export async function ingestBucklerPayload(
   const phases = options.phases ?? (await loadPhaseDefinitions(phasesConfigPath));
   const trackedCfnId = options.trackedCfnId ?? DEFAULT_CFN_ID;
 
-  const normalized = normalizeBucklerPayload(payload, {
-    phases,
-    trackedCfnId,
-    rawSource: options.rawSource ?? "buckler-ext",
-    ingestedAt: options.ingestedAt,
-  });
+  const rawPlaySnapshot = extractPlaySnapshotFromPayload(payload);
+  const normalizedPlay =
+    rawPlaySnapshot !== null
+      ? normalizePlaySnapshot(rawPlaySnapshot, {
+          phases,
+          trackedCfnId,
+          defaultCapturedAt: options.ingestedAt,
+        })
+      : null;
+
+  const hasMatches = hasMatchListInPayload(payload);
+  const normalized =
+    hasMatches || normalizedPlay === null
+      ? normalizeBucklerPayload(payload, {
+          phases,
+          trackedCfnId,
+          rawSource: options.rawSource ?? "buckler-ext",
+          ingestedAt: options.ingestedAt,
+        })
+      : {
+          receivedCount: 0,
+          matches: [] as ArchiveMatch[],
+          skippedNonRanked: 0,
+          skippedOtherPlayer: 0,
+          errors: [] as NormalizationItemError[],
+        };
 
   if (normalized.errors.length > 0) {
     const first = normalized.errors[0];
@@ -285,10 +407,16 @@ export async function ingestBucklerPayload(
     );
   }
 
+  const combinedSnapshots = [
+    ...(options.additionalSnapshots ?? []),
+    ...(normalizedPlay?.snapshots ?? []),
+  ];
+
   const result = await ingestArchiveMatches(normalized.matches, {
     ...options,
     phases,
     trackedCfnId,
+    additionalSnapshots: combinedSnapshots,
   });
 
   return {
@@ -329,6 +457,7 @@ export interface IngestInboxFileOutcome {
   insertedCount: number;
   duplicateCount: number;
   archivedCount: number;
+  snapshotsArchived?: number;
   fileSignature?: string;
   movedTo?: string;
   error?: string;
@@ -343,6 +472,7 @@ export interface IngestInboxResult {
   insertedCount: number;
   duplicateCount: number;
   archivedCount: number;
+  snapshotsArchived: number;
   outcomes: IngestInboxFileOutcome[];
 }
 
@@ -387,6 +517,7 @@ export async function ingestInbox(options: IngestInboxOptions = {}): Promise<Ing
         insertedCount: 0,
         duplicateCount: 0,
         archivedCount: 0,
+        snapshotsArchived: 0,
         outcomes: [],
       };
     }
@@ -409,6 +540,7 @@ export async function ingestInbox(options: IngestInboxOptions = {}): Promise<Ing
   let insertedCount = 0;
   let duplicateCount = 0;
   let archivedCount = 0;
+  let snapshotsArchived = 0;
 
   const archiveDir = options.archiveDir ?? DEFAULT_ARCHIVE_DIR;
   let knownArchiveIds = options.knownArchiveIds;
@@ -437,12 +569,14 @@ export async function ingestInbox(options: IngestInboxOptions = {}): Promise<Ing
       insertedCount += res.insertedCount;
       duplicateCount += res.duplicateCount;
       archivedCount += res.archivedCount;
+      snapshotsArchived += res.snapshotsArchived;
       outcomes.push({
         filePath,
         ok: true,
         insertedCount: res.insertedCount,
         duplicateCount: res.duplicateCount,
         archivedCount: res.archivedCount,
+        snapshotsArchived: res.snapshotsArchived,
         fileSignature,
         ...(movedTo !== undefined ? { movedTo } : {}),
       });
@@ -475,6 +609,7 @@ export async function ingestInbox(options: IngestInboxOptions = {}): Promise<Ing
     insertedCount,
     duplicateCount,
     archivedCount,
+    snapshotsArchived,
     outcomes,
   };
 }

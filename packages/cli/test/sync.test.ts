@@ -398,4 +398,42 @@ describe("sf6 sync --push automation", () => {
     expect(retryRes.git.pushed).toBe(true);
     expect(retryRes.git.commitSha).toBeTruthy();
   });
+
+  test("runSyncPipeline({ push: true }) stages and commits data/archive/rating_snapshots.jsonl when present", async () => {
+    const env = await createTempSyncRepo();
+    await Bun.write(
+      join(env.inboxDir, "batch.json"),
+      JSON.stringify(makeRawBucklerBatch("SYNC_SNAP_1", 1796545862)),
+    );
+    await Bun.write(
+      join(env.archiveDir, "rating_snapshots.jsonl"),
+      `${JSON.stringify({
+        v: 1,
+        captured_at: 1796545900,
+        phase_id: 14,
+        my_cfn_id: DEFAULT_CFN_ID,
+        my_char_id: "ryu",
+        master_rating: 1253,
+        master_rating_ranking: 531524,
+        league_point: 35172,
+        league_rank: 36,
+        raw_source: "buckler-play",
+      })}\n`,
+    );
+
+    const res = await runSyncPipeline({
+      push: true,
+      repoDir: env.repoDir,
+      inboxDir: env.inboxDir,
+      dbPath: env.dbPath,
+      archiveDir: env.archiveDir,
+      exportDir: env.exportDir,
+      phasesConfigPath: env.phasesConfigPath,
+      notesPath: env.notesPath,
+    });
+
+    expect(res.git.committed).toBe(true);
+    expect(res.git.pushed).toBe(true);
+    expect(res.git.stagedFiles).toContain("data/archive/rating_snapshots.jsonl");
+  });
 });

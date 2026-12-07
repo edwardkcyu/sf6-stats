@@ -9,9 +9,11 @@ import {
   DEFAULT_MAIN_CHAR,
   DEFAULT_MAIN_CHAR_ID,
   MATCH_RESULT,
+  PlaySnapshotPayloadSchema,
   PrivateNotesSchema,
   RANK_CODE,
   RANK_CODE_LABELS,
+  RatingSnapshotSchema,
   SLUG_TO_CHARACTER_ID,
   controlTypeFromBucklerInput,
   getCharacterIdBySlug,
@@ -395,5 +397,61 @@ describe("PrivateNotesSchema", () => {
         },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("RatingSnapshotSchema & PlaySnapshotPayloadSchema", () => {
+  test("accepts valid live Ryu snapshot and rejects private keys or unranked sentinels", () => {
+    const valid = {
+      v: 1,
+      captured_at: 1796597000,
+      phase_id: 14,
+      my_cfn_id: 1155748759,
+      my_char_id: "ryu",
+      master_rating: 1253,
+      master_rating_ranking: 531524,
+      league_point: 35172,
+      league_rank: 36,
+      season_id: 4,
+      raw_source: "buckler-play",
+    } as const;
+    expect(RatingSnapshotSchema.parse(valid)).toEqual(valid);
+    expect(RatingSnapshotSchema.safeParse({ ...valid, notes: "private" }).success).toBe(false);
+    expect(
+      RatingSnapshotSchema.safeParse({
+        ...valid,
+        master_rating: 0,
+        master_rating_ranking: 0,
+        league_point: null,
+        league_rank: 0,
+      }).success,
+    ).toBe(false);
+  });
+
+  test("PlaySnapshotPayloadSchema strips extra Capcom cosmetic fields", () => {
+    const parsed = PlaySnapshotPayloadSchema.parse({
+      capturedAt: "2026-12-07T00:00:00Z",
+      cfnId: 1155748759,
+      seasonId: 4,
+      characters: [
+        {
+          character_id: 1,
+          character_tool_name: "ryu",
+          character_name: "Ryu",
+          character_alpha: "RYU",
+          character_sort: 12,
+          is_played: true,
+          league_info: {
+            league_point: 35172,
+            league_rank: 36,
+            master_league: 36,
+            master_rating: 1253,
+            master_rating_ranking: 531524,
+          },
+        },
+      ],
+    });
+    expect(parsed.characters).toHaveLength(1);
+    expect(parsed.characters[0]?.league_info.master_rating).toBe(1253);
   });
 });

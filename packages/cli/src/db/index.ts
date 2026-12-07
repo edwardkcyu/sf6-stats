@@ -14,16 +14,22 @@ export {
 
 export {
   DEFAULT_ARCHIVE_DIR,
+  RATING_SNAPSHOTS_FILENAME,
   appendMatchesToArchive,
+  appendRatingSnapshots,
   getPhaseArchiveFilename,
   getPhaseArchivePath,
+  getRatingSnapshotsPath,
   listArchiveFiles,
   readArchiveMatches,
   readArchiveReplayIds,
+  readRatingSnapshots,
   streamArchiveDirectory,
   streamArchiveFile,
   type AppendArchiveOptions,
   type AppendArchiveResult,
+  type AppendRatingSnapshotsOptions,
+  type AppendRatingSnapshotsResult,
   type StreamArchiveOptions,
 } from "./archive";
 

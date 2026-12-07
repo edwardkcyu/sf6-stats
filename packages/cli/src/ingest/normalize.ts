@@ -1,11 +1,16 @@
 import {
   ArchiveMatchSchema,
+  BUCKLER_UNRANKED_LEAGUE_RANK,
   BucklerRawMatchSchema,
   DEFAULT_CFN_ID,
+  LEGEND_MAX_RANKING,
   MATCH_RESULT,
+  PlaySnapshotPayloadSchema,
   RANK_CODE,
+  RatingSnapshotSchema,
   controlTypeFromBucklerInput,
   isMasterRankCode,
+  isSyntheticBucklerCharacterId,
   resolveCharacterSlug,
   resolveMasterRankCode,
   resolvePhaseForTimestamp,
@@ -14,8 +19,10 @@ import {
   type BucklerRawMatch,
   type MatchResult,
   type PhaseDefinition,
+  type PlaySnapshotPayload,
   type PlayerSide,
   type RankedControlType,
+  type RatingSnapshot,
   type RawSource,
   type RoundFinishTag,
 } from "@sf6-stats/shared";
@@ -424,5 +431,194 @@ export function normalizeBucklerPayload(
     skippedNonRanked,
     skippedOtherPlayer,
     errors,
+  };
+}
+
+/** Options controlling `normalizePlaySnapshot`. */
+export interface NormalizePlaySnapshotOptions {
+  phases: readonly PhaseDefinition[];
+  trackedCfnId?: number;
+  defaultCapturedAt?: number;
+}
+
+/** Result of normalizing a Buckler `/play` per-character rating snapshot. */
+export interface NormalizePlaySnapshotResult {
+  snapshots: RatingSnapshot[];
+  skippedUnranked: number;
+  skippedSynthetic: number;
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parseCapturedAtSeconds(value: number | string | undefined, fallbackSec: number): number {
+  if (typeof value === "number") {
+    if (!Number.isInteger(value) || value < 0) {
+      throw new NormalizationError(
+        "schema_validation",
+        `Invalid capturedAt unix timestamp: ${value}`,
+      );
+    }
+    return value;
+  }
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms) || ms < 0) {
+      throw new NormalizationError(
+        "schema_validation",
+        `Invalid capturedAt ISO timestamp: ${value}`,
+      );
+    }
+    return Math.floor(ms / 1000);
+  }
+  return fallbackSec;
+}
+
+/**
+ * Extracts a normalized or raw Buckler `/play` snapshot from:
+ * - Capture batch `{ playSnapshot: { ... } }`
+ * - Direct `{ capturedAt, characters: [...] }`
+ * - Next.js `_next/data/.../play.json` `{ pageProps: { play: { character_league_infos, ... } } }`
+ * - Full `__NEXT_DATA__` `{ props: { pageProps: { play: { character_league_infos, ... } } } }`
+ */
+export function extractPlaySnapshotFromPayload(payload: unknown): unknown | null {
+  const root = asPlainObject(payload);
+  if (root === null) {
+    return null;
+  }
+
+  if (root.playSnapshot !== undefined && root.playSnapshot !== null) {
+    return root.playSnapshot;
+  }
+
+  if (Array.isArray(root.characters)) {
+    return root;
+  }
+
+  const pageProps = asPlainObject(root.pageProps) ?? asPlainObject(asPlainObject(root.props)?.pageProps);
+  if (pageProps !== null) {
+    const play = asPlainObject(pageProps.play);
+    if (play !== null && Array.isArray(play.character_league_infos)) {
+      const rawSid = pageProps.sid;
+      const numericSid = typeof rawSid === "string" ? Number(rawSid) : rawSid;
+      const cfnId =
+        typeof numericSid === "number" && Number.isInteger(numericSid) && numericSid > 0
+          ? numericSid
+          : undefined;
+      const seasonId =
+        typeof play.current_season_id === "number" && Number.isInteger(play.current_season_id)
+          ? play.current_season_id
+          : undefined;
+      const capturedAt =
+        typeof root.capturedAt === "number" || typeof root.capturedAt === "string"
+          ? root.capturedAt
+          : Math.floor(Date.now() / 1000);
+
+      return {
+        capturedAt,
+        ...(cfnId !== undefined ? { cfnId } : {}),
+        ...(seasonId !== undefined ? { seasonId } : {}),
+        characters: play.character_league_infos,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Normalizes a Buckler `/play` per-character league snapshot into canonical `RatingSnapshot[]`
+ * records, filtering out synthetic roster entries (`253`/`254`), unranked sentinels
+ * (`league_point: -1`, `league_rank: 39`, `master_rating: 0`), and enforcing Legend (`1..500`)
+ * ranking semantics.
+ */
+export function normalizePlaySnapshot(
+  rawInput: unknown,
+  options: NormalizePlaySnapshotOptions,
+): NormalizePlaySnapshotResult {
+  let parsed: PlaySnapshotPayload;
+  try {
+    parsed = PlaySnapshotPayloadSchema.parse(rawInput);
+  } catch (error) {
+    const message = formatValidationError(error);
+    throw new NormalizationError("schema_validation", `Invalid playSnapshot: ${message}`, {
+      cause: error,
+    });
+  }
+
+  const fallbackSec = options.defaultCapturedAt ?? Math.floor(Date.now() / 1000);
+  const capturedAt = parseCapturedAtSeconds(parsed.capturedAt, fallbackSec);
+  const phase = resolvePhaseForTimestamp(options.phases, capturedAt);
+  if (phase === null) {
+    throw new NormalizationError(
+      "unknown_phase",
+      `Play snapshot timestamp ${capturedAt} does not fall within any configured phase`,
+    );
+  }
+
+  const myCfnId = parsed.cfnId ?? options.trackedCfnId ?? DEFAULT_CFN_ID;
+  const snapshots: RatingSnapshot[] = [];
+  let skippedUnranked = 0;
+  let skippedSynthetic = 0;
+
+  for (const item of parsed.characters) {
+    if (isSyntheticBucklerCharacterId(item.character_id)) {
+      skippedSynthetic += 1;
+      continue;
+    }
+
+    const info = item.league_info;
+    if (info.master_rating <= 0 && info.league_point < 0) {
+      skippedUnranked += 1;
+      continue;
+    }
+
+    const myCharId = resolveCharacterSlug(item.character_id, item.character_tool_name);
+    const ranking = info.master_rating_ranking ?? 0;
+    const isLegend =
+      (ranking > 0 && ranking <= LEGEND_MAX_RANKING) || info.master_league === RANK_CODE.LEGEND;
+
+    let leagueRank: number;
+    if (info.master_rating > 0) {
+      if (isLegend) {
+        leagueRank = RANK_CODE.LEGEND;
+      } else if (info.master_league !== undefined && isMasterRankCode(info.master_league)) {
+        leagueRank = info.master_league;
+      } else {
+        leagueRank = resolveMasterRankCode(info.master_rating, false);
+      }
+    } else {
+      leagueRank =
+        info.league_rank === BUCKLER_UNRANKED_LEAGUE_RANK ? RANK_CODE.UNRANKED : info.league_rank;
+    }
+
+    const leaguePoint = info.league_point >= 0 ? info.league_point : null;
+
+    snapshots.push(
+      RatingSnapshotSchema.parse({
+        v: 1,
+        captured_at: capturedAt,
+        phase_id: phase.phaseId,
+        my_cfn_id: myCfnId,
+        my_char_id: myCharId,
+        master_rating: info.master_rating,
+        master_rating_ranking: ranking,
+        league_point: leaguePoint,
+        league_rank: leagueRank,
+        ...(parsed.seasonId !== undefined && parsed.seasonId !== null
+          ? { season_id: parsed.seasonId }
+          : {}),
+        raw_source: "buckler-play",
+      }),
+    );
+  }
+
+  return {
+    snapshots,
+    skippedUnranked,
+    skippedSynthetic,
   };
 }

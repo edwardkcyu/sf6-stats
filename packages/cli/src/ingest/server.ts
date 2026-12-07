@@ -19,6 +19,7 @@ import {
   openDatabase,
   readArchiveMatches,
   readArchiveReplayIds,
+  readRatingSnapshots,
   seedPhases,
 } from "../db";
 import { reconstructDatabase } from "../engine";
@@ -254,11 +255,15 @@ export async function startIngestServer(
     // Hydrate cold DB once on startup if archive/*.jsonl already exists.
     if (getKnownReplayIds(db).size === 0) {
       if (archiveFiles.length > 0) {
-        const archiveMatches = await readArchiveMatches(archiveDir);
-        if (archiveMatches.length > 0) {
+        const [archiveMatches, archiveSnapshots] = await Promise.all([
+          readArchiveMatches(archiveDir),
+          readRatingSnapshots(archiveDir),
+        ]);
+        if (archiveMatches.length > 0 || archiveSnapshots.length > 0) {
           const privateNotes = await loadPrivateNotes(notesPath);
           reconstructDatabase(db, {
             additionalMatches: archiveMatches,
+            additionalSnapshots: archiveSnapshots,
             trackedCfnId,
             primaryCharId,
           });

@@ -18,6 +18,7 @@ import {
   loadPrivateNotes,
   openDatabase,
   readArchiveMatches,
+  readRatingSnapshots,
   seedPhases,
   type ApplyPrivateNotesResult,
 } from "../db";
@@ -49,6 +50,7 @@ export interface RebuildResult {
   sessionsInserted: number;
   setsInserted: number;
   matchesInserted: number;
+  snapshotsInserted: number;
   notesApplied: ApplyPrivateNotesResult;
   reconciledSessionNotes: Record<string, string>;
   unmatchedSessionNotes: string[];
@@ -326,15 +328,17 @@ async function prepareRebuildData(params: {
   reconstructed: ReconstructedState;
   reconciliation: ReturnType<typeof reconcileSessionNotes>;
 }> {
-  const [rawPhases, privateNotes, archiveMatches] = await Promise.all([
+  const [rawPhases, privateNotes, archiveMatches, archiveSnapshots] = await Promise.all([
     loadPhaseDefinitions(params.phasesConfigPath),
     loadPrivateNotes(params.notesPath),
     readArchiveMatches(params.archiveDir),
+    readRatingSnapshots(params.archiveDir),
   ]);
   const phases = validatePhaseDefinitions(rawPhases);
   const reconstructed = reconstructMatches(archiveMatches, {
     trackedCfnId: params.trackedCfnId,
     primaryCharId: params.primaryCharId,
+    ratingSnapshots: archiveSnapshots,
   });
   const reconciliation = reconcileSessionNotes(
     privateNotes,
@@ -582,6 +586,7 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
   let sessionsInserted = 0;
   let setsInserted = 0;
   let matchesInserted = 0;
+  let snapshotsInserted = 0;
   let reconciledSessionNotes: Record<string, string> = {};
   let unmatchedSessionNotes: string[] = [];
 
@@ -597,6 +602,7 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     sessionsInserted = prepared.reconstructed.sessions.length;
     setsInserted = prepared.reconstructed.sets.length;
     matchesInserted = prepared.reconstructed.enrichedMatches.length;
+    snapshotsInserted = prepared.reconstructed.ratingSnapshots.length;
     reconciledSessionNotes = prepared.reconciliation.reconciledSessionNotes;
     unmatchedSessionNotes = prepared.reconciliation.unmatchedSessionNotes;
 
@@ -654,6 +660,7 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
       sessionsInserted = prepared.reconstructed.sessions.length;
       setsInserted = prepared.reconstructed.sets.length;
       matchesInserted = prepared.reconstructed.enrichedMatches.length;
+      snapshotsInserted = prepared.reconstructed.ratingSnapshots.length;
       reconciledSessionNotes = prepared.reconciliation.reconciledSessionNotes;
       unmatchedSessionNotes = prepared.reconciliation.unmatchedSessionNotes;
 
@@ -717,6 +724,7 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     sessionsInserted,
     setsInserted,
     matchesInserted,
+    snapshotsInserted,
     notesApplied,
     reconciledSessionNotes,
     unmatchedSessionNotes,
@@ -778,7 +786,7 @@ export async function runRebuildCommand(args: readonly string[]): Promise<number
     console.log(
       [
         `Rebuilt ${result.dbPath} in ${result.durationMs.toFixed(1)} ms (${sizeMb} MB)`,
-        `Phases: ${result.phasesSeeded} | Players: ${result.playersInserted} | Sessions: ${result.sessionsInserted} | Sets: ${result.setsInserted} | Matches: ${result.matchesInserted}`,
+        `Phases: ${result.phasesSeeded} | Players: ${result.playersInserted} | Sessions: ${result.sessionsInserted} | Sets: ${result.setsInserted} | Matches: ${result.matchesInserted} | Snapshots: ${result.snapshotsInserted}`,
         `Private notes merged -> players: ${result.notesApplied.playersUpdated}, sessions: ${result.notesApplied.sessionsUpdated}, matches: ${result.notesApplied.matchesUpdated}`,
       ].join("\n"),
     );

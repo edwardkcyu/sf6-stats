@@ -3,14 +3,16 @@ import type { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import type { ArchiveMatch } from "@sf6-stats/shared";
+import type { ArchiveMatch, RatingSnapshot } from "@sf6-stats/shared";
 import {
   appendMatchesToArchive,
+  appendRatingSnapshots,
   applyPrivateNotesToDatabase,
   getIndexNames,
   getKnownReplayIds,
   getPhaseArchiveFilename,
   getPhaseArchivePath,
+  getRatingSnapshotsPath,
   getTableNames,
   hasReplayId,
   listArchiveFiles,
@@ -19,6 +21,7 @@ import {
   openDatabase,
   readArchiveMatches,
   readArchiveReplayIds,
+  readRatingSnapshots,
   seedPhases,
   streamArchiveDirectory,
 } from "../src/db";
@@ -159,13 +162,21 @@ describe("PR #3 bun:sqlite WAL client & schema", () => {
       expect(foreignKeys?.foreign_keys).toBe(1);
       expect(tempStore?.temp_store).toBe(2);
 
-      expect(getTableNames(db)).toEqual(["matches", "phases", "players", "sessions", "sets"]);
+      expect(getTableNames(db)).toEqual([
+        "matches",
+        "phases",
+        "players",
+        "rating_snapshots",
+        "sessions",
+        "sets",
+      ]);
       expect(getIndexNames(db)).toEqual([
         "idx_matches_char_phase_time",
         "idx_matches_matchup",
         "idx_matches_opp_cfn",
         "idx_matches_session",
         "idx_matches_side",
+        "idx_rating_snapshots_lookup",
         "idx_sets_matchup",
       ]);
     } finally {
@@ -513,5 +524,72 @@ describe("PR #3 private notes overlay", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe("rating_snapshots.jsonl archive", () => {
+  function buildSnapshot(overrides: Partial<RatingSnapshot> = {}): RatingSnapshot {
+    return {
+      v: 1,
+      captured_at: 1796545900,
+      phase_id: 14,
+      my_cfn_id: 1155748759,
+      my_char_id: "ryu",
+      master_rating: 1253,
+      master_rating_ranking: 531524,
+      league_point: 35172,
+      league_rank: 36,
+      raw_source: "buckler-play",
+      ...overrides,
+    };
+  }
+
+  test("deduplicates unchanged ratings, re-records after a newer match, and handles trailing newlines", async () => {
+    const archiveDir = await makeTempDir();
+    expect(await readRatingSnapshots(archiveDir)).toEqual([]);
+
+    const first = await appendRatingSnapshots([buildSnapshot()], { archiveDir });
+    expect(first.appendedCount).toBe(1);
+    expect(first.filePath).toBe(getRatingSnapshotsPath(archiveDir));
+
+    // Unchanged rating without a newer match is skipped
+    const unchanged = await appendRatingSnapshots(
+      [buildSnapshot({ captured_at: 1796545960 })],
+      {
+        archiveDir,
+        latestMatchAtByStream: new Map([["1155748759:14:ryu", 1796545862]]),
+      },
+    );
+    expect(unchanged.appendedCount).toBe(0);
+    expect(unchanged.skippedCount).toBe(1);
+
+    // Same rating AFTER a newer match (e.g. win+loss netting 0) IS recorded
+    const afterNewMatch = await appendRatingSnapshots(
+      [buildSnapshot({ captured_at: 1796546500 })],
+      {
+        archiveDir,
+        latestMatchAtByStream: new Map([["1155748759:14:ryu", 1796546400]]),
+      },
+    );
+    expect(afterNewMatch.appendedCount).toBe(1);
+
+    // Changed rating IS recorded even without newline at EOF
+    const targetPath = getRatingSnapshotsPath(archiveDir);
+    const currentText = await Bun.file(targetPath).text();
+    await Bun.write(targetPath, currentText.replace(/\n$/, ""));
+    const changed = await appendRatingSnapshots(
+      [buildSnapshot({ captured_at: 1796547000, master_rating: 1262 })],
+      { archiveDir },
+    );
+    expect(changed.appendedCount).toBe(1);
+
+    const all = await readRatingSnapshots(archiveDir);
+    expect(all.map((s) => s.master_rating)).toEqual([1253, 1253, 1262]);
+  });
+
+  test("throws contextual error on malformed rating_snapshots.jsonl line", async () => {
+    const archiveDir = await makeTempDir();
+    await Bun.write(getRatingSnapshotsPath(archiveDir), '{"v":1}\n');
+    await expect(readRatingSnapshots(archiveDir)).rejects.toThrow(/rating_snapshots\.jsonl:1/);
   });
 });

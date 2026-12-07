@@ -15,16 +15,20 @@ import {
   loadPhaseDefinitions,
   openDatabase,
   readArchiveMatches,
+  readRatingSnapshots,
 } from "../src/db";
+import { rebuildDatabase } from "../src/commands/rebuild";
 import {
   MAX_INGEST_BODY_BYTES,
   NormalizationError,
   decodeRoundResults,
   extractBucklerRawMatches,
+  extractPlaySnapshotFromPayload,
   ingestBucklerPayload,
   ingestInbox,
   normalizeBucklerMatch,
   normalizeBucklerPayload,
+  normalizePlaySnapshot,
   startIngestServer,
   watchInbox,
 } from "../src/ingest";
@@ -726,5 +730,202 @@ describe("Manual sf6 log & CLI dispatch", () => {
 
     const helpExit = await runCli(["--help"]);
     expect(helpExit).toBe(0);
+  });
+});
+
+describe("Buckler /play snapshot normalization, ingest, and rebuild", () => {
+  test("normalizes live /play.json quirks (sentinels, Random 254, aliases, Legend <= 500)", () => {
+    const rawPlayJson = {
+      capturedAt: 1796545900,
+      pageProps: {
+        sid: "1155748759",
+        play: {
+          current_season_id: 4,
+          character_league_infos: [
+            {
+              character_id: 1,
+              character_tool_name: "ryu",
+              is_played: true,
+              league_info: {
+                league_point: 35172,
+                league_rank: 36,
+                master_league: 36,
+                master_rating: 1253,
+                master_rating_ranking: 531524,
+              },
+            },
+            {
+              character_id: 22,
+              character_tool_name: "gouki",
+              is_played: true,
+              league_info: {
+                league_point: -1,
+                league_rank: 39,
+                master_league: 0,
+                master_rating: 0,
+                master_rating_ranking: 0,
+              },
+            },
+            {
+              character_id: 26,
+              character_tool_name: "vega",
+              is_played: true,
+              league_info: {
+                league_point: 41000,
+                league_rank: 39,
+                master_league: 40,
+                master_rating: 2150,
+                master_rating_ranking: 120,
+              },
+            },
+            {
+              character_id: 254,
+              character_tool_name: "random",
+              is_played: false,
+              league_info: {
+                league_point: -1,
+                league_rank: 39,
+                master_league: 0,
+                master_rating: 0,
+                master_rating_ranking: 0,
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const extracted = extractPlaySnapshotFromPayload(rawPlayJson);
+    expect(extracted).not.toBeNull();
+    const res = normalizePlaySnapshot(extracted, { phases: TEST_PHASES });
+    expect(res.skippedSynthetic).toBe(1);
+    expect(res.skippedUnranked).toBe(1);
+    expect(res.snapshots).toHaveLength(2);
+
+    const ryu = res.snapshots.find((s) => s.my_char_id === "ryu")!;
+    expect(ryu.master_rating).toBe(1253);
+    expect(ryu.master_rating_ranking).toBe(531524);
+    expect(ryu.league_rank).toBe(RANK_CODE.MASTER); // NOT Legend despite ranking > 0
+
+    const bison = res.snapshots.find((s) => s.my_char_id === "bison")!;
+    expect(bison.league_rank).toBe(RANK_CODE.LEGEND); // ranking 120 <= 500
+    expect(bison.season_id).toBe(4);
+  });
+
+  test("ingests { matches: [], playSnapshot } via POST /ingest and preserves settlement across sf6 rebuild", async () => {
+    const dir = await makeTempDir();
+    const dbPath = join(dir, "sf6_stats.db");
+    const archiveDir = join(dir, "archive");
+    const phasesPath = join(dir, "phases.json");
+    const notesPath = join(dir, "notes.json");
+    await Bun.write(phasesPath, JSON.stringify(TEST_PHASES));
+
+    const server = await startIngestServer({
+      port: 0,
+      dbPath,
+      archiveDir,
+      phasesConfigPath: phasesPath,
+      notesPath,
+    });
+
+    try {
+      // 1. Ingest a pre-match win (1244 vs 1302 Jamie -> expected +9)
+      const matchRes = await fetch(`${server.url}/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          matches: [
+            {
+              replay_id: "SJSCX8Y6B",
+              replay_battle_type: 1,
+              uploaded_at: 1796545862,
+              player1_info: {
+                player: { short_id: DEFAULT_CFN_ID, fighter_id: "EdRyu" },
+                character_id: 1,
+                character_tool_name: "ryu",
+                battle_input_type: 0,
+                master_rating: 1244,
+                master_rating_ranking: 0,
+                league_point: 34500,
+                league_rank: 36,
+                round_results: [1, 1],
+              },
+              player2_info: {
+                player: { short_id: 2147146972, fighter_id: "JamieOpp" },
+                character_id: 21,
+                character_tool_name: "jamie",
+                battle_input_type: 0,
+                master_rating: 1302,
+                master_rating_ranking: 0,
+                league_point: 59000,
+                league_rank: 36,
+                round_results: [0, 0],
+              },
+            },
+          ],
+        }),
+      });
+      expect(matchRes.status).toBe(200);
+
+      // 2. Follow up with a playSnapshot-only POST (matches: [])
+      const snapRes = await fetch(`${server.url}/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          matches: [],
+          playSnapshot: {
+            capturedAt: 1796545900,
+            cfnId: DEFAULT_CFN_ID,
+            seasonId: 4,
+            characters: [
+              {
+                character_id: 1,
+                character_tool_name: "ryu",
+                league_info: {
+                  league_point: 35172,
+                  league_rank: 36,
+                  master_league: 36,
+                  master_rating: 1253,
+                  master_rating_ranking: 531524,
+                },
+              },
+            ],
+          },
+        }),
+      });
+      expect(snapRes.status).toBe(200);
+      const snapBody = (await snapRes.json()) as {
+        snapshotsArchived: number;
+        tailSettlements: Array<{ status: string; delta?: number }>;
+      };
+      expect(snapBody.snapshotsArchived).toBe(1);
+      expect(snapBody.tailSettlements[0]?.status).toBe("settled");
+      expect(snapBody.tailSettlements[0]?.delta).toBe(9);
+      expect(await readRatingSnapshots(archiveDir)).toHaveLength(1);
+    } finally {
+      await server.stop();
+    }
+
+    // 3. Rebuild from scratch and verify settled MR survives deterministically
+    const rebuiltDbPath = join(dir, "rebuilt.db");
+    const rebuildRes = await rebuildDatabase({
+      dbPath: rebuiltDbPath,
+      archiveDir,
+      phasesConfigPath: phasesPath,
+      notesPath,
+    });
+    expect(rebuildRes.snapshotsInserted).toBe(1);
+
+    const rebuiltDb = openDatabase({ path: rebuiltDbPath, applySchema: false });
+    try {
+      const row = rebuiltDb
+        .query<{ my_mr_before: number; my_mr_after: number; mr_delta: number }, []>(
+          "SELECT my_mr_before, my_mr_after, mr_delta FROM matches WHERE replay_id = 'SJSCX8Y6B'",
+        )
+        .get();
+      expect(row).toEqual({ my_mr_before: 1244, my_mr_after: 1253, mr_delta: 9 });
+    } finally {
+      rebuiltDb.close();
+    }
   });
 });

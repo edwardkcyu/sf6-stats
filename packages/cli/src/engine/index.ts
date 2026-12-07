@@ -6,6 +6,8 @@ export {
   type PhaseWatermark,
   type RatingAnomaly,
   type RatingSnapshotTiming,
+  type TailSettlementDiagnostic,
+  type TailSettlementRejectionReason,
 } from "./ratings";
 
 export {

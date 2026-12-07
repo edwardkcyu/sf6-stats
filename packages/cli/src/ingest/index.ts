@@ -4,13 +4,17 @@ export {
   NormalizationError,
   decodeRoundResults,
   extractBucklerRawMatches,
+  extractPlaySnapshotFromPayload,
   normalizeBucklerMatch,
   normalizeBucklerPayload,
+  normalizePlaySnapshot,
   type DecodedRoundResults,
   type NormalizationErrorCode,
   type NormalizationItemError,
   type NormalizeBucklerMatchOptions,
   type NormalizePayloadResult,
+  type NormalizePlaySnapshotOptions,
+  type NormalizePlaySnapshotResult,
 } from "./normalize";
 
 export {

@@ -118,3 +118,20 @@ CREATE INDEX IF NOT EXISTS idx_matches_side
 
 CREATE INDEX IF NOT EXISTS idx_sets_matchup
     ON sets(my_char_id, phase_id, opp_char_id, opp_control_type, set_outcome);
+
+CREATE TABLE IF NOT EXISTS rating_snapshots (
+    snapshot_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    captured_at           INTEGER NOT NULL,
+    phase_id              INTEGER NOT NULL REFERENCES phases(phase_id),
+    my_cfn_id             INTEGER NOT NULL DEFAULT 1155748759,
+    my_char_id            TEXT NOT NULL,
+    master_rating         INTEGER NOT NULL DEFAULT 0,
+    master_rating_ranking INTEGER NOT NULL DEFAULT 0,
+    league_point          INTEGER,
+    league_rank           INTEGER NOT NULL DEFAULT 0,
+    season_id             INTEGER,
+    raw_source            TEXT NOT NULL DEFAULT 'buckler-play'
+);
+
+CREATE INDEX IF NOT EXISTS idx_rating_snapshots_lookup
+    ON rating_snapshots(my_cfn_id, my_char_id, phase_id, captured_at DESC);

@@ -1,10 +1,12 @@
 import {
   DEFAULT_CFN_ID,
   DEFAULT_MAIN_CHAR,
+  MATCH_RESULT,
   estimatedMrDelta,
   isAnomalousMrDelta,
   type ArchiveMatch,
   type MatchResult,
+  type RatingSnapshot,
 } from "@sf6-stats/shared";
 
 /**
@@ -47,12 +49,36 @@ export interface RatingAnomaly {
   expectedDelta: number;
 }
 
+/** Reason a tail-match MR settlement candidate was rejected by the validation gate. */
+export type TailSettlementRejectionReason =
+  | "stale"
+  | "elo_mismatch"
+  | "phase_mismatch"
+  | "unmatched_regime"
+  | "before_match";
+
+/** Diagnostic record emitted when evaluating a rating snapshot against a stream's tail match. */
+export interface TailSettlementDiagnostic {
+  replayId: string;
+  phaseId: number;
+  myCfnId: number;
+  myCharId: string;
+  snapshotCapturedAt: number;
+  snapshotMr: number;
+  myMrBefore: number | null;
+  status: "settled" | "rejected";
+  reason?: TailSettlementRejectionReason;
+  delta?: number;
+  expectedDelta?: number | null;
+}
+
 /** Options configuring chronological MR/LP delta and phase watermark calculation. */
 export interface ComputeMatchRatingsOptions {
   trackedCfnId?: number;
   primaryCharId?: string;
   snapshotTiming?: RatingSnapshotTiming;
   anomalyTolerance?: number;
+  ratingSnapshots?: readonly RatingSnapshot[];
 }
 
 /** Output of `computeMatchRatings`, index-aligned with `sortedMatches`. */
@@ -60,6 +86,7 @@ export interface ComputeMatchRatingsResult {
   ratings: MatchRatingDelta[];
   phaseWatermarks: PhaseWatermark[];
   anomalies: RatingAnomaly[];
+  tailSettlements: TailSettlementDiagnostic[];
 }
 
 function recordAnomalyIfNeeded(
@@ -111,6 +138,9 @@ export function computeMatchRatings(
 
   const ratings: MatchRatingDelta[] = new Array(sortedMatches.length);
   const anomalies: RatingAnomaly[] = [];
+  const tailSettlements: TailSettlementDiagnostic[] = [];
+  const lastStreamMatchIdx = new Map<string, number>();
+  const lastCharMatchIdx = new Map<string, number>();
 
   if (snapshotTiming === "post-match") {
     const lastPhaseMr = new Map<string, number>();
@@ -120,6 +150,8 @@ export function computeMatchRatings(
       const match = sortedMatches[i]!;
       const charKey = `${match.my_cfn_id}:${match.my_char_id}`;
       const phaseMrKey = `${charKey}:${match.phase_id}`;
+      lastCharMatchIdx.set(charKey, i);
+      lastStreamMatchIdx.set(phaseMrKey, i);
 
       let myMrBefore: number | null = null;
       let myMrAfter: number | null = null;
@@ -165,6 +197,8 @@ export function computeMatchRatings(
       const match = sortedMatches[i]!;
       const charKey = `${match.my_cfn_id}:${match.my_char_id}`;
       const phaseMrKey = `${charKey}:${match.phase_id}`;
+      lastCharMatchIdx.set(charKey, i);
+      lastStreamMatchIdx.set(phaseMrKey, i);
 
       let myMrBefore: number | null = null;
       let myLpBefore: number | null = null;
@@ -212,6 +246,186 @@ export function computeMatchRatings(
         lpDelta: null,
       };
     }
+
+    // 6-part tail-match MR settlement gate using optional /play rating snapshots.
+    if (options.ratingSnapshots !== undefined && options.ratingSnapshots.length > 0) {
+      const snapshotsByChar = new Map<string, RatingSnapshot[]>();
+      for (const s of options.ratingSnapshots) {
+        const charKey = `${s.my_cfn_id}:${s.my_char_id}`;
+        const bucket = snapshotsByChar.get(charKey);
+        if (bucket !== undefined) {
+          bucket.push(s);
+        } else {
+          snapshotsByChar.set(charKey, [s]);
+        }
+      }
+
+      for (const tailIdx of lastStreamMatchIdx.values()) {
+        const tailMatch = sortedMatches[tailIdx]!;
+        const tailRating = ratings[tailIdx]!;
+        if (tailRating.myMrAfter !== null) {
+          continue;
+        }
+
+        const charKey = `${tailMatch.my_cfn_id}:${tailMatch.my_char_id}`;
+        const candidates = snapshotsByChar.get(charKey);
+        if (candidates === undefined || candidates.length === 0) {
+          continue;
+        }
+
+        // Gate 2 & 3: same phase_id and captured_at >= played_at (pick latest matching snapshot).
+        let bestSamePhaseAfter: RatingSnapshot | null = null;
+        let bestSamePhaseBefore: RatingSnapshot | null = null;
+        let bestOtherPhaseAfter: RatingSnapshot | null = null;
+
+        for (const s of candidates) {
+          if (s.phase_id === tailMatch.phase_id) {
+            if (s.captured_at >= tailMatch.played_at) {
+              if (bestSamePhaseAfter === null || s.captured_at >= bestSamePhaseAfter.captured_at) {
+                bestSamePhaseAfter = s;
+              }
+            } else if (
+              bestSamePhaseBefore === null ||
+              s.captured_at >= bestSamePhaseBefore.captured_at
+            ) {
+              bestSamePhaseBefore = s;
+            }
+          } else if (
+            s.captured_at >= tailMatch.played_at &&
+            (bestOtherPhaseAfter === null || s.captured_at >= bestOtherPhaseAfter.captured_at)
+          ) {
+            bestOtherPhaseAfter = s;
+          }
+        }
+
+        if (bestSamePhaseAfter === null) {
+          const isOverallLatestForChar = lastCharMatchIdx.get(charKey) === tailIdx;
+          if (bestOtherPhaseAfter !== null && isOverallLatestForChar) {
+            tailSettlements.push({
+              replayId: tailMatch.replay_id,
+              phaseId: tailMatch.phase_id,
+              myCfnId: tailMatch.my_cfn_id,
+              myCharId: tailMatch.my_char_id,
+              snapshotCapturedAt: bestOtherPhaseAfter.captured_at,
+              snapshotMr: bestOtherPhaseAfter.master_rating,
+              myMrBefore: tailRating.myMrBefore,
+              status: "rejected",
+              reason: "phase_mismatch",
+            });
+          } else if (bestSamePhaseBefore !== null) {
+            tailSettlements.push({
+              replayId: tailMatch.replay_id,
+              phaseId: tailMatch.phase_id,
+              myCfnId: tailMatch.my_cfn_id,
+              myCharId: tailMatch.my_char_id,
+              snapshotCapturedAt: bestSamePhaseBefore.captured_at,
+              snapshotMr: bestSamePhaseBefore.master_rating,
+              myMrBefore: tailRating.myMrBefore,
+              status: "rejected",
+              reason: "before_match",
+            });
+          }
+          continue;
+        }
+
+        const snapshot = bestSamePhaseAfter;
+
+        // Gate 4: matching MR rating regime.
+        if (
+          tailMatch.rating_type !== "MR" ||
+          tailRating.myMrBefore === null ||
+          snapshot.master_rating <= 0
+        ) {
+          if (snapshot.master_rating > 0 || tailMatch.rating_type === "MR") {
+            tailSettlements.push({
+              replayId: tailMatch.replay_id,
+              phaseId: tailMatch.phase_id,
+              myCfnId: tailMatch.my_cfn_id,
+              myCharId: tailMatch.my_char_id,
+              snapshotCapturedAt: snapshot.captured_at,
+              snapshotMr: snapshot.master_rating,
+              myMrBefore: tailRating.myMrBefore,
+              status: "rejected",
+              reason: "unmatched_regime",
+            });
+          }
+          continue;
+        }
+
+        // Gate 5: win/loss/draw direction, stale cache detection, and Elo sanity gate.
+        const delta = snapshot.master_rating - tailRating.myMrBefore;
+        const expectedDelta =
+          tailMatch.opp_mr !== null && tailMatch.opp_mr > 0
+            ? estimatedMrDelta(tailRating.myMrBefore, tailMatch.opp_mr, tailMatch.result)
+            : null;
+
+        if (
+          delta === 0 &&
+          tailMatch.result !== MATCH_RESULT.DRAW &&
+          (expectedDelta === null || expectedDelta !== 0)
+        ) {
+          tailSettlements.push({
+            replayId: tailMatch.replay_id,
+            phaseId: tailMatch.phase_id,
+            myCfnId: tailMatch.my_cfn_id,
+            myCharId: tailMatch.my_char_id,
+            snapshotCapturedAt: snapshot.captured_at,
+            snapshotMr: snapshot.master_rating,
+            myMrBefore: tailRating.myMrBefore,
+            status: "rejected",
+            reason: "stale",
+            delta,
+            expectedDelta,
+          });
+          continue;
+        }
+
+        const directionOk =
+          (tailMatch.result === MATCH_RESULT.WIN && delta >= 0) ||
+          (tailMatch.result === MATCH_RESULT.LOSS && delta <= 0) ||
+          (tailMatch.result === MATCH_RESULT.DRAW && Math.abs(delta) <= anomalyTolerance);
+
+        const eloOk =
+          expectedDelta !== null
+            ? Math.abs(delta - expectedDelta) <= anomalyTolerance
+            : (tailMatch.result === MATCH_RESULT.WIN && delta >= 1 && delta <= 16) ||
+              (tailMatch.result === MATCH_RESULT.LOSS && delta <= -1 && delta >= -16) ||
+              (tailMatch.result === MATCH_RESULT.DRAW && Math.abs(delta) <= anomalyTolerance);
+
+        if (!directionOk || !eloOk) {
+          tailSettlements.push({
+            replayId: tailMatch.replay_id,
+            phaseId: tailMatch.phase_id,
+            myCfnId: tailMatch.my_cfn_id,
+            myCharId: tailMatch.my_char_id,
+            snapshotCapturedAt: snapshot.captured_at,
+            snapshotMr: snapshot.master_rating,
+            myMrBefore: tailRating.myMrBefore,
+            status: "rejected",
+            reason: "elo_mismatch",
+            delta,
+            expectedDelta,
+          });
+          continue;
+        }
+
+        // Gate passed: settle the tail match's post-match MR and delta.
+        tailRating.myMrAfter = snapshot.master_rating;
+        tailRating.mrDelta = delta;
+        tailSettlements.push({
+          replayId: tailMatch.replay_id,
+          phaseId: tailMatch.phase_id,
+          myCfnId: tailMatch.my_cfn_id,
+          myCharId: tailMatch.my_char_id,
+          snapshotCapturedAt: snapshot.captured_at,
+          snapshotMr: snapshot.master_rating,
+          myMrBefore: tailRating.myMrBefore,
+          status: "settled",
+          delta,
+          expectedDelta,
+        });
+      }
+    }
   }
 
   // Compute phase watermarks after rating pass so both snapshot timings produce consistent bounds.
@@ -251,5 +465,6 @@ export function computeMatchRatings(
     ratings,
     phaseWatermarks: Array.from(phaseWatermarks.values()),
     anomalies,
+    tailSettlements,
   };
 }
