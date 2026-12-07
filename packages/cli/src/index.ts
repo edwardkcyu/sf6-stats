@@ -34,7 +34,7 @@ function formatHelp(player: PlayerConfig): string {
     "  bun run sf6 rivals       Look up lifetime & current-phase H2H records by CFN ID",
     "  bun run sf6 export       Export sanitized matches.parquet and summary.json to data/export/",
     "  bun run sf6 export:sheets Export < 1,000-row summary CSVs or push to Google Sheets API",
-    "  bun run sf6 sync         Ingest inbox, export Parquet/summary.json, and optionally --push",
+    "  bun run sf6 sync         Ingest inbox, export Parquet/summary.json, and optionally --push via PR",
     "  bun run sf6 rebuild      Rebuild sf6_stats.db from data/archive/*.jsonl",
     "  bun run sf6 bench:100k   Run 100,000-match synthetic rebuild & query benchmark",
     "  bun run sf6 --version    Print CLI version and configured CFN profile",

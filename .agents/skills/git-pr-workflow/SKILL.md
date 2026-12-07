@@ -8,7 +8,7 @@ description: >-
 
 # Git & PR Workflow (`edwardkcyu/sf6-stats`)
 
-Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alter global `~/.gitconfig` or run `gh auth switch`.
+Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alter global `~/.gitconfig` or run `gh auth switch`. `main` is protected (requires pull requests + 2 required status checks); never push directly to `main`.
 
 ## Steps
 
@@ -30,3 +30,7 @@ Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alte
 6. **Run AI PR Reviews & Triage**:
    - Run the blind subagent review workflow in [pr-review](../pr-review/SKILL.md) **once** when opening the PR to post a structured `P0`/`P1`/`P2` review onto the PR (refresh at most once at the end only if triage fixes materially change runtime behavior or architecture).
    - Monitor CI + CodeRabbit via [coderabbit-triage](../coderabbit-triage/SKILL.md) using the `schedule` timer (`DurationSeconds: 90`), the severity gate, fix-on-fix rule, and hard **2-round auto-fix push budget**, then stop for final human review before merging.
+7. **Data Sync PRs (`sf6 sync --push`)**:
+   - Run `bun run sf6 sync --push` from `main` (or an active sync branch) to ingest `data/inbox/*.json`, rebuild/export `data/export/*`, create a `data-sync-<timestamp>` branch from `main`, push via SSH as `edwardkcyu`, and open/update a PR using `gh auth token --user edwardkcyu`.
+   - Re-running `bun run sf6 sync --push` while on an existing `data-sync-*` branch commits new data updates to that branch and reuses its open PR. After the PR is merged, run `git checkout main && git pull`.
+   - Optional flags: `--base <branch>` (default `main`), `--branch <name>` (custom PR head branch), `--dry-run` (preview allowlisted changes without branching/pushing), and `--direct` (unprotected branches only).

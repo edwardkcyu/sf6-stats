@@ -7,6 +7,7 @@ import { runCli } from "../src";
 import {
   EXPECTED_GIT_EMAIL,
   EXPECTED_GIT_NAME,
+  parseGitHubRepoSlug,
   runSyncCommand,
   runSyncPipeline,
 } from "../src/commands/sync";
@@ -160,6 +161,7 @@ describe("sf6 sync --push automation", () => {
 
     const res = await runSyncPipeline({
       push: true,
+      direct: true,
       repoDir: env.repoDir,
       inboxDir: env.inboxDir,
       dbPath: env.dbPath,
@@ -191,6 +193,7 @@ describe("sf6 sync --push automation", () => {
     // Second run is idempotent with no new changes to commit.
     const second = await runSyncPipeline({
       push: true,
+      direct: true,
       repoDir: env.repoDir,
       inboxDir: env.inboxDir,
       dbPath: env.dbPath,
@@ -308,6 +311,7 @@ describe("sf6 sync --push automation", () => {
     try {
       const res = await runSyncPipeline({
         push: true,
+        direct: true,
         repoDir: env.repoDir,
         inboxDir: env.inboxDir,
         dbPath: env.dbPath,
@@ -336,6 +340,7 @@ describe("sf6 sync --push automation", () => {
     await expect(
       runSyncPipeline({
         push: true,
+        direct: true,
         branch: "other-branch",
         repoDir: env.repoDir,
         inboxDir: env.inboxDir,
@@ -355,6 +360,7 @@ describe("sf6 sync --push automation", () => {
     await expect(
       runSyncPipeline({
         push: true,
+        direct: true,
         repoDir: env.repoDir,
         inboxDir: env.inboxDir,
         dbPath: env.dbPath,
@@ -386,6 +392,7 @@ describe("sf6 sync --push automation", () => {
 
     const retryRes = await runSyncPipeline({
       push: true,
+      direct: true,
       repoDir: env.repoDir,
       inboxDir: env.inboxDir,
       dbPath: env.dbPath,
@@ -423,6 +430,7 @@ describe("sf6 sync --push automation", () => {
 
     const res = await runSyncPipeline({
       push: true,
+      direct: true,
       repoDir: env.repoDir,
       inboxDir: env.inboxDir,
       dbPath: env.dbPath,
@@ -469,5 +477,328 @@ describe("sf6 sync --push automation", () => {
 
     expect(res.rebuiltFromArchive).toBe(true);
     expect(res.export.matchCount).toBe(0);
+  });
+
+  test("PR-first push creates data-sync branch from main, pushes, opens PR, and reuses PR on subsequent syncs", async () => {
+    const env = await createTempSyncRepo();
+    await mkdir(env.inboxDir, { recursive: true });
+    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("PR_SYNC_1")));
+    await Bun.write(
+      join(env.archiveDir, "rating_snapshots.jsonl"),
+      `${JSON.stringify({
+        v: 1,
+        captured_at: 1796545900,
+        phase_id: 14,
+        my_cfn_id: DEFAULT_CFN_ID,
+        my_char_id: "ryu",
+        master_rating: 1253,
+        master_rating_ranking: 531524,
+        league_point: 35172,
+        league_rank: 36,
+        raw_source: "buckler-play",
+      })}\n`,
+    );
+
+    const prCalls: string[][] = [];
+    const mockPrRunner = async (args: readonly string[]) => {
+      prCalls.push([...args]);
+      if (args[1] === "list") {
+        return { exitCode: 0, stdout: "[]", stderr: "" };
+      }
+      if (args[1] === "create") {
+        return { exitCode: 0, stdout: "https://github.com/edwardkcyu/sf6-stats/pull/99\n", stderr: "" };
+      }
+      return { exitCode: 1, stdout: "", stderr: "unexpected gh call" };
+    };
+
+    const fixedNow = new Date("2026-12-07T16:48:00.000Z");
+    const res1 = await runSyncPipeline({
+      push: true,
+      repoDir: env.repoDir,
+      inboxDir: env.inboxDir,
+      dbPath: env.dbPath,
+      archiveDir: env.archiveDir,
+      exportDir: env.exportDir,
+      phasesConfigPath: env.phasesConfigPath,
+      notesPath: env.notesPath,
+      prRunner: mockPrRunner,
+      now: fixedNow,
+    });
+
+    expect(res1.git.prMode).toBe(true);
+    expect(res1.git.baseBranch).toBe("main");
+    expect(res1.git.branch).toBe("data-sync-20261207-164800");
+    expect(res1.git.committed).toBe(true);
+    expect(res1.git.pushed).toBe(true);
+    expect(res1.git.prCreated).toBe(true);
+    expect(res1.git.prUrl).toBe("https://github.com/edwardkcyu/sf6-stats/pull/99");
+    expect(prCalls.map((c) => `${c[0]} ${c[1]}`)).toEqual(["pr list", "pr create"]);
+
+    // main remains at origin/main; head branch has the new commit on remote.
+    const mainHead = await gitExec(["rev-parse", "main"], env.repoDir);
+    const originMainHead = await gitExec(["rev-parse", "origin/main"], env.repoDir);
+    expect(mainHead).toBe(originMainHead);
+    const remoteBranchFiles = await gitExec(
+      ["ls-tree", "-r", "--name-only", "data-sync-20261207-164800"],
+      env.remoteDir,
+    );
+    expect(remoteBranchFiles).toContain("data/archive/phase_14.jsonl");
+    expect(remoteBranchFiles).toContain("data/archive/rating_snapshots.jsonl");
+    expect(remoteBranchFiles).toContain("data/export/matches.parquet");
+    expect(remoteBranchFiles).toContain("data/export/summary.json");
+
+    // Re-running on the same data-sync branch with a new match reuses the open PR.
+    await Bun.write(
+      join(env.inboxDir, "batch2.json"),
+      JSON.stringify(makeRawBucklerBatch("PR_SYNC_2", 1795731000)),
+    );
+    const prCalls2: string[][] = [];
+    const res2 = await runSyncPipeline({
+      push: true,
+      repoDir: env.repoDir,
+      inboxDir: env.inboxDir,
+      dbPath: env.dbPath,
+      archiveDir: env.archiveDir,
+      exportDir: env.exportDir,
+      phasesConfigPath: env.phasesConfigPath,
+      notesPath: env.notesPath,
+      prRunner: async (args) => {
+        prCalls2.push([...args]);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([{ url: "https://github.com/edwardkcyu/sf6-stats/pull/99" }]),
+          stderr: "",
+        };
+      },
+    });
+    expect(res2.git.branch).toBe("data-sync-20261207-164800");
+    expect(res2.git.committed).toBe(true);
+    expect(res2.git.pushed).toBe(true);
+    expect(res2.git.prCreated).toBe(false);
+    expect(res2.git.prUrl).toBe("https://github.com/edwardkcyu/sf6-stats/pull/99");
+    expect(prCalls2).toHaveLength(1);
+    expect(prCalls2[0]![1]).toBe("list");
+  });
+
+  test("PR-first push rescues safe unpushed commit on main, blocks unsafe commits, and skips no-changes/dry-run", async () => {
+    const env = await createTempSyncRepo();
+    await mkdir(env.inboxDir, { recursive: true });
+    await Bun.write(join(env.inboxDir, "seed.json"), JSON.stringify(makeRawBucklerBatch("PR_SEED_0")));
+    await runSyncPipeline({
+      push: true,
+      direct: true,
+      repoDir: env.repoDir,
+      inboxDir: env.inboxDir,
+      dbPath: env.dbPath,
+      archiveDir: env.archiveDir,
+      exportDir: env.exportDir,
+      phasesConfigPath: env.phasesConfigPath,
+      notesPath: env.notesPath,
+    });
+    await rm(join(env.inboxDir, "seed.json"), { force: true });
+
+    let prInvoked = false;
+    const neverPrRunner = async () => {
+      prInvoked = true;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    // 1. No changes on main -> skips without branching or calling gh.
+    const noChangeRes = await runSyncPipeline({
+      push: true,
+      repoDir: env.repoDir,
+      inboxDir: env.inboxDir,
+      dbPath: env.dbPath,
+      archiveDir: env.archiveDir,
+      exportDir: env.exportDir,
+      phasesConfigPath: env.phasesConfigPath,
+      notesPath: env.notesPath,
+      prRunner: neverPrRunner,
+    });
+    expect(noChangeRes.git.skippedReason).toBe("no-changes");
+    expect(prInvoked).toBe(false);
+    expect(await gitExec(["rev-parse", "--abbrev-ref", "HEAD"], env.repoDir)).toBe("main");
+
+    // 2. Rejects --branch main when in PR mode.
+    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("PR_GUARD_1")));
+    await expect(
+      runSyncPipeline({
+        push: true,
+        branch: "main",
+        repoDir: env.repoDir,
+        inboxDir: env.inboxDir,
+        dbPath: env.dbPath,
+        archiveDir: env.archiveDir,
+        exportDir: env.exportDir,
+        phasesConfigPath: env.phasesConfigPath,
+        notesPath: env.notesPath,
+        prRunner: neverPrRunner,
+      }),
+    ).rejects.toThrow("Cannot use protected base branch 'main'");
+
+    // 3. Dry-run on main does not create a branch or invoke gh.
+    const dryRes = await runSyncPipeline({
+      push: true,
+      dryRun: true,
+      repoDir: env.repoDir,
+      inboxDir: env.inboxDir,
+      dbPath: env.dbPath,
+      archiveDir: env.archiveDir,
+      exportDir: env.exportDir,
+      phasesConfigPath: env.phasesConfigPath,
+      notesPath: env.notesPath,
+      prRunner: neverPrRunner,
+      now: new Date("2026-12-07T16:50:00.000Z"),
+    });
+    expect(dryRes.git.prMode).toBe(true);
+    expect(dryRes.git.skippedReason).toBe("dry-run");
+    expect(dryRes.git.branch).toBe("data-sync-20261207-165000");
+    expect(prInvoked).toBe(false);
+    expect(await gitExec(["rev-parse", "--abbrev-ref", "HEAD"], env.repoDir)).toBe("main");
+
+    // 4. Safe unpushed commit already on main (like d9aa017) is moved to data-sync branch and main is reset.
+    await gitExec(
+      ["add", "data/archive/phase_14.jsonl", "data/export/matches.parquet", "data/export/summary.json"],
+      env.repoDir,
+    );
+    await gitExec(["commit", "-m", "data(sync): stranded on main"], env.repoDir);
+    const rescueRes = await runSyncPipeline({
+      push: true,
+      repoDir: env.repoDir,
+      inboxDir: env.inboxDir,
+      dbPath: env.dbPath,
+      archiveDir: env.archiveDir,
+      exportDir: env.exportDir,
+      phasesConfigPath: env.phasesConfigPath,
+      notesPath: env.notesPath,
+      now: new Date("2026-12-07T16:55:00.000Z"),
+      prRunner: async (args) => {
+        if (args[1] === "list") {
+          return { exitCode: 0, stdout: "[]", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "https://github.com/edwardkcyu/sf6-stats/pull/100\n", stderr: "" };
+      },
+    });
+    expect(rescueRes.git.pushed).toBe(true);
+    expect(rescueRes.git.committed).toBe(false);
+    expect(rescueRes.git.branch).toBe("data-sync-20261207-165500");
+    expect(rescueRes.git.prUrl).toBe("https://github.com/edwardkcyu/sf6-stats/pull/100");
+    expect(await gitExec(["rev-parse", "main"], env.repoDir)).toBe(
+      await gitExec(["rev-parse", "origin/main"], env.repoDir),
+    );
+
+    // 5. Unsafe unpushed commit on main aborts before creating a branch.
+    await gitExec(["checkout", "main"], env.repoDir);
+    await Bun.write(join(env.repoDir, "secret-notes.txt"), "private\n");
+    await gitExec(["add", "secret-notes.txt"], env.repoDir);
+    await gitExec(["commit", "-m", "chore: unsafe commit on main"], env.repoDir);
+
+    await expect(
+      runSyncPipeline({
+        push: true,
+        repoDir: env.repoDir,
+        inboxDir: env.inboxDir,
+        dbPath: env.dbPath,
+        archiveDir: env.archiveDir,
+        exportDir: env.exportDir,
+        phasesConfigPath: env.phasesConfigPath,
+        notesPath: env.notesPath,
+        prRunner: neverPrRunner,
+      }),
+    ).rejects.toThrow("outgoing commit range includes unapproved file");
+    expect(await gitExec(["rev-parse", "--abbrev-ref", "HEAD"], env.repoDir)).toBe("main");
+  });
+
+  test("PR-mode hardening: catches add+delete intermediate commits, fails closed on missing base ref, protects main with --base release, and binds GitHub --repo", async () => {
+    expect(parseGitHubRepoSlug("git@github.com:edwardkcyu/sf6-stats.git")).toBe(
+      "edwardkcyu/sf6-stats",
+    );
+    expect(parseGitHubRepoSlug("https://github.com/edwardkcyu/sf6-stats.git")).toBe(
+      "edwardkcyu/sf6-stats",
+    );
+    expect(parseGitHubRepoSlug("https://github.com/edwardkcyu/sf6-stats")).toBe(
+      "edwardkcyu/sf6-stats",
+    );
+    expect(parseGitHubRepoSlug("/tmp/bare/remote.git")).toBeNull();
+
+    // 1. Add+delete private file across two commits on main is caught by per-commit log scan.
+    const env1 = await createTempSyncRepo();
+    await mkdir(env1.inboxDir, { recursive: true });
+    await Bun.write(join(env1.repoDir, "secret-notes.txt"), "private\n");
+    await gitExec(["add", "secret-notes.txt"], env1.repoDir);
+    await gitExec(["commit", "-m", "chore: add private file"], env1.repoDir);
+    await rm(join(env1.repoDir, "secret-notes.txt"), { force: true });
+    await gitExec(["add", "-A", "secret-notes.txt"], env1.repoDir);
+    await gitExec(["commit", "-m", "chore: remove private file"], env1.repoDir);
+    await Bun.write(join(env1.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("HIST_1")));
+
+    await expect(
+      runSyncPipeline({
+        push: true,
+        repoDir: env1.repoDir,
+        inboxDir: env1.inboxDir,
+        dbPath: env1.dbPath,
+        archiveDir: env1.archiveDir,
+        exportDir: env1.exportDir,
+        phasesConfigPath: env1.phasesConfigPath,
+        notesPath: env1.notesPath,
+        prRunner: async () => ({ exitCode: 0, stdout: "[]", stderr: "" }),
+      }),
+    ).rejects.toThrow("outgoing commit range includes unapproved file 'secret-notes.txt'");
+
+    // 2. Missing remote tracking ref in PR mode fails closed without branching or pushing.
+    const env2 = await createTempSyncRepo();
+    await mkdir(env2.inboxDir, { recursive: true });
+    await Bun.write(join(env2.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("NOREF_1")));
+    await gitExec(["update-ref", "-d", "refs/remotes/origin/main"], env2.repoDir);
+    await expect(
+      runSyncPipeline({
+        push: true,
+        repoDir: env2.repoDir,
+        inboxDir: env2.inboxDir,
+        dbPath: env2.dbPath,
+        archiveDir: env2.archiveDir,
+        exportDir: env2.exportDir,
+        phasesConfigPath: env2.phasesConfigPath,
+        notesPath: env2.notesPath,
+        prRunner: async () => ({ exitCode: 0, stdout: "[]", stderr: "" }),
+      }),
+    ).rejects.toThrow("not available as 'origin/main'");
+    expect(await gitExec(["rev-parse", "--abbrev-ref", "HEAD"], env2.repoDir)).toBe("main");
+
+    // 3. Running from main with --base release still creates a separate data-sync head and leaves main untouched.
+    const env3 = await createTempSyncRepo();
+    await mkdir(env3.inboxDir, { recursive: true });
+    await gitExec(["branch", "release"], env3.repoDir);
+    await gitExec(["push", "-u", "origin", "release"], env3.repoDir);
+    await Bun.write(join(env3.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("REL_1")));
+
+    const prArgs: string[][] = [];
+    const relRes = await runSyncPipeline({
+      push: true,
+      baseBranch: "release",
+      repoDir: env3.repoDir,
+      inboxDir: env3.inboxDir,
+      dbPath: env3.dbPath,
+      archiveDir: env3.archiveDir,
+      exportDir: env3.exportDir,
+      phasesConfigPath: env3.phasesConfigPath,
+      notesPath: env3.notesPath,
+      now: new Date("2026-12-07T17:00:00.000Z"),
+      prRunner: async (args) => {
+        prArgs.push([...args]);
+        if (args[1] === "list") {
+          return { exitCode: 0, stdout: "[]", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "https://github.com/edwardkcyu/sf6-stats/pull/101\n", stderr: "" };
+      },
+    });
+    expect(relRes.git.branch).toBe("data-sync-20261207-170000");
+    expect(relRes.git.baseBranch).toBe("release");
+    expect(await gitExec(["rev-parse", "main"], env3.repoDir)).toBe(
+      await gitExec(["rev-parse", "origin/main"], env3.repoDir),
+    );
+    expect(prArgs[1]).toContain("--base");
+    expect(prArgs[1]).toContain("release");
   });
 });
