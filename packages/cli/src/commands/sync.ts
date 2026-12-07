@@ -148,28 +148,50 @@ async function defaultGitRunner(
   return { exitCode, stdout, stderr };
 }
 
-async function defaultPrRunner(
-  args: readonly string[],
-  cwd: string,
-): Promise<GitCommandResult> {
-  const ghScriptPath = join(cwd, ".agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh");
-  if (!(await Bun.file(ghScriptPath).exists())) {
-    throw new Error(
-      `Required edwardkcyu GitHub CLI wrapper not found at '${ghScriptPath}'.`,
+async function createDefaultPrRunner(ghUser: string): Promise<PrCommandRunner> {
+  return async (args: readonly string[], cwd: string): Promise<GitCommandResult> => {
+    const tokenProc = Bun.spawn(["gh", "auth", "token", "--user", ghUser], {
+      cwd,
+      env: { ...process.env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [tokenStdout, tokenStderr, tokenExitCode] = await Promise.all([
+      new Response(tokenProc.stdout).text(),
+      new Response(tokenProc.stderr).text(),
+      tokenProc.exited,
+    ]);
+    const token = tokenStdout.trim();
+    if (tokenExitCode !== 0 || token.length === 0) {
+      const detail = tokenStderr.trim() || `exit code ${tokenExitCode}`;
+      throw new Error(
+        `Failed to resolve GitHub CLI token for '${ghUser}': ${detail}. Run \`gh auth login\` for '${ghUser}'.`,
+      );
+    }
+
+    const proc = Bun.spawn(["gh", ...args], {
+      cwd,
+      env: { ...process.env, GH_TOKEN: token },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { exitCode, stdout, stderr };
+  };
+}
+
+/** Extracts `owner/repo` from a GitHub SSH or HTTPS remote URL, or returns `null` for non-GitHub remotes. */
+export function parseGitHubRepoSlug(remoteUrl: string): string | null {
+  const trimmed = remoteUrl.trim();
+  const match =
+    /^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https?:\/\/github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(
+      trimmed,
     );
-  }
-  const proc = Bun.spawn(["bash", ghScriptPath, ...args], {
-    cwd,
-    env: { ...process.env },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { exitCode, stdout, stderr };
+  return match ? match[1]! : null;
 }
 
 /** Formats a UTC branch name for automated `sf6 sync --push` PRs (e.g. `data-sync-20261207-164800`). */
@@ -518,14 +540,18 @@ async function verifyOutgoingCommitsSafe(params: {
   const range = `${comparisonRef}..HEAD`;
   const changedRaw = await runGitChecked(
     runner,
-    ["diff", "--name-only", range],
+    ["log", "--format=", "--name-only", range],
     repoRoot,
-    "diff --name-only outgoing",
+    "log --name-only outgoing",
   );
-  const changedFiles = changedRaw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+  const changedFiles = Array.from(
+    new Set(
+      changedRaw
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0),
+    ),
+  );
 
   for (const file of changedFiles) {
     if (!candidateSet.has(file) || FORBIDDEN_PATH_RE.test(file)) {
@@ -558,9 +584,9 @@ async function verifyOutgoingCommitsSafe(params: {
   if (textFiles.length > 0) {
     const outgoingDiff = await runGitChecked(
       runner,
-      ["diff", range, "--", ...textFiles],
+      ["log", "-p", "--format=", range, "--", ...textFiles],
       repoRoot,
-      "diff outgoing",
+      "log -p outgoing",
     );
     if (SECRET_DIFF_RE.test(outgoingDiff)) {
       throw new Error(
@@ -603,16 +629,19 @@ async function resolveUniqueSyncBranchName(
 async function ensureSyncPullRequest(params: {
   prRunner: PrCommandRunner;
   repoRoot: string;
+  repoSlug: string | null;
   baseBranch: string;
   headBranch: string;
   title: string;
   body: string;
 }): Promise<{ prUrl: string; prCreated: boolean }> {
-  const { prRunner, repoRoot, baseBranch, headBranch, title, body } = params;
+  const { prRunner, repoRoot, repoSlug, baseBranch, headBranch, title, body } = params;
+  const repoArgs = repoSlug !== null ? ["--repo", repoSlug] : [];
   const listRes = await prRunner(
     [
       "pr",
       "list",
+      ...repoArgs,
       "--head",
       headBranch,
       "--base",
@@ -631,18 +660,35 @@ async function ensureSyncPullRequest(params: {
     throw new Error(`gh pr list failed: ${detail}`);
   }
 
-  try {
-    const existing = JSON.parse(listRes.stdout) as Array<{ url?: unknown }>;
+  const listStdout = listRes.stdout.trim();
+  if (listStdout.length > 0) {
+    let existing: Array<{ url?: unknown }>;
+    try {
+      existing = JSON.parse(listStdout) as Array<{ url?: unknown }>;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new Error(`gh pr list returned unparseable JSON: ${msg}`, { cause: error });
+    }
     const existingUrl = existing[0]?.url;
     if (typeof existingUrl === "string" && existingUrl.trim().length > 0) {
       return { prUrl: existingUrl.trim(), prCreated: false };
     }
-  } catch {
-    // Fall through to pr create if list output could not be parsed cleanly.
   }
 
   const createRes = await prRunner(
-    ["pr", "create", "--base", baseBranch, "--head", headBranch, "--title", title, "--body", body],
+    [
+      "pr",
+      "create",
+      ...repoArgs,
+      "--base",
+      baseBranch,
+      "--head",
+      headBranch,
+      "--title",
+      title,
+      "--body",
+      body,
+    ],
     repoRoot,
   );
   if (createRes.exitCode !== 0) {
@@ -659,7 +705,7 @@ async function ensureSyncPullRequest(params: {
   const remote = validateGitRefToken(options.remote ?? "origin", "remote");
   const baseBranch = validateGitRefToken(options.baseBranch ?? "main", "base branch");
   const prMode = options.direct !== true;
-  const prRunner = options.prRunner ?? defaultPrRunner;
+  const prRunner = options.prRunner ?? (await createDefaultPrRunner(expectedName));
 
   const checkedOutBranch = await runGitChecked(
     runner,
@@ -671,9 +717,13 @@ async function ensureSyncPullRequest(params: {
     throw new Error("Cannot push from a detached HEAD; checkout a branch first.");
   }
 
+  const isProtectedHead = checkedOutBranch === baseBranch || checkedOutBranch === "main";
   let targetBranch: string;
   let comparisonRef: string | null;
+  let repoSlug: string | null = null;
   let branchedFromBase = false;
+  let sourceBaseBranch: string | null = null;
+  let rescuedBaseSha: string | null = null;
   let hadUnpushedOnBase = false;
 
   if (!prMode) {
@@ -702,12 +752,22 @@ async function ensureSyncPullRequest(params: {
       baseBranch,
       checkedOutBranch,
     );
-    if (checkedOutBranch === baseBranch) {
+    if (comparisonRef === null) {
+      throw new Error(
+        `Base '${baseBranch}' is not available as '${remote}/${baseBranch}'. Run \`git fetch ${remote} ${baseBranch}\` before pushing.`,
+      );
+    }
+    const remoteUrlRes = await runner(["remote", "get-url", remote], repoRoot);
+    if (remoteUrlRes.exitCode === 0) {
+      repoSlug = parseGitHubRepoSlug(remoteUrlRes.stdout);
+    }
+
+    if (isProtectedHead) {
       if (options.branch !== undefined) {
         const requestedBranch = validateGitRefToken(options.branch, "branch");
-        if (requestedBranch === baseBranch) {
+        if (requestedBranch === baseBranch || requestedBranch === "main") {
           throw new Error(
-            `Cannot use protected base branch '${baseBranch}' as PR head branch; omit --branch for an automatic data-sync branch or pass --direct.`,
+            `Cannot use protected base branch '${requestedBranch}' as PR head branch; omit --branch for an automatic data-sync branch or pass --direct.`,
           );
         }
         if (await localBranchExists(runner, repoRoot, requestedBranch)) {
@@ -806,17 +866,21 @@ async function ensureSyncPullRequest(params: {
     };
   }
 
-  if (prMode && checkedOutBranch === baseBranch) {
+  if (prMode && isProtectedHead) {
+    sourceBaseBranch = checkedOutBranch;
+    hadUnpushedOnBase = unpushedCount > 0;
+    if (hadUnpushedOnBase) {
+      rescuedBaseSha = await runGitChecked(runner, ["rev-parse", "HEAD"], repoRoot, "rev-parse HEAD");
+    }
     await runGitChecked(runner, ["checkout", "-b", targetBranch], repoRoot, "checkout -b");
     branchedFromBase = true;
-    hadUnpushedOnBase = unpushedCount > 0;
   }
 
   const rollbackCreatedBranch = async (): Promise<void> => {
-    if (!branchedFromBase) {
+    if (!branchedFromBase || sourceBaseBranch === null) {
       return;
     }
-    await runner(["checkout", baseBranch], repoRoot);
+    await runner(["checkout", sourceBaseBranch], repoRoot);
     await runner(["branch", "-D", targetBranch], repoRoot);
   };
 
@@ -892,16 +956,20 @@ async function ensureSyncPullRequest(params: {
     "push",
   );
 
-  if (branchedFromBase && hadUnpushedOnBase) {
-    const remoteBaseRef = `refs/remotes/${remote}/${baseBranch}`;
-    const remoteBaseCheck = await runner(
-      ["rev-parse", "--verify", "--quiet", remoteBaseRef],
-      repoRoot,
-    );
-    if (remoteBaseCheck.exitCode === 0) {
+  if (branchedFromBase && hadUnpushedOnBase && sourceBaseBranch !== null && rescuedBaseSha !== null) {
+    const remoteBaseRef = `refs/remotes/${remote}/${sourceBaseBranch}`;
+    const [remoteBaseCheck, currentSourceShaRes] = await Promise.all([
+      runner(["rev-parse", "--verify", "--quiet", remoteBaseRef], repoRoot),
+      runner(["rev-parse", "--verify", "--quiet", `refs/heads/${sourceBaseBranch}`], repoRoot),
+    ]);
+    if (
+      remoteBaseCheck.exitCode === 0 &&
+      currentSourceShaRes.exitCode === 0 &&
+      currentSourceShaRes.stdout.trim() === rescuedBaseSha
+    ) {
       await runGitChecked(
         runner,
-        ["branch", "-f", baseBranch, remoteBaseRef],
+        ["branch", "-f", sourceBaseBranch, remoteBaseRef],
         repoRoot,
         "branch -f",
       );
@@ -922,6 +990,7 @@ async function ensureSyncPullRequest(params: {
       const prResult = await ensureSyncPullRequest({
         prRunner,
         repoRoot,
+        repoSlug,
         baseBranch,
         headBranch: targetBranch,
         title: commitMessage,

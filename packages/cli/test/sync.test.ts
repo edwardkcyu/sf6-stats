@@ -7,6 +7,7 @@ import { runCli } from "../src";
 import {
   EXPECTED_GIT_EMAIL,
   EXPECTED_GIT_NAME,
+  parseGitHubRepoSlug,
   runSyncCommand,
   runSyncPipeline,
 } from "../src/commands/sync";
@@ -706,5 +707,98 @@ describe("sf6 sync --push automation", () => {
       }),
     ).rejects.toThrow("outgoing commit range includes unapproved file");
     expect(await gitExec(["rev-parse", "--abbrev-ref", "HEAD"], env.repoDir)).toBe("main");
+  });
+
+  test("PR-mode hardening: catches add+delete intermediate commits, fails closed on missing base ref, protects main with --base release, and binds GitHub --repo", async () => {
+    expect(parseGitHubRepoSlug("git@github.com:edwardkcyu/sf6-stats.git")).toBe(
+      "edwardkcyu/sf6-stats",
+    );
+    expect(parseGitHubRepoSlug("https://github.com/edwardkcyu/sf6-stats.git")).toBe(
+      "edwardkcyu/sf6-stats",
+    );
+    expect(parseGitHubRepoSlug("https://github.com/edwardkcyu/sf6-stats")).toBe(
+      "edwardkcyu/sf6-stats",
+    );
+    expect(parseGitHubRepoSlug("/tmp/bare/remote.git")).toBeNull();
+
+    // 1. Add+delete private file across two commits on main is caught by per-commit log scan.
+    const env1 = await createTempSyncRepo();
+    await mkdir(env1.inboxDir, { recursive: true });
+    await Bun.write(join(env1.repoDir, "secret-notes.txt"), "private\n");
+    await gitExec(["add", "secret-notes.txt"], env1.repoDir);
+    await gitExec(["commit", "-m", "chore: add private file"], env1.repoDir);
+    await rm(join(env1.repoDir, "secret-notes.txt"), { force: true });
+    await gitExec(["add", "-A", "secret-notes.txt"], env1.repoDir);
+    await gitExec(["commit", "-m", "chore: remove private file"], env1.repoDir);
+    await Bun.write(join(env1.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("HIST_1")));
+
+    await expect(
+      runSyncPipeline({
+        push: true,
+        repoDir: env1.repoDir,
+        inboxDir: env1.inboxDir,
+        dbPath: env1.dbPath,
+        archiveDir: env1.archiveDir,
+        exportDir: env1.exportDir,
+        phasesConfigPath: env1.phasesConfigPath,
+        notesPath: env1.notesPath,
+        prRunner: async () => ({ exitCode: 0, stdout: "[]", stderr: "" }),
+      }),
+    ).rejects.toThrow("outgoing commit range includes unapproved file 'secret-notes.txt'");
+
+    // 2. Missing remote tracking ref in PR mode fails closed without branching or pushing.
+    const env2 = await createTempSyncRepo();
+    await mkdir(env2.inboxDir, { recursive: true });
+    await Bun.write(join(env2.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("NOREF_1")));
+    await gitExec(["update-ref", "-d", "refs/remotes/origin/main"], env2.repoDir);
+    await expect(
+      runSyncPipeline({
+        push: true,
+        repoDir: env2.repoDir,
+        inboxDir: env2.inboxDir,
+        dbPath: env2.dbPath,
+        archiveDir: env2.archiveDir,
+        exportDir: env2.exportDir,
+        phasesConfigPath: env2.phasesConfigPath,
+        notesPath: env2.notesPath,
+        prRunner: async () => ({ exitCode: 0, stdout: "[]", stderr: "" }),
+      }),
+    ).rejects.toThrow("not available as 'origin/main'");
+    expect(await gitExec(["rev-parse", "--abbrev-ref", "HEAD"], env2.repoDir)).toBe("main");
+
+    // 3. Running from main with --base release still creates a separate data-sync head and leaves main untouched.
+    const env3 = await createTempSyncRepo();
+    await mkdir(env3.inboxDir, { recursive: true });
+    await gitExec(["branch", "release"], env3.repoDir);
+    await gitExec(["push", "-u", "origin", "release"], env3.repoDir);
+    await Bun.write(join(env3.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("REL_1")));
+
+    const prArgs: string[][] = [];
+    const relRes = await runSyncPipeline({
+      push: true,
+      baseBranch: "release",
+      repoDir: env3.repoDir,
+      inboxDir: env3.inboxDir,
+      dbPath: env3.dbPath,
+      archiveDir: env3.archiveDir,
+      exportDir: env3.exportDir,
+      phasesConfigPath: env3.phasesConfigPath,
+      notesPath: env3.notesPath,
+      now: new Date("2026-12-07T17:00:00.000Z"),
+      prRunner: async (args) => {
+        prArgs.push([...args]);
+        if (args[1] === "list") {
+          return { exitCode: 0, stdout: "[]", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "https://github.com/edwardkcyu/sf6-stats/pull/101\n", stderr: "" };
+      },
+    });
+    expect(relRes.git.branch).toBe("data-sync-20261207-170000");
+    expect(relRes.git.baseBranch).toBe("release");
+    expect(await gitExec(["rev-parse", "main"], env3.repoDir)).toBe(
+      await gitExec(["rev-parse", "origin/main"], env3.repoDir),
+    );
+    expect(prArgs[1]).toContain("--base");
+    expect(prArgs[1]).toContain("release");
   });
 });
