@@ -142,6 +142,29 @@ interface PublicSessionRow {
   mr_delta: number | null;
 }
 
+export interface PublicRatingSnapshotRow {
+  captured_at: number;
+  phase_id: number;
+  my_cfn_id: number;
+  my_char_id: string;
+  master_rating: number;
+  master_rating_ranking: number;
+  league_point: number | null;
+  league_rank: number;
+}
+
+/** Latest `/play` per-character rating snapshot metadata exported in `summary.json`. */
+export interface ExportLatestProfileRating {
+  charId: string;
+  phaseId: number;
+  masterRating: number;
+  masterRatingRanking: number;
+  leaguePoint: number | null;
+  leagueRank: number;
+  capturedAt: number;
+  linkedToLatestMatch: boolean;
+}
+
 /** Per-phase public KPI summary. */
 export interface ExportPhaseSummary {
   phaseId: number;
@@ -258,6 +281,7 @@ export interface ExportSummary {
     charId: string;
     phaseId: number;
   } | null;
+  latestProfileMr?: ExportLatestProfileRating | null;
   phases: ExportPhaseSummary[];
   characters: ExportCharacterSummary[];
   topMatchups: ExportMatchupSummary[];
@@ -623,6 +647,7 @@ export function buildExportSummary(params: {
   matches: readonly PublicExportMatchRow[];
   phases: readonly PublicPhaseRow[];
   recentSessions: readonly PublicSessionRow[];
+  ratingSnapshots?: readonly PublicRatingSnapshotRow[];
   cfnId: number;
   mainChar: string;
   generatedAt?: string;
@@ -969,6 +994,43 @@ export function buildExportSummary(params: {
     mrDelta: s.mr_delta,
   }));
 
+  let latestProfileMr: ExportLatestProfileRating | undefined;
+  const snapshotsForChar = (params.ratingSnapshots ?? []).filter(
+    (s) => s.my_cfn_id === cfnId && s.my_char_id === scopeCharId && s.master_rating > 0,
+  );
+  if (snapshotsForChar.length > 0) {
+    const preferredSnapshot =
+      (scopePhaseId !== null
+        ? snapshotsForChar.find((s) => s.phase_id === scopePhaseId)
+        : undefined) ?? snapshotsForChar[0]!;
+
+    const mrMatchesForCharPhase = matches.filter(
+      (m) =>
+        m.my_cfn_id === cfnId &&
+        m.my_char_id === preferredSnapshot.my_char_id &&
+        m.phase_id === preferredSnapshot.phase_id &&
+        m.rating_type === "MR",
+    );
+    const newestMrMatch = mrMatchesForCharPhase[mrMatchesForCharPhase.length - 1];
+    const linkedToLatestMatch = Boolean(
+      newestMrMatch &&
+        newestMrMatch.my_mr_after === preferredSnapshot.master_rating &&
+        newestMrMatch.phase_id === preferredSnapshot.phase_id &&
+        preferredSnapshot.captured_at >= newestMrMatch.played_at,
+    );
+
+    latestProfileMr = {
+      charId: preferredSnapshot.my_char_id,
+      phaseId: preferredSnapshot.phase_id,
+      masterRating: preferredSnapshot.master_rating,
+      masterRatingRanking: preferredSnapshot.master_rating_ranking,
+      leaguePoint: preferredSnapshot.league_point,
+      leagueRank: preferredSnapshot.league_rank,
+      capturedAt: preferredSnapshot.captured_at,
+      linkedToLatestMatch,
+    };
+  }
+
   return {
     v: 1,
     generatedAt,
@@ -990,6 +1052,7 @@ export function buildExportSummary(params: {
     },
     activePhase,
     activePhaseScope,
+    ...(latestProfileMr !== undefined ? { latestProfileMr } : {}),
     phases: phaseSummaries,
     characters,
     topMatchups,
@@ -1125,7 +1188,24 @@ export async function exportDatabase(
          LIMIT 10`,
       )
       .all();
-    return { matches, phases, recentSessions };
+    const hasRatingSnapshotsTable =
+      db
+        .query<{ found: number }, []>(
+          "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'rating_snapshots' LIMIT 1",
+        )
+        .get() !== null;
+    const ratingSnapshots = hasRatingSnapshotsTable
+      ? db
+          .query<PublicRatingSnapshotRow, [number]>(
+            `SELECT captured_at, phase_id, my_cfn_id, my_char_id, master_rating,
+                    master_rating_ranking, league_point, league_rank
+             FROM rating_snapshots
+             WHERE my_cfn_id = ?1 AND master_rating > 0
+             ORDER BY captured_at DESC, snapshot_id DESC`,
+          )
+          .all(cfnId)
+      : [];
+    return { matches, phases, recentSessions, ratingSnapshots };
   });
 
   const snapshot = readSnapshot();
@@ -1134,6 +1214,7 @@ export async function exportDatabase(
     matches: snapshot.matches,
     phases: snapshot.phases,
     recentSessions: snapshot.recentSessions,
+    ratingSnapshots: snapshot.ratingSnapshots,
     cfnId,
     mainChar,
     generatedAt: options.generatedAt,

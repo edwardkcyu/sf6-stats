@@ -34,6 +34,10 @@ export interface SyncSummaryRecord {
   duplicateCount?: number;
   archivedCount?: number;
   totalMatches?: number;
+  playSnapshotChars?: number;
+  playSnapshotError?: string;
+  snapshotsArchived?: number;
+  tailSettledCount?: number;
   filename?: string;
   calibration?: MrCalibrationReport;
   error?: string;
@@ -45,6 +49,7 @@ export interface ActiveTabStatus {
   url: string | null;
   onBuckler: boolean;
   onTargetBattlelog: boolean;
+  onTargetPlay?: boolean;
 }
 
 /** Local `sf6 listen` server health snapshot returned to the popup. */
@@ -79,7 +84,8 @@ export type BackgroundResponse =
 /** Messages sent from the service worker to the Buckler content script. */
 export type ContentRequest =
   | { type: "GET_NEXT_DATA" }
-  | { type: "FETCH_BATTLELOG_PAGE"; url: string };
+  | { type: "FETCH_BATTLELOG_PAGE"; url: string }
+  | { type: "FETCH_PLAY_PAGE"; url: string };
 
 /** Response returned by the Buckler content script. */
 export type ContentResponse =

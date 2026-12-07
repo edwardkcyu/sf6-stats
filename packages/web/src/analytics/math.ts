@@ -4,6 +4,7 @@ import {
   type CharacterSlug,
 } from "@sf6-stats/shared";
 import type {
+  DashboardFilters,
   MatchupRow,
   MatchupSortKey,
   MrTrajectoryPoint,
@@ -12,6 +13,8 @@ import type {
   RivalSortKey,
   SortDirection,
   StaminaBucket,
+  SummaryJson,
+  SummaryLatestProfileRating,
 } from "../types";
 
 const TEXT_COLLATOR = new Intl.Collator(undefined, {
@@ -399,4 +402,33 @@ export function filterRivalRows(
       row.primaryControlType.toLowerCase().includes(q)
     );
   });
+}
+
+/**
+ * Returns `summary.latestProfileMr` only when it is unlinked from the latest exported match
+ * and matches the active dashboard filters.
+ */
+export function selectUnlinkedProfileMr(
+  summary: Pick<SummaryJson, "latestProfileMr"> | null | undefined,
+  filters: DashboardFilters,
+): SummaryLatestProfileRating | null {
+  const snap = summary?.latestProfileMr;
+  if (!snap || snap.linkedToLatestMatch) {
+    return null;
+  }
+  if (filters.charId !== "all" && filters.charId !== snap.charId) {
+    return null;
+  }
+  if (filters.phaseId !== "all" && filters.phaseId !== snap.phaseId) {
+    return null;
+  }
+  if (
+    filters.patchVersion !== "all" ||
+    filters.oppControlType !== "all" ||
+    filters.dateFrom !== "" ||
+    filters.dateTo !== ""
+  ) {
+    return null;
+  }
+  return snap;
 }

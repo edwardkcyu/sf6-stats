@@ -13,7 +13,7 @@ import {
   type ExportSummary,
 } from "../src/commands/export";
 import { computeSessionId, rebuildDatabase } from "../src/commands/rebuild";
-import { appendMatchesToArchive, openDatabase } from "../src/db";
+import { appendMatchesToArchive, appendRatingSnapshots, openDatabase } from "../src/db";
 import { runCli } from "../src/index";
 
 function makeArchiveMatch(overrides: Partial<ArchiveMatch> & { replay_id: string }): ArchiveMatch {
@@ -635,6 +635,106 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
         expect(res.summary.topMatchups[0]?.games).toBe(1);
       } finally {
         fbDb.close();
+      }
+    });
+  });
+
+  test("exports optional latestProfileMr with linkedToLatestMatch status without mutating activePhase", async () => {
+    await withTempDir(async (dir) => {
+      const archiveDir = join(dir, "archive");
+      const dbPath = join(dir, "sf6_stats.db");
+      const outDir = join(dir, "export");
+
+      const baseAt = 1_795_730_400;
+      await appendMatchesToArchive(
+        [
+          makeArchiveMatch({
+            replay_id: "EXP_SNAP_1",
+            played_at: baseAt,
+            phase_id: 14,
+            my_char_id: "ryu",
+            result: MATCH_RESULT.WIN,
+            my_mr_reported: 1244,
+            opp_mr: 1302,
+          }),
+        ],
+        { archiveDir },
+      );
+
+      // 1. Snapshot settles tail match -> linkedToLatestMatch = true
+      await appendRatingSnapshots(
+        [
+          {
+            v: 1,
+            captured_at: baseAt + 120,
+            phase_id: 14,
+            my_cfn_id: 1_155_748_759,
+            my_char_id: "ryu",
+            master_rating: 1253,
+            master_rating_ranking: 531524,
+            league_point: 35172,
+            league_rank: RANK_CODE.MASTER,
+            raw_source: "buckler-play",
+          },
+        ],
+        { archiveDir },
+      );
+      await rebuildDatabase({ dbPath, archiveDir });
+
+      const db1 = openDatabase({ path: dbPath, applySchema: false });
+      try {
+        const res1 = await exportDatabase(db1, { outDir });
+        expect(res1.summary.activePhase?.currentMr).toBe(1253);
+        expect(res1.summary.latestProfileMr).toEqual({
+          charId: "ryu",
+          phaseId: 14,
+          masterRating: 1253,
+          masterRatingRanking: 531524,
+          leaguePoint: 35172,
+          leagueRank: RANK_CODE.MASTER,
+          capturedAt: baseAt + 120,
+          linkedToLatestMatch: true,
+        });
+      } finally {
+        db1.close();
+      }
+
+      // 2. Newer ahead snapshot rejected by Elo gate -> linkedToLatestMatch = false, activePhase unchanged
+      await appendRatingSnapshots(
+        [
+          {
+            v: 1,
+            captured_at: baseAt + 600,
+            phase_id: 14,
+            my_cfn_id: 1_155_748_759,
+            my_char_id: "ryu",
+            master_rating: 1310,
+            master_rating_ranking: 490000,
+            league_point: 35500,
+            league_rank: RANK_CODE.MASTER,
+            raw_source: "buckler-play",
+          },
+        ],
+        { archiveDir },
+      );
+      await rebuildDatabase({ dbPath, archiveDir });
+
+      const db2 = openDatabase({ path: dbPath, applySchema: false });
+      try {
+        const res2 = await exportDatabase(db2, { outDir });
+        expect(res2.summary.activePhase?.currentMr).toBe(1244);
+        expect(res2.summary.latestProfileMr).toEqual({
+          charId: "ryu",
+          phaseId: 14,
+          masterRating: 1310,
+          masterRatingRanking: 490000,
+          leaguePoint: 35500,
+          leagueRank: RANK_CODE.MASTER,
+          capturedAt: baseAt + 600,
+          linkedToLatestMatch: false,
+        });
+      } finally {
+        db2.close();
       }
     });
   });

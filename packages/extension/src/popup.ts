@@ -64,6 +64,9 @@ function renderStatus(status: ExtensionStatusSnapshot, errorOverride?: string): 
   if (status.activeTab.onTargetBattlelog) {
     tabStatusEl.textContent = "Battlelog Ready";
     tabStatusEl.classList.add("status-ok");
+  } else if (status.activeTab.onTargetPlay) {
+    tabStatusEl.textContent = "Play Page Ready";
+    tabStatusEl.classList.add("status-ok");
   } else if (status.activeTab.onBuckler) {
     tabStatusEl.textContent = "Buckler Open";
     tabStatusEl.classList.add("status-warn");
@@ -120,12 +123,30 @@ function renderStatus(status: ExtensionStatusSnapshot, errorOverride?: string): 
   progressPill.textContent = "Synced";
   progressPill.classList.add("pill-ok");
 
+  const playSuffix =
+    last.playSnapshotChars && last.playSnapshotChars > 0
+      ? ` · /play: ${last.playSnapshotChars} char(s)` +
+        (last.tailSettledCount && last.tailSettledCount > 0
+          ? `, ${last.tailSettledCount} settled`
+          : "")
+      : last.playSnapshotError
+        ? ` · /play skipped (${last.playSnapshotError})`
+        : "";
+
   if (last.delivery === "server") {
-    feedbackText.textContent = `Synced ${last.collectedCount} match(es) across ${last.pagesProcessed} page(s): +${last.insertedCount ?? 0} inserted, ${last.duplicateCount ?? 0} dupes (total ${last.totalMatches ?? 0}).`;
+    if (last.collectedCount === 0 && (last.playSnapshotChars ?? 0) > 0) {
+      feedbackText.textContent = `Checked ${last.pagesProcessed} page(s): 0 unseen matches; synced /play snapshot (${last.playSnapshotChars} char(s), ${last.snapshotsArchived ?? 0} archived, ${last.tailSettledCount ?? 0} settled).`;
+    } else {
+      feedbackText.textContent = `Synced ${last.collectedCount} match(es) across ${last.pagesProcessed} page(s): +${last.insertedCount ?? 0} inserted, ${last.duplicateCount ?? 0} dupes (total ${last.totalMatches ?? 0})${playSuffix}.`;
+    }
   } else if (last.delivery === "download") {
-    feedbackText.textContent = `Downloaded ${last.collectedCount} match(es) to ${last.filename ?? "buckler_batch.json"} (move into data/inbox/ or run sf6 listen).`;
+    if (last.collectedCount === 0 && (last.playSnapshotChars ?? 0) > 0) {
+      feedbackText.textContent = `Downloaded /play snapshot (${last.playSnapshotChars} char(s)) to ${last.filename ?? "buckler_batch.json"} (move into data/inbox/ or run sf6 listen).`;
+    } else {
+      feedbackText.textContent = `Downloaded ${last.collectedCount} match(es) to ${last.filename ?? "buckler_batch.json"}${playSuffix} (move into data/inbox/ or run sf6 listen).`;
+    }
   } else {
-    feedbackText.textContent = `Checked ${last.pagesProcessed} page(s): 0 unseen matches (${last.stopReason}).`;
+    feedbackText.textContent = `Checked ${last.pagesProcessed} page(s): 0 unseen matches (${last.stopReason})${playSuffix}.`;
   }
 
   if (last.calibration && last.calibration.newestReplayId) {

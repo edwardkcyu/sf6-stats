@@ -29,7 +29,7 @@ Artifacts are written to `packages/extension/dist/`:
 - **Direct Local Ingest (Recommended)**:
   1. Start the local listener in a terminal: `bun run sf6 listen` (`http://127.0.0.1:47654`).
   2. Click the extension icon and press **Sync Ranked Matches**.
-  3. The extension queries `/known-replays`, paginates pages `1..10` with a 2.5–3.0s jittered delay, stops immediately on the first known `replay_id`, and `POST`s unseen matches to `/ingest`.
+  3. The extension queries `/known-replays`, paginates pages `1..10` with a 2.5–3.0s jittered delay, stops immediately on the first known `replay_id`, then fetches `/_next/data/.../profile/<cfnId>/play.json` after a paced delay to capture per-character current MR/LP/rank and `POST`s unseen matches + `playSnapshot` to `/ingest`.
 - **Offline JSON Fallback**:
   If `sf6 listen` is not running (or you click **Download Batch JSON**), the extension downloads `buckler_batch_<timestamp>.json`. Move it into `data/inbox/` and run `bun run sf6 ingest`.
 - **Bookmarklet Alternative**:

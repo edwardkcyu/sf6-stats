@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_CFN_ID, DEFAULT_MAIN_CHAR } from "@sf6-stats/shared";
-import { formatCharacterName } from "./analytics/math";
+import { formatCharacterName, selectUnlinkedProfileMr } from "./analytics/math";
 import { FilterBar } from "./components/FilterBar";
 import { KpiStrip } from "./components/KpiStrip";
 import { createDashboardDb, fetchSummaryJson, type DashboardDb } from "./db/duckdb";
@@ -411,6 +411,10 @@ export function App() {
   const playerCfn = summary?.player.cfnId ?? DEFAULT_CFN_ID;
   const activeCharLabel =
     filters.charId === "all" ? "All Characters" : formatCharacterName(filters.charId);
+  const unlinkedProfileMr = useMemo(
+    () => selectUnlinkedProfileMr(summary, filters),
+    [summary, filters],
+  );
 
   return (
     <div className="app-shell">
@@ -461,7 +465,11 @@ export function App() {
           onReset={() => setFilters(defaultFilters)}
         />
 
-        <KpiStrip kpis={kpis} loading={!summaryLoaded || queryLoading} />
+        <KpiStrip
+          kpis={kpis}
+          loading={!summaryLoaded || queryLoading}
+          latestProfileMr={unlinkedProfileMr}
+        />
 
         {(activeTab === "overview" || activeTab === "trajectory") && (
           <MrTrajectory points={trajectory} loading={queryLoading || !dbReady} dbReady={dbReady} />

@@ -2,11 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BucklerRawMatchSchema } from "@sf6-stats/shared";
+import { BucklerRawMatchSchema, PlaySnapshotPayloadSchema } from "@sf6-stats/shared";
 import { buildExtension } from "../build";
 import {
   buildBattlelogDataUrl,
   buildBattlelogPageUrl,
+  buildPlayDataUrl,
   extractNextDataContext,
   extractNextDataFromHtmlText,
   inspectMrCalibration,
@@ -15,12 +16,15 @@ import {
   isLoopbackServerUrl,
   parseBattlelogPagePayload,
   parseBucklerProfileUrl,
+  parsePlayPagePayload,
   type BucklerRawMatchLike,
 } from "../src/parser";
 import {
   buildCaptureBatch,
   computePacedDelayMs,
   deliverCaptureBatch,
+  fetchBucklerPlaySnapshot,
+  hasDeliverableCaptureData,
   paginateBucklerBattlelog,
 } from "../src/sync";
 
@@ -103,7 +107,7 @@ describe("Buckler URL & __NEXT_DATA__ parser", () => {
     expect(isLoopbackServerUrl("http://192.168.1.50:47654")).toBe(false);
   });
 
-  test("parses Buckler profile URLs and builds battlelog page URL", () => {
+  test("parses Buckler profile URLs and builds battlelog and play URLs", () => {
     expect(
       parseBucklerProfileUrl(
         "https://www.streetfighter.com/6/buckler/en/profile/1155748759/battlelog/rank?page=3",
@@ -112,12 +116,178 @@ describe("Buckler URL & __NEXT_DATA__ parser", () => {
       locale: "en",
       cfnId: 1155748759,
       isBattlelogRank: true,
+      isPlayPage: false,
       page: 3,
     });
+
+    expect(
+      parseBucklerProfileUrl(
+        "https://www.streetfighter.com/6/buckler/en/profile/1155748759/play",
+      ),
+    ).toEqual({
+      locale: "en",
+      cfnId: 1155748759,
+      isBattlelogRank: false,
+      isPlayPage: true,
+      page: null,
+    });
+
+    expect(
+      parseBucklerProfileUrl(
+        "https://www.streetfighter.com/6/buckler/ja/profile/1155748759/play/",
+      ),
+    ).toEqual({
+      locale: "ja",
+      cfnId: 1155748759,
+      isBattlelogRank: false,
+      isPlayPage: true,
+      page: null,
+    });
+
+    expect(
+      parseBucklerProfileUrl(
+        "https://www.streetfighter.com/6/buckler/en/profile/1155748759",
+      ),
+    ).toEqual({
+      locale: "en",
+      cfnId: 1155748759,
+      isBattlelogRank: false,
+      isPlayPage: false,
+      page: null,
+    });
+
+    expect(
+      parseBucklerProfileUrl(
+        "https://www.streetfighter.com/6/buckler/en/profile/1155748759/playground",
+      ),
+    ).toBeNull();
 
     expect(buildBattlelogPageUrl(1155748759, "en")).toBe(
       "https://www.streetfighter.com/6/buckler/en/profile/1155748759/battlelog/rank",
     );
+
+    const playDataUrl = buildPlayDataUrl({
+      buildId: "build-abc123",
+      locale: "en",
+      cfnId: 1155748759,
+    });
+    expect(playDataUrl).toBe(
+      "https://www.streetfighter.com/6/buckler/_next/data/build-abc123/en/profile/1155748759/play.json?sid=1155748759",
+    );
+    expect(isBucklerDataUrl(playDataUrl)).toBe(true);
+    expect(() => buildPlayDataUrl({ buildId: "../bad", cfnId: 1155748759 })).toThrow();
+    expect(() => buildPlayDataUrl({ buildId: "build-abc123", cfnId: 0 })).toThrow();
+  });
+
+  test("parses Buckler /play.json payload with sentinel filtering, alias normalization, and shared schema parity", () => {
+    const fixedNow = new Date("2026-12-07T01:02:03.000Z");
+    const parsed = parsePlayPagePayload(
+      {
+        pageProps: {
+          sid: "1155748759",
+          fighter_banner_info: {
+            favorite_character_league_info: {
+              master_rating: 1253,
+              league_point: 35172,
+            },
+          },
+          play: {
+            current_season_id: 14,
+            season_ids: [13, 14],
+            character_league_infos: [
+              {
+                character_id: 1,
+                character_tool_name: "ryu",
+                character_name: "RYU",
+                is_played: true,
+                extra_cosmetic_field: "ignored",
+                league_info: {
+                  league_point: 35172,
+                  league_rank: 36,
+                  master_league: 36,
+                  master_rating: 1253,
+                  master_rating_ranking: 531524,
+                },
+              },
+              {
+                character_id: 4,
+                character_tool_name: "chunli",
+                is_played: true,
+                league_info: {
+                  league_point: -1,
+                  league_rank: 39,
+                  master_league: 0,
+                  master_rating: 0,
+                  master_rating_ranking: 0,
+                },
+              },
+              {
+                character_id: 254,
+                character_tool_name: "random",
+                is_played: false,
+                league_info: {
+                  league_point: -1,
+                  league_rank: 39,
+                  master_league: 0,
+                  master_rating: 0,
+                },
+              },
+              {
+                character_id: 253,
+                character_tool_name: "all",
+                is_played: false,
+                league_info: {
+                  league_point: -1,
+                  league_rank: 39,
+                  master_league: 0,
+                  master_rating: 0,
+                },
+              },
+              {
+                character_id: 22,
+                character_tool_name: "gouki",
+                is_played: true,
+                league_info: {
+                  league_point: 31000,
+                  league_rank: 36,
+                  master_league: 37,
+                  master_rating: 1620,
+                  master_rating_ranking: 12000,
+                },
+              },
+              {
+                character_id: 26,
+                character_tool_name: "vega",
+                is_played: true,
+                league_info: {
+                  league_point: 24500,
+                  league_rank: 35,
+                  master_league: 0,
+                  master_rating: 0,
+                },
+              },
+            ],
+          },
+        },
+      },
+      { now: fixedNow },
+    );
+
+    expect(parsed.favoriteMr).toBe(1253);
+    expect(parsed.skippedUnranked).toBe(1);
+    expect(parsed.skippedSynthetic).toBe(2);
+    expect(parsed.snapshot.capturedAt).toBe("2026-12-07T01:02:03.000Z");
+    expect(parsed.snapshot.cfnId).toBe(1155748759);
+    expect(parsed.snapshot.seasonId).toBe(14);
+    expect(parsed.snapshot.characters.map((c) => c.character_tool_name)).toEqual([
+      "ryu",
+      "akuma",
+      "bison",
+    ]);
+    expect(parsed.snapshot.characters[0]!.league_info.master_rating).toBe(1253);
+    expect(parsed.snapshot.characters[0]!.league_info.master_rating_ranking).toBe(531524);
+    expect(parsed.snapshot.characters[2]!.league_info.league_point).toBe(24500);
+    expect(() => PlaySnapshotPayloadSchema.parse(parsed.snapshot)).not.toThrow();
   });
 
   test("extracts __NEXT_DATA__ context and validates battlelog payloads", () => {
@@ -385,6 +555,148 @@ describe("Buckler pagination & delivery engine", () => {
     expect(errorResult.delivery).toBe("download");
     expect(errorResult.error).toContain("Schema mismatch");
     expect(downloads3).toHaveLength(1);
+  });
+
+  test("fetchBucklerPlaySnapshot applies paced delay, handles errors non-fatally, and delivers snapshot-only batches", async () => {
+    const delays: number[] = [];
+    const playPayload = {
+      pageProps: {
+        sid: "1155748759",
+        play: {
+          current_season_id: 14,
+          character_league_infos: [
+            {
+              character_id: 1,
+              character_tool_name: "ryu",
+              league_info: {
+                league_point: 35172,
+                league_rank: 36,
+                master_league: 36,
+                master_rating: 1253,
+                master_rating_ranking: 531524,
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const delayedRes = await fetchBucklerPlaySnapshot({
+      buildId: "build-xyz",
+      cfnId: 1155748759,
+      locale: "en",
+      shouldDelay: true,
+      baseDelayMs: 2500,
+      jitterMs: 500,
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+      random: () => 0.5,
+      now: () => new Date("2026-12-07T02:00:00.000Z"),
+      fetchPlay: async (url) => {
+        expect(url).toContain("/profile/1155748759/play.json?sid=1155748759");
+        return playPayload;
+      },
+    });
+    expect(delays).toHaveLength(1);
+    expect(delays[0]!).toBeGreaterThanOrEqual(2500);
+    expect(delayedRes.ok).toBe(true);
+    expect(delayedRes.playSnapshot?.characters).toHaveLength(1);
+
+    const immediateDelays: number[] = [];
+    const immediateRes = await fetchBucklerPlaySnapshot({
+      buildId: "build-xyz",
+      shouldDelay: false,
+      sleep: async (ms) => {
+        immediateDelays.push(ms);
+      },
+      fetchPlay: async () => playPayload,
+    });
+    expect(immediateDelays).toEqual([]);
+    expect(immediateRes.ok).toBe(true);
+
+    const failedRes = await fetchBucklerPlaySnapshot({
+      buildId: "build-xyz",
+      shouldDelay: false,
+      fetchPlay: async () => {
+        throw new Error("HTTP 503");
+      },
+    });
+    expect(failedRes.ok).toBe(false);
+    expect(failedRes.playSnapshot).toBeNull();
+    expect(failedRes.error).toContain("HTTP 503");
+
+    // Zero new matches + playSnapshot-only batch is deliverable
+    const emptyBatch = buildCaptureBatch({
+      cfnId: 1155748759,
+      locale: "en",
+      pagination: {
+        matches: [],
+        pagesFetched: 1,
+        pagesProcessed: 1,
+        earlyExitHit: true,
+        stopReason: "early_exit_known_replay",
+      },
+    });
+    expect(hasDeliverableCaptureData(emptyBatch)).toBe(false);
+
+    const snapshotOnlyBatch = buildCaptureBatch({
+      cfnId: 1155748759,
+      locale: "en",
+      pagination: {
+        matches: [],
+        pagesFetched: 1,
+        pagesProcessed: 1,
+        earlyExitHit: true,
+        stopReason: "early_exit_known_replay",
+      },
+      playSnapshot: delayedRes.playSnapshot,
+      profileCurrentMr: delayedRes.favoriteMr,
+    });
+    expect(hasDeliverableCaptureData(snapshotOnlyBatch)).toBe(true);
+
+    let postedBody = "";
+    const delivery = await deliverCaptureBatch(snapshotOnlyBatch, {
+      mode: "auto",
+      serverUrl: "http://127.0.0.1:47654",
+      fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+        postedBody = String(init?.body ?? "");
+        return new Response(
+          JSON.stringify({
+            status: "ok",
+            receivedCount: 0,
+            normalizedCount: 0,
+            skippedNonRanked: 0,
+            skippedOtherPlayer: 0,
+            insertedCount: 0,
+            duplicateCount: 0,
+            archivedCount: 0,
+            totalMatches: 155,
+            sessionsCount: 12,
+            setsCount: 70,
+            snapshotsReceived: 1,
+            snapshotsArchived: 1,
+            tailSettlements: [
+              {
+                replayId: "SJSCX8Y6B",
+                phaseId: 14,
+                myCharId: "ryu",
+                snapshotMr: 1253,
+                status: "settled",
+                delta: 9,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }) as unknown as typeof fetch,
+      downloadBatch: async () => undefined,
+    });
+
+    expect(delivery.ok).toBe(true);
+    expect(delivery.delivery).toBe("server");
+    expect(delivery.ingestResponse?.snapshotsArchived).toBe(1);
+    expect(JSON.parse(postedBody).playSnapshot.characters[0].league_info.master_rating).toBe(1253);
   });
 });
 
