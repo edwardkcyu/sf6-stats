@@ -15,6 +15,7 @@ async function fetchBucklerDataJson(url: string, label: string): Promise<Content
     headers: {
       Accept: "application/json",
     },
+    signal: AbortSignal.timeout(15_000),
   });
 
   if (!res.ok) {

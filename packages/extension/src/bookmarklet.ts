@@ -74,6 +74,7 @@ async function fetchBucklerJson(dataUrl: string): Promise<unknown> {
     method: "GET",
     credentials: "include",
     headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
     throw new Error(`Buckler returned HTTP ${res.status}`);
