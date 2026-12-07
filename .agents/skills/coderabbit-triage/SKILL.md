@@ -13,6 +13,7 @@ Monitor GitHub Actions CI and CodeRabbit (`coderabbitai[bot]`) reviews, triage a
 ## Steps
 
 1. **Monitor CI & CodeRabbit Until Complete**:
+   - **Mandatory Post-PR / Post-Push Timer**: Immediately after opening a PR (`gh pr create`) or pushing a fix commit to an open PR (even if CodeRabbit has not yet appeared in check runs), call Antigravity's `schedule` tool (`DurationSeconds: 90`) in the **same turn** before ending the turn, and re-schedule every 90s (bounded retries up to ~10 minutes) until CI and CodeRabbit settle (never shell `sleep`).
    From a **trusted `main` checkout**, inspect check runs and CodeRabbit feedback:
    - `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr checks <pr_number> --repo edwardkcyu/sf6-stats`
    - [fetch-coderabbit-reviews.sh](./scripts/fetch-coderabbit-reviews.sh) (`./.agents/skills/coderabbit-triage/scripts/fetch-coderabbit-reviews.sh <pr_number>`) — outputs check status, the latest review summary only, and unresolved GraphQL review threads.

@@ -26,6 +26,7 @@ Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alte
 5. **Create / Inspect PRs via `edwardkcyu` Token**:
    - Use [gh-edwardkcyu.sh](./scripts/gh-edwardkcyu.sh) (e.g., `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr create --fill`).
    - Keep `spec/PLAN.md` synchronized using [spec-status](../spec-status/SKILL.md) (`👀 In Review` once opened, `✅ Done` with PR link and merge SHA once merged).
+   - **Mandatory Post-PR / Post-Push Timer**: Immediately after running `gh pr create` (or pushing new commits to an open PR), call Antigravity's `schedule` tool (`DurationSeconds: 90`) in the **same turn** before finishing so you reactively monitor CodeRabbit and CI via [coderabbit-triage](../coderabbit-triage/SKILL.md) (unless the user explicitly opts out).
 6. **Run AI PR Reviews & Triage**:
    - Run the blind subagent review workflow in [pr-review](../pr-review/SKILL.md) **once** when opening the PR to post a structured `P0`/`P1`/`P2` review onto the PR (refresh at most once at the end only if triage fixes materially change runtime behavior or architecture).
-   - Monitor CI + CodeRabbit via [coderabbit-triage](../coderabbit-triage/SKILL.md) with the severity gate, fix-on-fix rule, and hard **2-round auto-fix push budget**, then stop for final human review before merging.
+   - Monitor CI + CodeRabbit via [coderabbit-triage](../coderabbit-triage/SKILL.md) using the `schedule` timer (`DurationSeconds: 90`), the severity gate, fix-on-fix rule, and hard **2-round auto-fix push budget**, then stop for final human review before merging.
