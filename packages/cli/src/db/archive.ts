@@ -1,11 +1,19 @@
 import { appendFile, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { ArchiveMatchSchema, type ArchiveMatch } from "@sf6-stats/shared";
+import {
+  ArchiveMatchSchema,
+  RatingSnapshotSchema,
+  type ArchiveMatch,
+  type RatingSnapshot,
+} from "@sf6-stats/shared";
 
 /** Default directory storing git-tracked phase-partitioned `.jsonl` archives. */
 export const DEFAULT_ARCHIVE_DIR = Bun.fileURLToPath(
   new URL("../../../../data/archive", import.meta.url),
 );
+
+/** Filename for the append-only per-character rating snapshots archive. */
+export const RATING_SNAPSHOTS_FILENAME = "rating_snapshots.jsonl" as const;
 
 const PHASE_ARCHIVE_PATTERN = /^phase_(\d+)\.jsonl$/;
 
@@ -293,5 +301,183 @@ export async function appendMatchesToArchive(
     skippedCount,
     filesWritten,
     appendedReplayIds,
+  };
+}
+
+/** Resolves the full file path for `data/archive/rating_snapshots.jsonl`. */
+export function getRatingSnapshotsPath(archiveDir: string = DEFAULT_ARCHIVE_DIR): string {
+  return join(archiveDir, RATING_SNAPSHOTS_FILENAME);
+}
+
+/** Options for appending rating snapshots into `data/archive/rating_snapshots.jsonl`. */
+export interface AppendRatingSnapshotsOptions {
+  archiveDir?: string;
+  latestMatchAtByStream?: ReadonlyMap<string, number>;
+}
+
+/** Summary of an append-only rating snapshot write batch. */
+export interface AppendRatingSnapshotsResult {
+  appendedCount: number;
+  skippedCount: number;
+  filePath: string | null;
+  appendedSnapshots: RatingSnapshot[];
+}
+
+function formatSnapshotStreamKey(snapshot: Pick<RatingSnapshot, "my_cfn_id" | "phase_id" | "my_char_id">): string {
+  return `${snapshot.my_cfn_id}:${snapshot.phase_id}:${snapshot.my_char_id}`;
+}
+
+function formatSnapshotExactKey(snapshot: RatingSnapshot): string {
+  return [
+    snapshot.captured_at,
+    snapshot.phase_id,
+    snapshot.my_cfn_id,
+    snapshot.my_char_id,
+    snapshot.master_rating,
+    snapshot.league_point ?? "null",
+    snapshot.league_rank,
+  ].join("|");
+}
+
+function hasSameRatingValues(a: RatingSnapshot, b: RatingSnapshot): boolean {
+  return (
+    a.master_rating === b.master_rating &&
+    a.league_point === b.league_point &&
+    a.league_rank === b.league_rank
+  );
+}
+
+function parseRatingSnapshotLine(
+  rawLine: string,
+  filePath: string,
+  lineNumber: number,
+): RatingSnapshot | null {
+  const trimmed = rawLine.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(trimmed);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid JSON at ${filePath}:${lineNumber}: ${message}`, { cause: error });
+  }
+
+  try {
+    return RatingSnapshotSchema.parse(parsedJson);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid rating snapshot at ${filePath}:${lineNumber}: ${message}`, {
+      cause: error,
+    });
+  }
+}
+
+/** Reads and validates all persisted per-character rating snapshots from `rating_snapshots.jsonl`. */
+export async function readRatingSnapshots(
+  archiveDir: string = DEFAULT_ARCHIVE_DIR,
+): Promise<RatingSnapshot[]> {
+  const filePath = getRatingSnapshotsPath(archiveDir);
+  const file = Bun.file(filePath);
+  if (!(await file.exists())) {
+    return [];
+  }
+
+  const text = await file.text();
+  const lines = text.split(/\r?\n/);
+  const snapshots: RatingSnapshot[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const parsed = parseRatingSnapshotLine(lines[i]!, filePath, i + 1);
+    if (parsed !== null) {
+      snapshots.push(parsed);
+    }
+  }
+
+  return snapshots;
+}
+
+/**
+ * Validates and idempotently appends changed per-character rating snapshots into
+ * `data/archive/rating_snapshots.jsonl`. Skips duplicate observations unless ratings changed
+ * or a newer match occurred after the stream's previous snapshot.
+ */
+export async function appendRatingSnapshots(
+  snapshots: readonly RatingSnapshot[],
+  options: AppendRatingSnapshotsOptions = {},
+): Promise<AppendRatingSnapshotsResult> {
+  const archiveDir = options.archiveDir ?? DEFAULT_ARCHIVE_DIR;
+  const validated = snapshots.map((snapshot) => RatingSnapshotSchema.parse(snapshot));
+  if (validated.length === 0) {
+    return { appendedCount: 0, skippedCount: 0, filePath: null, appendedSnapshots: [] };
+  }
+
+  const existing = await readRatingSnapshots(archiveDir);
+  const exactKeys = new Set<string>();
+  const latestByStream = new Map<string, RatingSnapshot>();
+
+  for (const item of existing) {
+    exactKeys.add(formatSnapshotExactKey(item));
+    const streamKey = formatSnapshotStreamKey(item);
+    const prev = latestByStream.get(streamKey);
+    if (prev === undefined || item.captured_at >= prev.captured_at) {
+      latestByStream.set(streamKey, item);
+    }
+  }
+
+  const sortedIncoming = [...validated].sort((a, b) => a.captured_at - b.captured_at);
+  const toAppend: RatingSnapshot[] = [];
+  let skippedCount = 0;
+
+  for (const item of sortedIncoming) {
+    const exactKey = formatSnapshotExactKey(item);
+    if (exactKeys.has(exactKey)) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const streamKey = formatSnapshotStreamKey(item);
+    const prev = latestByStream.get(streamKey);
+    const latestMatchAt = options.latestMatchAtByStream?.get(streamKey);
+    const hadNewMatchAfterPrev =
+      prev !== undefined && latestMatchAt !== undefined && latestMatchAt > prev.captured_at;
+
+    if (prev !== undefined && hasSameRatingValues(prev, item) && !hadNewMatchAfterPrev) {
+      skippedCount += 1;
+      continue;
+    }
+
+    exactKeys.add(exactKey);
+    if (prev === undefined || item.captured_at >= prev.captured_at) {
+      latestByStream.set(streamKey, item);
+    }
+    toAppend.push(item);
+  }
+
+  if (toAppend.length === 0) {
+    return { appendedCount: 0, skippedCount, filePath: null, appendedSnapshots: [] };
+  }
+
+  await mkdir(archiveDir, { recursive: true });
+  const targetPath = getRatingSnapshotsPath(archiveDir);
+  let prefix = "";
+  const existingFile = Bun.file(targetPath);
+  if ((await existingFile.exists()) && existingFile.size > 0) {
+    const lastByte = await existingFile.slice(existingFile.size - 1, existingFile.size).text();
+    if (lastByte !== "\n") {
+      prefix = "\n";
+    }
+  }
+
+  const payload = `${prefix}${toAppend.map((item) => JSON.stringify(item)).join("\n")}\n`;
+  await appendFile(targetPath, payload, "utf8");
+
+  return {
+    appendedCount: toAppend.length,
+    skippedCount,
+    filePath: targetPath,
+    appendedSnapshots: toAppend,
   };
 }

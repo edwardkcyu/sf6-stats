@@ -6,6 +6,7 @@ import {
   SET_MAX_GAP_SECONDS,
   type ArchiveMatch,
   type PrivateNotes,
+  type RatingSnapshot,
 } from "@sf6-stats/shared";
 import {
   applyPrivateNotesToDatabase,
@@ -961,5 +962,183 @@ describe("engine/reconstruct.ts", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe("tail-match MR settlement gate (6-part validation)", () => {
+  function makeSnap(overrides: Partial<RatingSnapshot> = {}): RatingSnapshot {
+    return {
+      v: 1,
+      captured_at: 1796545900,
+      phase_id: 14,
+      my_cfn_id: 1155748759,
+      my_char_id: "ryu",
+      master_rating: 1253,
+      master_rating_ranking: 531524,
+      league_point: 35172,
+      league_rank: 36,
+      raw_source: "buckler-play",
+      ...overrides,
+    };
+  }
+
+  test("settles live SJSCX8Y6B (1244 + 9 = 1253) across sessions, sets, and phases, then self-heals on M+1", () => {
+    const m1 = makeMatch({
+      replay_id: "SKHQ3XEJB",
+      played_at: 1796545715,
+      phase_id: 14,
+      result: MATCH_RESULT.WIN,
+      my_mr_reported: 1234,
+      opp_mr: 1312,
+    });
+    const m2 = makeMatch({
+      replay_id: "SJSCX8Y6B",
+      played_at: 1796545862,
+      phase_id: 14,
+      result: MATCH_RESULT.WIN,
+      my_mr_reported: 1244,
+      opp_mr: 1302,
+      opp_cfn_id: 2147146972,
+      opp_char_id: "jamie",
+    });
+
+    const settled = reconstructMatches([m1, m2], {
+      snapshotTiming: "pre-match",
+      ratingSnapshots: [makeSnap({ captured_at: 1796545900, master_rating: 1253 })],
+    });
+
+    expect(settled.tailSettlements).toHaveLength(1);
+    expect(settled.tailSettlements[0]?.status).toBe("settled");
+    expect(settled.tailSettlements[0]?.delta).toBe(9);
+    expect(settled.enrichedMatches[1]?.myMrAfter).toBe(1253);
+    expect(settled.enrichedMatches[1]?.mrDelta).toBe(9);
+    expect(settled.sessions[0]?.endMr).toBe(1253);
+    expect(settled.sessions[0]?.mrDelta).toBe(19);
+    expect(settled.phaseWatermarks[0]?.endingMr).toBe(1253);
+
+    // Self-healing: once M+1 arrives, M+1's pre-match MR settles SJSCX8Y6B directly
+    const m3 = makeMatch({
+      replay_id: "NEXT_MATCH",
+      played_at: 1796546000,
+      phase_id: 14,
+      result: MATCH_RESULT.LOSS,
+      my_mr_reported: 1253,
+      opp_mr: 1260,
+    });
+    const nextRun = reconstructMatches([m1, m2, m3], {
+      snapshotTiming: "pre-match",
+      ratingSnapshots: [makeSnap({ captured_at: 1796545900, master_rating: 1253 })],
+    });
+    expect(nextRun.enrichedMatches[1]?.myMrAfter).toBe(1253);
+    expect(nextRun.enrichedMatches[2]?.myMrAfter).toBeNull();
+    expect(nextRun.tailSettlements[0]?.reason).toBe("before_match");
+  });
+
+  test("enforces phase isolation, stale cache detection, elo_mismatch, unmatched_regime, char isolation, and opp_mr=null bounds", () => {
+    const ryuWin = makeMatch({
+      replay_id: "RYU_TAIL",
+      played_at: 1796545862,
+      phase_id: 14,
+      my_char_id: "ryu",
+      result: MATCH_RESULT.WIN,
+      my_mr_reported: 1244,
+      opp_mr: 1302,
+    });
+
+    // 1. Phase reset mismatch
+    const phaseReset = computeMatchRatings([ryuWin], {
+      snapshotTiming: "pre-match",
+      ratingSnapshots: [makeSnap({ phase_id: 15, captured_at: 1796546000, master_rating: 1410 })],
+    });
+    expect(phaseReset.ratings[0]?.myMrAfter).toBeNull();
+    expect(phaseReset.tailSettlements[0]?.reason).toBe("phase_mismatch");
+
+    // 2. Stale /play cache (delta=0 on a win)
+    const staleCache = computeMatchRatings([ryuWin], {
+      snapshotTiming: "pre-match",
+      ratingSnapshots: [makeSnap({ master_rating: 1244 })],
+    });
+    expect(staleCache.ratings[0]?.myMrAfter).toBeNull();
+    expect(staleCache.tailSettlements[0]?.reason).toBe("stale");
+
+    // 3. Stale cache even on lopsided upset where expectedDelta=+3
+    const lopsidedWin = makeMatch({
+      replay_id: "LOPSIDED_WIN",
+      played_at: 1796545862,
+      phase_id: 14,
+      result: MATCH_RESULT.WIN,
+      my_mr_reported: 1600,
+      opp_mr: 1300,
+    });
+    const lopsidedStale = computeMatchRatings([lopsidedWin], {
+      snapshotTiming: "pre-match",
+      ratingSnapshots: [makeSnap({ master_rating: 1600 })],
+    });
+    expect(lopsidedStale.ratings[0]?.myMrAfter).toBeNull();
+    expect(lopsidedStale.tailSettlements[0]?.reason).toBe("stale");
+
+    // 4. /play ahead of battlelog (+18 MR) -> elo_mismatch
+    const ahead = computeMatchRatings([ryuWin], {
+      snapshotTiming: "pre-match",
+      ratingSnapshots: [makeSnap({ master_rating: 1262 })],
+    });
+    expect(ahead.ratings[0]?.myMrAfter).toBeNull();
+    expect(ahead.tailSettlements[0]?.reason).toBe("elo_mismatch");
+
+    // 5. Diamond 5 -> Master LP match -> unmatched_regime
+    const lpPromo = makeMatch({
+      replay_id: "LP_PROMO",
+      played_at: 1796545862,
+      phase_id: 14,
+      rating_type: "LP",
+      my_mr_reported: null,
+      my_lp_reported: 24980,
+      my_rank_code: RANK_CODE.DIAMOND_5,
+      opp_mr: null,
+    });
+    const promoRes = computeMatchRatings([lpPromo], {
+      snapshotTiming: "pre-match",
+      ratingSnapshots: [makeSnap({ master_rating: 1500 })],
+    });
+    expect(promoRes.ratings[0]?.myMrAfter).toBeNull();
+    expect(promoRes.tailSettlements[0]?.reason).toBe("unmatched_regime");
+
+    // 6. Secondary character isolation: Ryu snapshot does not settle Ken
+    const kenTail = makeMatch({
+      replay_id: "KEN_TAIL",
+      played_at: 1796545862,
+      phase_id: 14,
+      my_char_id: "ken",
+      my_mr_reported: 1500,
+      opp_mr: 1500,
+    });
+    const charIso = computeMatchRatings([kenTail], {
+      snapshotTiming: "pre-match",
+      ratingSnapshots: [makeSnap({ my_char_id: "ryu", master_rating: 1253 })],
+    });
+    expect(charIso.ratings[0]?.myMrAfter).toBeNull();
+    expect(charIso.tailSettlements).toHaveLength(0);
+
+    // 7. opp_mr === null conservative bounds: +8 passes, +20 rejects
+    const nullOppWin = makeMatch({
+      replay_id: "NULL_OPP",
+      played_at: 1796545862,
+      phase_id: 14,
+      result: MATCH_RESULT.WIN,
+      my_mr_reported: 1500,
+      opp_mr: null,
+    });
+    expect(
+      computeMatchRatings([nullOppWin], {
+        snapshotTiming: "pre-match",
+        ratingSnapshots: [makeSnap({ master_rating: 1508 })],
+      }).ratings[0]?.myMrAfter,
+    ).toBe(1508);
+    expect(
+      computeMatchRatings([nullOppWin], {
+        snapshotTiming: "pre-match",
+        ratingSnapshots: [makeSnap({ master_rating: 1520 })],
+      }).tailSettlements[0]?.reason,
+    ).toBe("elo_mismatch");
   });
 });

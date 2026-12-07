@@ -10,6 +10,8 @@ import {
   DEFAULT_DB_PATH,
   DEFAULT_PHASES_CONFIG_PATH,
   DEFAULT_PRIVATE_NOTES_PATH,
+  RATING_SNAPSHOTS_FILENAME,
+  getRatingSnapshotsPath,
   listArchiveFiles,
   openDatabase,
 } from "../db";
@@ -205,6 +207,11 @@ async function resolveSafeAllowlist(params: {
     }
   }
 
+  const snapshotsPath = join(canonArchive, RATING_SNAPSHOTS_FILENAME);
+  if (await Bun.file(snapshotsPath).exists()) {
+    candidates.push(`${relArchive}/${RATING_SNAPSHOTS_FILENAME}`);
+  }
+
   for (const exportFile of [MATCHES_PARQUET_FILENAME, SUMMARY_JSON_FILENAME]) {
     const fullPath = join(canonExport, exportFile);
     if (await Bun.file(fullPath).exists()) {
@@ -289,8 +296,11 @@ export async function runSyncPipeline(options: SyncOptions = {}): Promise<SyncRe
 
   let rebuiltFromArchive = false;
   if (dbPath !== ":memory:" && !(await Bun.file(dbPath).exists())) {
-    const archiveFiles = await listArchiveFiles(archiveDir);
-    if (archiveFiles.length === 0) {
+    const [archiveFiles, hasSnapshotArchive] = await Promise.all([
+      listArchiveFiles(archiveDir),
+      Bun.file(getRatingSnapshotsPath(archiveDir)).exists(),
+    ]);
+    if (archiveFiles.length === 0 && !hasSnapshotArchive) {
       throw new Error(
         `Database not found at ${dbPath} and no archive files exist in ${archiveDir}.`,
       );
@@ -307,7 +317,12 @@ export async function runSyncPipeline(options: SyncOptions = {}): Promise<SyncRe
   }
 
   let preservedGeneratedAt: string | undefined;
-  if (ingest.insertedCount === 0 && ingest.archivedCount === 0 && !rebuiltFromArchive) {
+  if (
+    ingest.insertedCount === 0 &&
+    ingest.archivedCount === 0 &&
+    ingest.snapshotsArchived === 0 &&
+    !rebuiltFromArchive
+  ) {
     const existingSummaryFile = Bun.file(join(exportDir, SUMMARY_JSON_FILENAME));
     if (await existingSummaryFile.exists()) {
       try {

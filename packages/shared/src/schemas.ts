@@ -5,6 +5,7 @@ import {
   MAX_RANK_CODE,
   MIN_RANK_CODE,
   RANKED_CONTROL_TYPES,
+  RATING_SNAPSHOT_SOURCES,
   RATING_TYPES,
   RAW_SOURCES,
   ROUND_FINISH_REGEX,
@@ -183,9 +184,71 @@ export const PrivateNotesSchema = z
   })
   .strict();
 
+/**
+ * Strict schema for canonical per-character rating snapshots persisted in
+ * public `data/archive/rating_snapshots.jsonl`.
+ */
+export const RatingSnapshotSchema = z
+  .object({
+    v: z.literal(1),
+    captured_at: z.number().int().nonnegative(),
+    phase_id: z.number().int().nonnegative(),
+    my_cfn_id: z.number().int().positive(),
+    my_char_id: z
+      .string()
+      .min(1)
+      .regex(/^[a-z0-9_-]+$/),
+    master_rating: z.number().int().min(0),
+    master_rating_ranking: z.number().int().min(0),
+    league_point: z.number().int().min(0).nullable(),
+    league_rank: z.number().int().min(MIN_RANK_CODE).max(MAX_RANK_CODE),
+    season_id: z.number().int().nonnegative().nullable().optional(),
+    raw_source: z.enum(RATING_SNAPSHOT_SOURCES),
+  })
+  .strict()
+  .superRefine((snapshot, ctx) => {
+    if (snapshot.master_rating === 0 && snapshot.league_point === null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["master_rating"],
+        message: "Unranked snapshot (master_rating === 0 and league_point === null) is not allowed",
+      });
+    }
+  });
+
+/** Schema for `league_info` inside Buckler `/play.json` `character_league_infos` entries. */
+export const PlayLeagueInfoSchema = z.object({
+  league_point: z.number().int(),
+  league_rank: z.number().int().min(MIN_RANK_CODE).max(MAX_RANK_CODE),
+  master_league: z.number().int().min(0).max(MAX_RANK_CODE).optional(),
+  master_rating: z.number().int().min(0),
+  master_rating_ranking: z.number().int().min(0).optional(),
+});
+
+/** Schema for an individual character entry in Buckler `/play.json` `character_league_infos`. */
+export const PlayCharacterLeagueSchema = z.object({
+  character_id: z.number().int().positive(),
+  character_tool_name: z.string().min(1).nullish(),
+  character_name: z.string().nullish(),
+  is_played: z.boolean().optional(),
+  league_info: PlayLeagueInfoSchema,
+});
+
+/** Schema for the normalized `playSnapshot` object attached to capture batches or standalone payloads. */
+export const PlaySnapshotPayloadSchema = z.object({
+  capturedAt: z.union([z.number().int().nonnegative(), z.string().min(1)]),
+  cfnId: z.number().int().positive().optional(),
+  seasonId: z.number().int().nonnegative().nullish(),
+  characters: z.array(PlayCharacterLeagueSchema),
+});
+
 export type ArchiveMatch = z.infer<typeof ArchiveMatchSchema>;
 export type BucklerPlayerInfo = z.infer<typeof BucklerPlayerInfoSchema>;
 export type BucklerRawMatch = z.infer<typeof BucklerRawMatchSchema>;
+export type RatingSnapshot = z.infer<typeof RatingSnapshotSchema>;
+export type PlayLeagueInfo = z.infer<typeof PlayLeagueInfoSchema>;
+export type PlayCharacterLeague = z.infer<typeof PlayCharacterLeagueSchema>;
+export type PlaySnapshotPayload = z.infer<typeof PlaySnapshotPayloadSchema>;
 export type PlayerNoteEntry = z.infer<typeof PlayerNoteEntrySchema>;
 export type SessionNoteEntry = z.infer<typeof SessionNoteEntrySchema>;
 export type MatchNoteEntry = z.infer<typeof MatchNoteEntrySchema>;

@@ -405,6 +405,21 @@ export type SetOutcome = (typeof SET_OUTCOMES)[number];
 export const RAW_SOURCES = ["buckler-ext", "manual-cli", "csv-import"] as const;
 export type RawSource = (typeof RAW_SOURCES)[number];
 
+/** Supported rating snapshot ingestion sources. */
+export const RATING_SNAPSHOT_SOURCES = ["buckler-play"] as const;
+export type RatingSnapshotSource = (typeof RATING_SNAPSHOT_SOURCES)[number];
+
+/** Global Master Rate leaderboard rank cutoff for Legend tier (Top 500). */
+export const LEGEND_MAX_RANKING = 500 as const;
+
+/** Buckler sentinel `league_rank` emitted for unranked characters (`league_point: -1`). */
+export const BUCKLER_UNRANKED_LEAGUE_RANK = 39 as const;
+
+/** Returns true for Buckler synthetic roster entries (`253` = "Any", `254` = "Random"). */
+export function isSyntheticBucklerCharacterId(characterId: number): boolean {
+  return characterId === 253 || characterId === 254;
+}
+
 /** Canonical round-finish condition tags recorded in `round_finishes`. */
 export const ROUND_FINISH_TAGS = [
   "KO",

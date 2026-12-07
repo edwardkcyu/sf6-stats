@@ -5,6 +5,8 @@ import {
   PrivateNotesSchema,
   type ArchiveMatch,
   type PrivateNotes,
+  type RatingSnapshot,
+  type RatingSnapshotSource,
   type SessionNoteEntry,
 } from "@sf6-stats/shared";
 import { applyPrivateNotesToDatabase, type ApplyPrivateNotesResult } from "../db";
@@ -14,6 +16,7 @@ import {
   type PhaseWatermark,
   type RatingAnomaly,
   type RatingSnapshotTiming,
+  type TailSettlementDiagnostic,
 } from "./ratings";
 import { clusterSessions, reconcileSessionNotes, type SessionAggregate } from "./sessions";
 import { buildFt2Sets, type SetAggregate } from "./sets";
@@ -49,6 +52,7 @@ export interface ReconstructOptions {
   sessionGapSeconds?: number;
   setMaxGapSeconds?: number;
   anomalyTolerance?: number;
+  ratingSnapshots?: readonly RatingSnapshot[];
 }
 
 /** Deterministic reconstructed state derived from canonical `ArchiveMatch[]` records. */
@@ -57,8 +61,10 @@ export interface ReconstructedState {
   sessions: SessionAggregate[];
   sets: SetAggregate[];
   enrichedMatches: EnrichedMatchRow[];
+  ratingSnapshots: RatingSnapshot[];
   phaseWatermarks: PhaseWatermark[];
   anomalies: RatingAnomaly[];
+  tailSettlements: TailSettlementDiagnostic[];
   duplicateReplayIdsSkipped: number;
   snapshotTiming: RatingSnapshotTiming;
 }
@@ -66,6 +72,7 @@ export interface ReconstructedState {
 /** Options configuring live SQLite database reconstruction via `reconstructDatabase`. */
 export interface ReconstructDatabaseOptions extends ReconstructOptions {
   additionalMatches?: readonly ArchiveMatch[];
+  additionalSnapshots?: readonly RatingSnapshot[];
   /**
    * When false (default), aborts and rolls back if any live SQLite-only session note
    * cannot be reconciled (e.g. when two annotated sessions merge). Set true to commit
@@ -80,8 +87,10 @@ export interface ReconstructDatabaseResult {
   sessionsCount: number;
   setsCount: number;
   matchesCount: number;
+  snapshotsCount: number;
   duplicateReplayIdsSkipped: number;
   anomalies: RatingAnomaly[];
+  tailSettlements: TailSettlementDiagnostic[];
   notesApplied: ApplyPrivateNotesResult;
   reconciledSessionNotes: Record<string, string>;
   unmatchedSessionNotes: string[];
@@ -151,6 +160,40 @@ function buildPlayers(sortedMatches: readonly ArchiveMatch[]): PlayerAggregate[]
   return Array.from(playersMap.values());
 }
 
+function deduplicateAndSortSnapshots(
+  snapshots: readonly RatingSnapshot[] | undefined,
+): RatingSnapshot[] {
+  if (snapshots === undefined || snapshots.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const unique: RatingSnapshot[] = [];
+  for (const s of snapshots) {
+    const key = [
+      s.captured_at,
+      s.phase_id,
+      s.my_cfn_id,
+      s.my_char_id,
+      s.master_rating,
+      s.league_point ?? "null",
+      s.league_rank,
+    ].join("|");
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    unique.push(s);
+  }
+  unique.sort(
+    (a, b) =>
+      a.captured_at - b.captured_at ||
+      a.phase_id - b.phase_id ||
+      a.my_cfn_id - b.my_cfn_id ||
+      compareReplayIds(a.my_char_id, b.my_char_id),
+  );
+  return unique;
+}
+
 /**
  * Executes the complete deterministic reconstruction pipeline over `matches`:
  * deduplication + chronological sort, opponent identity snapshots, intra-phase MR/LP deltas,
@@ -165,12 +208,14 @@ export function reconstructMatches(
   const snapshotTiming = options.snapshotTiming ?? DEFAULT_SNAPSHOT_TIMING;
 
   const { sorted, duplicateReplayIdsSkipped } = sortMatchesChronologically(matches);
+  const ratingSnapshots = deduplicateAndSortSnapshots(options.ratingSnapshots);
   const players = buildPlayers(sorted);
-  const { ratings, phaseWatermarks, anomalies } = computeMatchRatings(sorted, {
+  const { ratings, phaseWatermarks, anomalies, tailSettlements } = computeMatchRatings(sorted, {
     trackedCfnId,
     primaryCharId,
     snapshotTiming,
     anomalyTolerance: options.anomalyTolerance,
+    ratingSnapshots,
   });
   const { sessions, matchSessionIds } = clusterSessions(sorted, ratings, {
     sessionGapSeconds: options.sessionGapSeconds,
@@ -206,15 +251,17 @@ export function reconstructMatches(
     sessions,
     sets,
     enrichedMatches,
+    ratingSnapshots,
     phaseWatermarks,
     anomalies,
+    tailSettlements,
     duplicateReplayIdsSkipped,
     snapshotTiming,
   };
 }
 
 function insertReconstructedRows(db: Database, reconstructed: ReconstructedState): void {
-  if (reconstructed.enrichedMatches.length === 0) {
+  if (reconstructed.enrichedMatches.length === 0 && reconstructed.ratingSnapshots.length === 0) {
     return;
   }
 
@@ -400,6 +447,43 @@ function insertReconstructedRows(db: Database, reconstructed: ReconstructedState
   }
   for (const wm of reconstructed.phaseWatermarks) {
     updatePhaseWatermarkStmt.run(wm.startingMr, wm.peakMr, wm.endingMr, wm.phaseId);
+  }
+  if (reconstructed.ratingSnapshots.length > 0) {
+    const insertSnapshotStmt = db.query<
+      unknown,
+      [
+        number,
+        number,
+        number,
+        string,
+        number,
+        number,
+        number | null,
+        number,
+        number | null,
+        string,
+      ]
+    >(
+      `INSERT INTO rating_snapshots (
+        captured_at, phase_id, my_cfn_id, my_char_id,
+        master_rating, master_rating_ranking, league_point, league_rank,
+        season_id, raw_source
+      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+    );
+    for (const s of reconstructed.ratingSnapshots) {
+      insertSnapshotStmt.run(
+        s.captured_at,
+        s.phase_id,
+        s.my_cfn_id,
+        s.my_char_id,
+        s.master_rating,
+        s.master_rating_ranking,
+        s.league_point,
+        s.league_rank,
+        s.season_id ?? null,
+        s.raw_source,
+      );
+    }
   }
 }
 
@@ -608,6 +692,57 @@ function readExistingMatchesFromDatabase(
   });
 }
 
+interface DbRatingSnapshotRow {
+  captured_at: number;
+  phase_id: number;
+  my_cfn_id: number;
+  my_char_id: string;
+  master_rating: number;
+  master_rating_ranking: number;
+  league_point: number | null;
+  league_rank: number;
+  season_id: number | null;
+  raw_source: RatingSnapshotSource;
+}
+
+function hasRatingSnapshotsTable(db: Database): boolean {
+  const row = db
+    .query<{ found: number }, []>(
+      "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'rating_snapshots' LIMIT 1",
+    )
+    .get();
+  return row !== null;
+}
+
+function readExistingSnapshotsFromDatabase(db: Database): RatingSnapshot[] {
+  if (!hasRatingSnapshotsTable(db)) {
+    return [];
+  }
+  const rows = db
+    .query<DbRatingSnapshotRow, []>(
+      `SELECT
+        captured_at, phase_id, my_cfn_id, my_char_id,
+        master_rating, master_rating_ranking, league_point, league_rank,
+        season_id, raw_source
+      FROM rating_snapshots`,
+    )
+    .all();
+
+  return rows.map((row) => ({
+    v: 1,
+    captured_at: row.captured_at,
+    phase_id: row.phase_id,
+    my_cfn_id: row.my_cfn_id,
+    my_char_id: row.my_char_id,
+    master_rating: row.master_rating,
+    master_rating_ranking: row.master_rating_ranking,
+    league_point: row.league_point,
+    league_rank: row.league_rank,
+    ...(row.season_id !== null ? { season_id: row.season_id } : {}),
+    raw_source: row.raw_source,
+  }));
+}
+
 /**
  * Recomputes sessions, FT2 sets, intra-phase MR/LP deltas, and phase watermarks in-place
  * inside a live `sf6_stats.db` transaction (merging any `additionalMatches` and preserving
@@ -646,11 +781,22 @@ export function reconstructDatabase(
         ? [...existingMatches, ...options.additionalMatches]
         : existingMatches;
 
+    const existingSnapshots = readExistingSnapshotsFromDatabase(db);
+    const combinedSnapshots = [
+      ...existingSnapshots,
+      ...(options.ratingSnapshots ?? []),
+      ...(options.additionalSnapshots ?? []),
+    ];
+
     const reconstructed = reconstructMatches(combinedMatches, {
       ...options,
       snapshotTiming: effectiveTiming,
+      ratingSnapshots: combinedSnapshots,
     });
 
+    if (hasRatingSnapshotsTable(db)) {
+      db.exec("DELETE FROM rating_snapshots;");
+    }
     db.exec("DELETE FROM matches;");
     db.exec("DELETE FROM sets;");
     db.exec("DELETE FROM sessions;");
@@ -689,8 +835,10 @@ export function reconstructDatabase(
       sessionsCount: reconstructed.sessions.length,
       setsCount: reconstructed.sets.length,
       matchesCount: reconstructed.enrichedMatches.length,
+      snapshotsCount: reconstructed.ratingSnapshots.length,
       duplicateReplayIdsSkipped: reconstructed.duplicateReplayIdsSkipped,
       anomalies: reconstructed.anomalies,
+      tailSettlements: reconstructed.tailSettlements,
       notesApplied,
       reconciledSessionNotes: reconciliation.reconciledSessionNotes,
       unmatchedSessionNotes: reconciliation.unmatchedSessionNotes,
