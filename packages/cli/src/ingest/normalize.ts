@@ -515,10 +515,10 @@ export function extractPlaySnapshotFromPayload(payload: unknown): unknown | null
       const capturedAt =
         typeof root.capturedAt === "number" || typeof root.capturedAt === "string"
           ? root.capturedAt
-          : Math.floor(Date.now() / 1000);
+          : undefined;
 
       return {
-        capturedAt,
+        ...(capturedAt !== undefined ? { capturedAt } : {}),
         ...(cfnId !== undefined ? { cfnId } : {}),
         ...(seasonId !== undefined ? { seasonId } : {}),
         characters: play.character_league_infos,

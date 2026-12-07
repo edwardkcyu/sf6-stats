@@ -11,6 +11,7 @@ import {
   DEFAULT_PHASES_CONFIG_PATH,
   DEFAULT_PRIVATE_NOTES_PATH,
   RATING_SNAPSHOTS_FILENAME,
+  getRatingSnapshotsPath,
   listArchiveFiles,
   openDatabase,
 } from "../db";
@@ -295,8 +296,11 @@ export async function runSyncPipeline(options: SyncOptions = {}): Promise<SyncRe
 
   let rebuiltFromArchive = false;
   if (dbPath !== ":memory:" && !(await Bun.file(dbPath).exists())) {
-    const archiveFiles = await listArchiveFiles(archiveDir);
-    if (archiveFiles.length === 0) {
+    const [archiveFiles, hasSnapshotArchive] = await Promise.all([
+      listArchiveFiles(archiveDir),
+      Bun.file(getRatingSnapshotsPath(archiveDir)).exists(),
+    ]);
+    if (archiveFiles.length === 0 && !hasSnapshotArchive) {
       throw new Error(
         `Database not found at ${dbPath} and no archive files exist in ${archiveDir}.`,
       );

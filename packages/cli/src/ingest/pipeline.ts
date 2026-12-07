@@ -21,6 +21,7 @@ import {
   appendRatingSnapshots,
   applyPrivateNotesToDatabase,
   getKnownReplayIds,
+  getRatingSnapshotsPath,
   listArchiveFiles,
   loadPhaseDefinitions,
   loadPrivateNotes,
@@ -108,7 +109,10 @@ function getDatabaseCounts(db: Database): {
   return { totalMatches, sessionsCount, setsCount };
 }
 
-function getLatestMatchAtByStream(db: Database): Map<string, number> {
+function getLatestMatchAtByStream(
+  db: Database,
+  pendingMatches: readonly ArchiveMatch[] = [],
+): Map<string, number> {
   const rows = db
     .query<
       { my_cfn_id: number; phase_id: number; my_char_id: string; max_played_at: number },
@@ -123,6 +127,13 @@ function getLatestMatchAtByStream(db: Database): Map<string, number> {
   const map = new Map<string, number>();
   for (const row of rows) {
     map.set(`${row.my_cfn_id}:${row.phase_id}:${row.my_char_id}`, row.max_played_at);
+  }
+  for (const m of pendingMatches) {
+    const key = `${m.my_cfn_id}:${m.phase_id}:${m.my_char_id}`;
+    const prev = map.get(key);
+    if (prev === undefined || m.played_at > prev) {
+      map.set(key, m.played_at);
+    }
   }
   return map;
 }
@@ -191,9 +202,13 @@ export async function ingestArchiveMatches(
       }
     }
 
-    // Cold-DB hydration: if SQLite is empty but archive/*.jsonl exists, hydrate first so
-    // session clustering, FT2 sets, MR deltas, and private notes stay consistent.
-    if (existingDbIds.size === 0 && (archiveFiles ?? (await listArchiveFiles(archiveDir))).length > 0) {
+    // Cold-DB hydration: if SQLite is empty but archive/*.jsonl or rating_snapshots.jsonl exists,
+    // hydrate first so session clustering, FT2 sets, MR deltas, and private notes stay consistent.
+    const hasSnapshotArchive = await Bun.file(getRatingSnapshotsPath(archiveDir)).exists();
+    if (
+      existingDbIds.size === 0 &&
+      ((archiveFiles ?? (await listArchiveFiles(archiveDir))).length > 0 || hasSnapshotArchive)
+    ) {
       const [archiveMatches, archiveSnapshots] = await Promise.all([
         readArchiveMatches(archiveDir),
         readRatingSnapshots(archiveDir),
@@ -256,13 +271,26 @@ export async function ingestArchiveMatches(
       };
     }
 
+    const snapshotArchiveResult =
+      incomingSnapshots.length > 0
+        ? await appendRatingSnapshots(incomingSnapshots, {
+            archiveDir,
+            latestMatchAtByStream: getLatestMatchAtByStream(db, unseenDbMatches),
+          })
+        : {
+            appendedCount: 0,
+            skippedCount: 0,
+            filePath: null,
+            appendedSnapshots: [] as RatingSnapshot[],
+          };
+
     let tailSettlements: TailSettlementDiagnostic[] = [];
     const counts =
-      unseenDbMatches.length > 0 || incomingSnapshots.length > 0
+      unseenDbMatches.length > 0 || snapshotArchiveResult.appendedSnapshots.length > 0
         ? (() => {
             const reconstructed = reconstructDatabase(db, {
               additionalMatches: unseenDbMatches,
-              additionalSnapshots: incomingSnapshots,
+              additionalSnapshots: snapshotArchiveResult.appendedSnapshots,
               trackedCfnId,
               primaryCharId,
               snapshotTiming: options.snapshotTiming,
@@ -284,14 +312,6 @@ export async function ingestArchiveMatches(
             knownReplayIds: existingArchiveIds,
           })
         : { appendedCount: 0, filesWritten: [] as string[], appendedReplayIds: [] as string[] };
-
-    const snapshotArchiveResult =
-      incomingSnapshots.length > 0
-        ? await appendRatingSnapshots(incomingSnapshots, {
-            archiveDir,
-            latestMatchAtByStream: getLatestMatchAtByStream(db),
-          })
-        : { appendedCount: 0, skippedCount: 0, filePath: null };
 
     if (options.knownArchiveIds !== undefined) {
       for (const id of archiveResult.appendedReplayIds) {

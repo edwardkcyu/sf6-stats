@@ -320,6 +320,7 @@ export interface AppendRatingSnapshotsResult {
   appendedCount: number;
   skippedCount: number;
   filePath: string | null;
+  appendedSnapshots: RatingSnapshot[];
 }
 
 function formatSnapshotStreamKey(snapshot: Pick<RatingSnapshot, "my_cfn_id" | "phase_id" | "my_char_id">): string {
@@ -410,7 +411,7 @@ export async function appendRatingSnapshots(
   const archiveDir = options.archiveDir ?? DEFAULT_ARCHIVE_DIR;
   const validated = snapshots.map((snapshot) => RatingSnapshotSchema.parse(snapshot));
   if (validated.length === 0) {
-    return { appendedCount: 0, skippedCount: 0, filePath: null };
+    return { appendedCount: 0, skippedCount: 0, filePath: null, appendedSnapshots: [] };
   }
 
   const existing = await readRatingSnapshots(archiveDir);
@@ -456,7 +457,7 @@ export async function appendRatingSnapshots(
   }
 
   if (toAppend.length === 0) {
-    return { appendedCount: 0, skippedCount, filePath: null };
+    return { appendedCount: 0, skippedCount, filePath: null, appendedSnapshots: [] };
   }
 
   await mkdir(archiveDir, { recursive: true });
@@ -477,5 +478,6 @@ export async function appendRatingSnapshots(
     appendedCount: toAppend.length,
     skippedCount,
     filePath: targetPath,
+    appendedSnapshots: toAppend,
   };
 }

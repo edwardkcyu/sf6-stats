@@ -928,4 +928,125 @@ describe("Buckler /play snapshot normalization, ingest, and rebuild", () => {
       rebuiltDb.close();
     }
   });
+
+  test("rejects raw /play.json without capturedAt, preserves live-vs-rebuild parity, and hydrates snapshot-only archives", async () => {
+    const dir = await makeTempDir();
+    const dbPath = join(dir, "sf6_stats.db");
+    const archiveDir = join(dir, "archive");
+    const phasesPath = join(dir, "phases.json");
+    const notesPath = join(dir, "notes.json");
+    await Bun.write(phasesPath, JSON.stringify(TEST_PHASES));
+
+    // 1. Raw /play.json without capturedAt must be rejected (no import-time fallback)
+    await expect(
+      ingestBucklerPayload(
+        {
+          pageProps: {
+            sid: "1155748759",
+            play: {
+              character_league_infos: [
+                {
+                  character_id: 1,
+                  character_tool_name: "ryu",
+                  league_info: {
+                    league_point: 35172,
+                    league_rank: 36,
+                    master_league: 36,
+                    master_rating: 1253,
+                    master_rating_ranking: 531524,
+                  },
+                },
+              ],
+            },
+          },
+        },
+        { dbPath, archiveDir, phasesConfigPath: phasesPath, notesPath },
+      ),
+    ).rejects.toThrow(/Invalid playSnapshot/);
+
+    // 2. Live DB stores only snapshots that were actually archived (parity with sf6 rebuild)
+    const firstSnapPayload = {
+      matches: [],
+      playSnapshot: {
+        capturedAt: 1796545000,
+        cfnId: DEFAULT_CFN_ID,
+        characters: [
+          {
+            character_id: 1,
+            character_tool_name: "ryu",
+            league_info: {
+              league_point: 35172,
+              league_rank: 36,
+              master_league: 36,
+              master_rating: 1253,
+              master_rating_ranking: 531524,
+            },
+          },
+        ],
+      },
+    };
+    const r1 = await ingestBucklerPayload(firstSnapPayload, {
+      dbPath,
+      archiveDir,
+      phasesConfigPath: phasesPath,
+      notesPath,
+    });
+    expect(r1.snapshotsArchived).toBe(1);
+
+    // Unchanged snapshot with later capturedAt and no newer match is skipped by archive AND not stored in live DB
+    const r2 = await ingestBucklerPayload(
+      {
+        ...firstSnapPayload,
+        playSnapshot: { ...firstSnapPayload.playSnapshot, capturedAt: 1796546000 },
+      },
+      { dbPath, archiveDir, phasesConfigPath: phasesPath, notesPath },
+    );
+    expect(r2.snapshotsArchived).toBe(0);
+
+    const liveDb = openDatabase({ path: dbPath, applySchema: false });
+    try {
+      const liveRows = liveDb
+        .query<{ captured_at: number }, []>("SELECT captured_at FROM rating_snapshots")
+        .all();
+      expect(liveRows).toEqual([{ captured_at: 1796545000 }]);
+    } finally {
+      liveDb.close();
+    }
+
+    // 3. Cold-DB hydration works when only rating_snapshots.jsonl exists (zero phase_XX.jsonl files)
+    const coldDbPath = join(dir, "cold.db");
+    await ingestBucklerPayload(
+      {
+        matches: [],
+        playSnapshot: {
+          capturedAt: 1796547000,
+          cfnId: DEFAULT_CFN_ID,
+          characters: [
+            {
+              character_id: 1,
+              character_tool_name: "ryu",
+              league_info: {
+                league_point: 35272,
+                league_rank: 36,
+                master_league: 36,
+                master_rating: 1262,
+                master_rating_ranking: 500000,
+              },
+            },
+          ],
+        },
+      },
+      { dbPath: coldDbPath, archiveDir, phasesConfigPath: phasesPath, notesPath },
+    );
+
+    const coldDb = openDatabase({ path: coldDbPath, applySchema: false });
+    try {
+      const count = coldDb
+        .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM rating_snapshots")
+        .get()?.c;
+      expect(count).toBe(2);
+    } finally {
+      coldDb.close();
+    }
+  });
 });

@@ -13,6 +13,7 @@ import {
   DEFAULT_PRIVATE_NOTES_PATH,
   applyPrivateNotesToDatabase,
   getKnownReplayIds,
+  getRatingSnapshotsPath,
   listArchiveFiles,
   loadPhaseDefinitions,
   loadPrivateNotes,
@@ -252,9 +253,10 @@ export async function startIngestServer(
       }
     }
 
-    // Hydrate cold DB once on startup if archive/*.jsonl already exists.
+    // Hydrate cold DB once on startup if archive/*.jsonl or rating_snapshots.jsonl exists.
     if (getKnownReplayIds(db).size === 0) {
-      if (archiveFiles.length > 0) {
+      const hasSnapshotArchive = await Bun.file(getRatingSnapshotsPath(archiveDir)).exists();
+      if (archiveFiles.length > 0 || hasSnapshotArchive) {
         const [archiveMatches, archiveSnapshots] = await Promise.all([
           readArchiveMatches(archiveDir),
           readRatingSnapshots(archiveDir),
