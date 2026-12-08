@@ -437,7 +437,7 @@ ORDER BY /* same allowlisted ORDER BY */
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PR A | CLI Export | `feat(cli): export recentMatches with rival H2H in summary.json` | ✅ Done | [#25](https://github.com/edwardkcyu/sf6-stats/pull/25) (`aec5275`) | `recentMatches` (25 newest in `activePhaseScope`) with char-scoped lifetime H2H and full session rollups (including `sessionStartedAt`, `sessionEndedAt`, `sessionDraws`). |
 | PR B | Web Queries + Tests | `feat(web): add DuckDB-WASM game history queries, mappers, and helpers` | ✅ Done | [#26](https://github.com/edwardkcyu/sf6-stats/pull/26) (`10f1afb`) | DuckDB-WASM game history summary/page queries, mappers, DashboardDb methods, analytics helpers, and integration tests. |
-| PR C | Web UI + Routing | `feat(web): add Game History first-page view and rival cross-drilldown` | 👀 In Review | [#27](https://github.com/edwardkcyu/sf6-stats/pull/27) | Game History first-page view, URL query sync, and Regional Rivals cross-drilldown. |
+| PR C | Web UI + Routing | `feat(web): add Game History first-page view and rival cross-drilldown` | 👀 In Review | [#27](https://github.com/edwardkcyu/sf6-stats/pull/27) | Game History first-page view (with `MrTrajectory` chart above the match table), URL query sync, and Regional Rivals cross-drilldown. |
 
 ### PR Scope Breakdown
 

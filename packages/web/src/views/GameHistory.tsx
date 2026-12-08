@@ -32,6 +32,7 @@ export interface GameHistoryProps {
   loading: boolean;
   dbReady: boolean;
   summaryLoaded: boolean;
+  hasDbError?: boolean;
   onSearchInputChange: (next: string) => void;
   onResultFilterChange: (next: GameHistoryResultFilter) => void;
   onRecurringOnlyChange: (next: boolean) => void;
@@ -165,6 +166,7 @@ export function GameHistory({
   loading,
   dbReady,
   summaryLoaded,
+  hasDbError = false,
   onSearchInputChange,
   onResultFilterChange,
   onRecurringOnlyChange,
@@ -258,7 +260,7 @@ export function GameHistory({
 
   const isInitialLoading =
     (!summaryLoaded && pageData.rows.length === 0) ||
-    (!dbReady && pageData.rows.length === 0 && loading);
+    (!dbReady && pageData.rows.length === 0 && !hasDbError);
 
   return (
     <section ref={panelRef} aria-label="Game History" className="panel">

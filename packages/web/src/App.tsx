@@ -71,7 +71,7 @@ const TAB_ITEMS: ReadonlyArray<{ id: ActiveTab; label: string }> = [
 function getRequiredKeysForTab(tab: ActiveTab): DataKey[] {
   switch (tab) {
     case "history":
-      return ["kpis", "historySummary", "historyPage"];
+      return ["kpis", "trajectory", "historySummary", "historyPage"];
     case "overview":
       return ["kpis", "trajectory", "matchups"];
     case "trajectory":
@@ -711,6 +711,10 @@ export function App() {
           latestProfileMr={unlinkedProfileMr}
         />
 
+        {(activeTab === "history" || activeTab === "overview" || activeTab === "trajectory") && (
+          <MrTrajectory points={trajectory} loading={queryLoading || !dbReady} dbReady={dbReady} />
+        )}
+
         {activeTab === "history" && (
           <GameHistory
             summary={historySummary}
@@ -720,6 +724,7 @@ export function App() {
             loading={queryLoading}
             dbReady={dbReady}
             summaryLoaded={summaryLoaded}
+            hasDbError={dbError !== null}
             onSearchInputChange={setHistorySearchInput}
             onResultFilterChange={(resultFilter) =>
               setHistoryOptions((prev) => ({ ...prev, resultFilter, page: 1 }))
@@ -738,10 +743,6 @@ export function App() {
             onClearRival={handleClearRival}
             onResetAll={handleResetHistoryAndFilters}
           />
-        )}
-
-        {(activeTab === "overview" || activeTab === "trajectory") && (
-          <MrTrajectory points={trajectory} loading={queryLoading || !dbReady} dbReady={dbReady} />
         )}
 
         {(activeTab === "overview" || activeTab === "matchups") && (
