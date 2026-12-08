@@ -1,5 +1,9 @@
 # Street Fighter 6 (Ryu) Ranked Match Tracker — Architecture & Implementation Plan
 
+> **Spec Status**: ✅ Done  
+> **Spec Progress**: 12 / 12 PRs merged (all phases complete) · Last updated: 2026-12-08  
+> **Spec Index**: [spec/README.md](./README.md) · **Companion Specs**: [PLAY_STATS_MR_PLAN.md](./PLAY_STATS_MR_PLAN.md)
+
 ## 1. Executive Summary & Target Player Profile
 
 This document defines a **$0.00/month, local-first architectural design and implementation plan** to capture, store, reconstruct, and analyze up to **100,000 Street Fighter 6 (SF6) Ranked Match records**—tailored specifically to leveling up **Ryu** while staying character-agnostic for secondary picks.
@@ -482,26 +486,28 @@ On the **GitHub Free** plan, making `sf6-stats` **Public** unlocks major platfor
 2. **Zero Auth Credentials Touch Disk or Git**: The Manifest V3 Extension / Bookmarklet operates inside your already-authenticated Chrome session; Capcom ID cookies or session tokens are never stored in files (enforced by `.gitignore` and GitHub Secret Scanning).
 3. **Separate Personal Notes from Public Archive**: Keep personal, blunt annotations (`players.notes`, `sessions.notes`, `matches.notes` — e.g., rival habits or salt notes) inside git-ignored `data/private/notes.json`, merged locally during `sf6 rebuild` / `sf6 recap` and excluded from `data/archive/phase_XX.jsonl` and `matches.parquet`. *(If you ever want exact match timestamps `played_at` private as well, keep the code repo Public and store `data/archive/` in a Private git submodule or Google Drive while keeping the GitHub Pages dashboard workflow working.)*
 
-### 8.3 Planned Repository Layout (`/Users/edwardyu/workspace/sf6-stats`)
+### 8.3 Repository Layout
 
 ```text
 sf6-stats/
 ├── AGENTS.md                       # Always-on workspace rules (edwardkcyu git, privacy, Bun)
 ├── .agents/
-│   └── skills/                     # Project skills (git-pr-workflow, sf6-buckler-domain, bun-sqlite-perf, spec-status)
+│   └── skills/                     # Project skills (git-pr-workflow, sf6-buckler-domain, bun-sqlite-perf, spec-status, spec-authoring, pr-review, coderabbit-triage)
 ├── spec/
-│   └── PLAN.md                     # This architectural design & 12-PR roadmap
+│   ├── README.md                   # Spec index & status registry
+│   ├── PLAN.md                     # This architectural design & 12-PR roadmap
+│   └── PLAY_STATS_MR_PLAN.md       # Buckler /play tail-match MR settlement plan
 ├── package.json                    # Bun workspace root ("workspaces": ["packages/*"])
 ├── bun.lock                        # Bun deterministic lockfile
-├── tsconfig.base.json              # Strict shared TypeScript configuration
+├── tsconfig.json                   # Strict shared TypeScript configuration
 ├── .gitignore                      # Ignores sf6_stats.db*, data/inbox/, data/private/, .env*
 ├── config/
 │   ├── player.json                 # { "cfnId": 1155748759, "mainChar": "ryu", "locale": "en" }
 │   └── phases.json                 # SF6 Phase IDs, Seasons, Patches & reset timestamps
 ├── data/
 │   ├── archive/
-│   │   ├── phase_08.jsonl          # Git-tracked immutable match logs (~1.5-4 MB/phase)
-│   │   └── phase_09.jsonl
+│   │   ├── phase_XX.jsonl          # Git-tracked immutable match logs (~1.5-4 MB/phase)
+│   │   └── rating_snapshots.jsonl  # Git-tracked Buckler /play rating snapshots
 │   ├── private/
 │   │   └── notes.json              # Git-ignored local-only rival/session notes overlay
 │   ├── inbox/                      # Git-ignored drop folder for manual/extension JSON batches
@@ -562,8 +568,6 @@ flowchart LR
 
 ### Implementation Progress Tracker
 
-> **Spec Progress**: 12 / 12 PRs merged (all phases complete) · Last updated: 2026-12-07
-
 | PR | Phase | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PR #1 | Phase 1 | `chore: bootstrap Bun workspace, configs, and GitHub Actions CI` | ✅ Done | [#1](https://github.com/edwardkcyu/sf6-stats/pull/1) (`27950da`) | Merged to `main`; Bun 1.4.5, root `tsconfig.json`, native `bun check` CI, review/triage skills. |
@@ -572,12 +576,12 @@ flowchart LR
 | PR #4 | Phase 1 | `perf(cli): add sf6 rebuild command and 100k synthetic benchmark` | ✅ Done | [#4](https://github.com/edwardkcyu/sf6-stats/pull/4) (`a050fa1`) | Merged to `main`; transactional 100k rebuild & 7-query performance benchmark (< 5s rebuild, < 10 ms queries). |
 | PR #5 | Phase 2 | `feat(cli): implement sessionizer, FT2 set builder, and MR delta calculator` | ✅ Done | [#6](https://github.com/edwardkcyu/sf6-stats/pull/6) (`8242601`) | Merged to `main`; modular `packages/cli/src/engine/` reconstruction engine & `packages/cli/test/reconstruct.test.ts`. |
 | PR #6 | Phase 2 | `feat(cli): add Buckler normalizer, inbox watcher, and Bun.serve() ingest server` | ✅ Done | [#7](https://github.com/edwardkcyu/sf6-stats/pull/7) (`65ac1f6`) | Merged to `main`; Buckler normalizer, inbox ingest pipeline & watcher, `Bun.serve()` ingest server, and `sf6 log`. |
-| PR #7 | Phase 2 | `feat(extension): build Manifest V3 Chrome extension & bookmarklet with bun build` | ✅ Done | [#8](https://github.com/edwardkcyu/sf6-stats/pull/8) (`392f900`) | Merged to `main`; MV3 extension, bookmarklet, and live `1155748759` calibration (`pre-match` MR default + Year 2/3/4 character IDs). |
+| PR #7 | Phase 2 | `feat(extension): build Manifest V3 Chrome extension & bookmarklet with bun build` | ✅ Done | [#8](https://github.com/edwardkcyu/sf6-stats/pull/8) (`392f900`) | Merged to `main`; MV3 extension, bookmarklet, and live `1155748759` calibration (`pre-match` MR default + Year 2/3/4 character IDs, finalized in [#9](https://github.com/edwardkcyu/sf6-stats/pull/9) `91e3755`). |
 | PR #8 | Phase 3 | `feat(cli): add sf6 recap session summary card and rival lookup` | ✅ Done | [#10](https://github.com/edwardkcyu/sf6-stats/pull/10) (`ae94b47`) | Merged to `main`; `sf6 recap` session summary card & `sf6 rivals` H2H lookup. |
 | PR #9 | Phase 3 | `feat(cli): implement Parquet and summary.json static exporter` | ✅ Done | [#11](https://github.com/edwardkcyu/sf6-stats/pull/11) (`03cd36b`) | Merged to `main`; `hyparquet-writer` Parquet & `summary.json` static exporter stripping all private notes/overlay fields. |
 | PR #10 | Phase 4 | `feat(web): scaffold Vite + ECharts + DuckDB-WASM app with MR & Matchup views` | ✅ Done | [#12](https://github.com/edwardkcyu/sf6-stats/pull/12) (`6d7caae`) | Merged to `main`; Vite + React + ECharts + DuckDB-WASM dashboard with FilterBar, MR Trajectory, and Matchup Matrix. |
 | PR #11 | Phase 4 | `feat(web): add adaptation, 1P/2P, finish, stamina & rival views + Pages deploy` | ✅ Done | [#13](https://github.com/edwardkcyu/sf6-stats/pull/13) (`c970d9d`) | Merged to `main`; FT2 Adaptation, 1P/2P Side Audit, Round Finishes, Session Stamina & Tilt, Regional Rivals, and GitHub Pages deploy workflow. |
-| PR #12 | Phase 5 | `feat(cli): add sf6 sync --push automation, OBS overlay, and Sheets summary export` | ✅ Done | [#15](https://github.com/edwardkcyu/sf6-stats/pull/15) (`c6e862f`) | Merged to `main`; `sf6 sync --push` automation, local OBS `/overlay` widget, and `< 1,000`-row Google Sheets CSV/API exporter. |
+| PR #12 | Phase 5 | `feat(cli): add sf6 sync --push automation, OBS overlay, and Sheets summary export` | ✅ Done | [#15](https://github.com/edwardkcyu/sf6-stats/pull/15) (`c6e862f`) | Merged to `main`; `sf6 sync --push` automation (PR-branch routing for protected `main` added in [#21](https://github.com/edwardkcyu/sf6-stats/pull/21) `8ab69e7`), local OBS `/overlay` widget, and `< 1,000`-row Google Sheets CSV/API exporter. |
 
 ### Phase 1 — Foundation & Storage Core
 

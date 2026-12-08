@@ -21,6 +21,7 @@
     "packages/*/test/**/*.ts",
     "packages/*/test/**/*.tsx",
     "packages/*/build.ts",
-    "packages/*/vite.config.ts"
+    "packages/*/vite.config.ts",
+    ".agents/skills/*/scripts/*.ts"
   ]
 }

@@ -16,7 +16,7 @@
 - Committed match telemetry (`data/archive/phase_XX.jsonl`) and web exports (`data/export/matches.parquet`, `data/export/summary.json`) must contain strictly objective match data with all personal `notes` stripped.
 
 ## 3. Architecture, Stack & SF6 Domain Rules
-- **Source of Truth**: Follow `spec/PLAN.md` and implement sequentially via the small scoped PRs (`PR #1` – `PR #12`) defined in Section 9.
+- **Source of Truth**: Consult `spec/README.md` (the Spec Index & status registry) alongside `spec/PLAN.md` and active feature specs under `spec/`. Every spec under `spec/` must maintain standardized status tracking validated by `./.agents/skills/spec-status/scripts/check-spec-status.sh`.
 - **Pure Bun Stack**: Use Bun built-ins exclusively — `bun:sqlite` (WAL mode), `Bun.serve()`, `Bun.file()` / `Bun.write()`, `bun test`, `bun build`, and `bun.lock`. Do not introduce `npm`, `pnpm`, `yarn`, `better-sqlite3`, or `express`.
 - **Target Profile**: CFN User Code `1155748759`, primary character `ryu` (`character_id: 1`).
 - **Domain Invariants**:

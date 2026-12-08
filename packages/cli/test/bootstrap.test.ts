@@ -117,6 +117,7 @@ describe("PR #1 workspace bootstrap", () => {
       "pr-review",
       "coderabbit-triage",
       "spec-status",
+      "spec-authoring",
     ] as const;
 
     for (const skill of skillNames) {
@@ -127,6 +128,12 @@ describe("PR #1 workspace bootstrap", () => {
       expect(content).toContain(`name: ${skill}`);
       expect(content).toContain("description:");
     }
+
+    expect(
+      existsSync(
+        new URL(".agents/skills/spec-authoring/resources/spec-template.md", WORKTREE_ROOT),
+      ),
+    ).toBe(true);
   });
 
   test("skill shell scripts pass bash -n without Python dependencies", async () => {
