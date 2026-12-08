@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_CFN_ID, DEFAULT_MAIN_CHAR } from "@sf6-stats/shared";
-import { formatCharacterName, selectUnlinkedProfileMr } from "./analytics/math";
+import {
+  formatCharacterName,
+  gameHistoryFromSummary,
+  selectUnlinkedProfileMr,
+} from "./analytics/math";
+import {
+  buildDashboardUrl,
+  parseDashboardUrlState,
+  type ActiveTab,
+  type DashboardUrlState,
+} from "./analytics/urlState";
 import { FilterBar } from "./components/FilterBar";
 import { KpiStrip } from "./components/KpiStrip";
 import { createDashboardDb, fetchSummaryJson, type DashboardDb } from "./db/duckdb";
@@ -8,6 +18,13 @@ import type {
   DashboardFilters,
   FilterOptions,
   Ft2AdaptationData,
+  GameHistoryFilterOptions,
+  GameHistoryPage,
+  GameHistoryPageSize,
+  GameHistoryQueryOptions,
+  GameHistoryResultFilter,
+  GameHistorySortKey,
+  GameHistorySummary,
   MatchupRow,
   MrTrajectoryPoint,
   OverviewKpis,
@@ -15,9 +32,11 @@ import type {
   RoundFinishesData,
   SessionStaminaData,
   SideAuditData,
+  SortDirection,
   SummaryJson,
 } from "./types";
 import { Ft2Adaptation } from "./views/Ft2Adaptation";
+import { GameHistory } from "./views/GameHistory";
 import { MatchupMatrix } from "./views/MatchupMatrix";
 import { MrTrajectory } from "./views/MrTrajectory";
 import { RivalsTable } from "./views/RivalsTable";
@@ -25,18 +44,10 @@ import { RoundFinishes } from "./views/RoundFinishes";
 import { SessionStamina } from "./views/SessionStamina";
 import { SideAudit } from "./views/SideAudit";
 
-type ActiveTab =
-  | "overview"
-  | "trajectory"
-  | "matchups"
-  | "adaptation"
-  | "sides"
-  | "finishes"
-  | "stamina"
-  | "rivals";
-
 type DataKey =
   | "kpis"
+  | "historySummary"
+  | "historyPage"
   | "trajectory"
   | "matchups"
   | "adaptation"
@@ -46,6 +57,7 @@ type DataKey =
   | "rivals";
 
 const TAB_ITEMS: ReadonlyArray<{ id: ActiveTab; label: string }> = [
+  { id: "history", label: "Game History" },
   { id: "overview", label: "Overview" },
   { id: "trajectory", label: "MR Trajectory" },
   { id: "matchups", label: "Matchup Matrix" },
@@ -58,6 +70,8 @@ const TAB_ITEMS: ReadonlyArray<{ id: ActiveTab; label: string }> = [
 
 function getRequiredKeysForTab(tab: ActiveTab): DataKey[] {
   switch (tab) {
+    case "history":
+      return ["kpis", "trajectory", "historySummary", "historyPage"];
     case "overview":
       return ["kpis", "trajectory", "matchups"];
     case "trajectory":
@@ -182,8 +196,55 @@ function sideAuditFromSummary(summary: SummaryJson): SideAuditData | null {
   };
 }
 
+const EMPTY_HISTORY_PAGE: GameHistoryPage = {
+  rows: [],
+  sessions: {},
+};
+
+interface HistoryQueryUiState {
+  resultFilter: GameHistoryResultFilter;
+  rivalCfnId: number | null;
+  recurringOnly: boolean;
+  sortKey: GameHistorySortKey;
+  sortDirection: SortDirection;
+  page: number;
+  pageSize: GameHistoryPageSize;
+}
+
+function syncBrowserUrl(
+  nextTab: ActiveTab,
+  nextRivalCfnId: number | null,
+  mode: "push" | "replace" = "push",
+): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const nextUrl = buildDashboardUrl(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash,
+    { tab: nextTab, rivalCfnId: nextRivalCfnId },
+  );
+  const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (nextUrl === currentUrl) {
+    return;
+  }
+  if (mode === "replace") {
+    window.history.replaceState(null, "", nextUrl);
+  } else {
+    window.history.pushState(null, "", nextUrl);
+  }
+}
+
 export function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
+  const initialUrlRef = useRef<DashboardUrlState | null>(null);
+  if (initialUrlRef.current === null) {
+    initialUrlRef.current = parseDashboardUrlState(
+      typeof window !== "undefined" ? window.location.search : "",
+    );
+  }
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialUrlRef.current.tab);
   const [summary, setSummary] = useState<SummaryJson | null>(null);
   const [summaryLoaded, setSummaryLoaded] = useState(false);
 
@@ -196,6 +257,19 @@ export function App() {
   const [defaultFilters, setDefaultFilters] = useState<DashboardFilters>(INITIAL_FILTERS);
 
   const [kpis, setKpis] = useState<OverviewKpis | null>(null);
+  const [historySummary, setHistorySummary] = useState<GameHistorySummary | null>(null);
+  const [historyPage, setHistoryPage] = useState<GameHistoryPage>(EMPTY_HISTORY_PAGE);
+  const [historySearchInput, setHistorySearchInput] = useState("");
+  const [debouncedHistorySearch, setDebouncedHistorySearch] = useState("");
+  const [historyOptions, setHistoryOptions] = useState<HistoryQueryUiState>({
+    resultFilter: "all",
+    rivalCfnId: initialUrlRef.current.rivalCfnId,
+    recurringOnly: false,
+    sortKey: "playedAt",
+    sortDirection: "descending",
+    page: 1,
+    pageSize: 25,
+  });
   const [trajectory, setTrajectory] = useState<MrTrajectoryPoint[]>([]);
   const [matchups, setMatchups] = useState<MatchupRow[]>([]);
   const [ft2Data, setFt2Data] = useState<Ft2AdaptationData | null>(null);
@@ -208,10 +282,18 @@ export function App() {
   const [syncedRivalSearch, setSyncedRivalSearch] = useState("");
 
   const dbRef = useRef<DashboardDb | null>(null);
-  const cacheRef = useRef<{ key: string; loaded: Set<DataKey>; rivalsSearch: string }>({
+  const cacheRef = useRef<{
+    key: string;
+    loaded: Set<DataKey>;
+    rivalsSearch: string;
+    historySummaryKey: string;
+    historyPageKey: string;
+  }>({
     key: "",
     loaded: new Set(),
     rivalsSearch: "",
+    historySummaryKey: "",
+    historyPageKey: "",
   });
 
   useEffect(() => {
@@ -226,6 +308,13 @@ export function App() {
           setMatchups(matchupsFromSummary(sum));
           setFt2Data(ft2FromSummary(sum));
           setSideAuditData(sideAuditFromSummary(sum));
+          if (initialUrlRef.current?.rivalCfnId === null) {
+            const hydratedHistory = gameHistoryFromSummary(sum);
+            if (hydratedHistory) {
+              setHistorySummary(hydratedHistory.summary);
+              setHistoryPage(hydratedHistory.page);
+            }
+          }
           const initialChar = sum.activePhaseScope?.charId ?? sum.player.mainChar;
           const initialPhase = sum.activePhase?.phaseId ?? "all";
           const seededFilters: DashboardFilters = {
@@ -295,6 +384,39 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const handlePopState = () => {
+      const next = parseDashboardUrlState(window.location.search);
+      setActiveTab(next.tab);
+      setHistoryOptions((prev) =>
+        prev.rivalCfnId === next.rivalCfnId
+          ? prev
+          : { ...prev, rivalCfnId: next.rivalCfnId, page: 1 },
+      );
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedHistorySearch((prev) => {
+        if (prev !== historySearchInput) {
+          setHistoryOptions((opts) => (opts.page === 1 ? opts : { ...opts, page: 1 }));
+        }
+        return historySearchInput;
+      });
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [historySearchInput]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedRivalSearch(rivalSearch);
     }, 150);
@@ -302,6 +424,38 @@ export function App() {
       clearTimeout(timer);
     };
   }, [rivalSearch]);
+
+  const historyFilterOptions = useMemo<GameHistoryFilterOptions>(
+    () => ({
+      searchQuery: debouncedHistorySearch,
+      resultFilter: historyOptions.resultFilter,
+      rivalCfnId: historyOptions.rivalCfnId,
+      recurringOnly: historyOptions.recurringOnly,
+    }),
+    [
+      debouncedHistorySearch,
+      historyOptions.resultFilter,
+      historyOptions.rivalCfnId,
+      historyOptions.recurringOnly,
+    ],
+  );
+
+  const historyQueryOptions = useMemo<GameHistoryQueryOptions>(
+    () => ({
+      ...historyFilterOptions,
+      sortKey: historyOptions.sortKey,
+      sortDirection: historyOptions.sortDirection,
+      page: historyOptions.page,
+      pageSize: historyOptions.pageSize,
+    }),
+    [
+      historyFilterOptions,
+      historyOptions.sortKey,
+      historyOptions.sortDirection,
+      historyOptions.page,
+      historyOptions.pageSize,
+    ],
+  );
 
   useEffect(() => {
     const db = dbRef.current;
@@ -311,12 +465,29 @@ export function App() {
 
     const filtersKey = JSON.stringify(filters);
     if (cacheRef.current.key !== filtersKey) {
-      cacheRef.current = { key: filtersKey, loaded: new Set(), rivalsSearch: "" };
+      cacheRef.current = {
+        key: filtersKey,
+        loaded: new Set(),
+        rivalsSearch: "",
+        historySummaryKey: "",
+        historyPageKey: "",
+      };
     }
 
     const normalizedSearch = debouncedRivalSearch.trim();
     if (activeTab === "rivals" && cacheRef.current.rivalsSearch !== normalizedSearch) {
       cacheRef.current.loaded.delete("rivals");
+    }
+
+    const nextHistorySummaryKey = JSON.stringify(historyFilterOptions);
+    const nextHistoryPageKey = JSON.stringify(historyQueryOptions);
+    if (activeTab === "history") {
+      if (cacheRef.current.historySummaryKey !== nextHistorySummaryKey) {
+        cacheRef.current.loaded.delete("historySummary");
+      }
+      if (cacheRef.current.historyPageKey !== nextHistoryPageKey) {
+        cacheRef.current.loaded.delete("historyPage");
+      }
     }
 
     const required = getRequiredKeysForTab(activeTab);
@@ -333,6 +504,16 @@ export function App() {
         switch (key) {
           case "kpis":
             return ["kpis", await db.queryOverviewKpis(filters)] as const;
+          case "historySummary":
+            return [
+              "historySummary",
+              await db.queryGameHistorySummary(filters, historyFilterOptions),
+            ] as const;
+          case "historyPage":
+            return [
+              "historyPage",
+              await db.queryGameHistoryPage(filters, historyQueryOptions),
+            ] as const;
           case "trajectory":
             return ["trajectory", await db.queryMrTrajectory(filters)] as const;
           case "matchups":
@@ -357,6 +538,14 @@ export function App() {
           switch (key) {
             case "kpis":
               setKpis(value);
+              break;
+            case "historySummary":
+              cacheRef.current.historySummaryKey = nextHistorySummaryKey;
+              setHistorySummary(value);
+              break;
+            case "historyPage":
+              cacheRef.current.historyPageKey = nextHistoryPageKey;
+              setHistoryPage(value);
               break;
             case "trajectory":
               setTrajectory(value);
@@ -398,7 +587,57 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, dbReady, debouncedRivalSearch, filters]);
+  }, [
+    activeTab,
+    dbReady,
+    debouncedRivalSearch,
+    filters,
+    historyFilterOptions,
+    historyQueryOptions,
+  ]);
+
+  const handleFiltersChange = (next: DashboardFilters) => {
+    setFilters(next);
+    setHistoryOptions((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
+  };
+
+  const handleResetFilters = () => {
+    setFilters(defaultFilters);
+    setHistoryOptions((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
+  };
+
+  const handleSelectRival = (cfnId: number) => {
+    setActiveTab("history");
+    setHistoryOptions((prev) => ({
+      ...prev,
+      rivalCfnId: cfnId,
+      page: 1,
+    }));
+    syncBrowserUrl("history", cfnId, "push");
+  };
+
+  const handleClearRival = () => {
+    setHistoryOptions((prev) => ({
+      ...prev,
+      rivalCfnId: null,
+      page: 1,
+    }));
+    syncBrowserUrl(activeTab, null, "push");
+  };
+
+  const handleResetHistoryAndFilters = () => {
+    setHistorySearchInput("");
+    setDebouncedHistorySearch("");
+    setHistoryOptions((prev) => ({
+      ...prev,
+      resultFilter: "all",
+      rivalCfnId: null,
+      recurringOnly: false,
+      page: 1,
+    }));
+    setFilters(defaultFilters);
+    syncBrowserUrl(activeTab, null, "push");
+  };
 
   const statusText = useMemo(() => {
     if (dbError) return dbError;
@@ -441,6 +680,7 @@ export function App() {
             aria-current={activeTab === tab.id ? "page" : undefined}
             onClick={(e) => {
               setActiveTab(tab.id);
+              syncBrowserUrl(tab.id, historyOptions.rivalCfnId, "push");
               e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
             }}
           >
@@ -461,8 +701,8 @@ export function App() {
           defaultFilters={defaultFilters}
           options={filterOptions}
           disabled={!dbReady}
-          onChange={setFilters}
-          onReset={() => setFilters(defaultFilters)}
+          onChange={handleFiltersChange}
+          onReset={handleResetFilters}
         />
 
         <KpiStrip
@@ -471,8 +711,38 @@ export function App() {
           latestProfileMr={unlinkedProfileMr}
         />
 
-        {(activeTab === "overview" || activeTab === "trajectory") && (
+        {(activeTab === "history" || activeTab === "overview" || activeTab === "trajectory") && (
           <MrTrajectory points={trajectory} loading={queryLoading || !dbReady} dbReady={dbReady} />
+        )}
+
+        {activeTab === "history" && (
+          <GameHistory
+            summary={historySummary}
+            pageData={historyPage}
+            options={historyQueryOptions}
+            searchInput={historySearchInput}
+            loading={queryLoading}
+            dbReady={dbReady}
+            summaryLoaded={summaryLoaded}
+            hasDbError={dbError !== null}
+            onSearchInputChange={setHistorySearchInput}
+            onResultFilterChange={(resultFilter) =>
+              setHistoryOptions((prev) => ({ ...prev, resultFilter, page: 1 }))
+            }
+            onRecurringOnlyChange={(recurringOnly) =>
+              setHistoryOptions((prev) => ({ ...prev, recurringOnly, page: 1 }))
+            }
+            onPageSizeChange={(pageSize) =>
+              setHistoryOptions((prev) => ({ ...prev, pageSize, page: 1 }))
+            }
+            onSortChange={(sortKey, sortDirection) =>
+              setHistoryOptions((prev) => ({ ...prev, sortKey, sortDirection, page: 1 }))
+            }
+            onPageChange={(page) => setHistoryOptions((prev) => ({ ...prev, page }))}
+            onSelectRival={handleSelectRival}
+            onClearRival={handleClearRival}
+            onResetAll={handleResetHistoryAndFilters}
+          />
         )}
 
         {(activeTab === "overview" || activeTab === "matchups") && (
@@ -502,6 +772,7 @@ export function App() {
             searchQuery={rivalSearch}
             syncedSearchQuery={syncedRivalSearch}
             onSearchChange={setRivalSearch}
+            onSelectRival={handleSelectRival}
           />
         )}
       </main>
