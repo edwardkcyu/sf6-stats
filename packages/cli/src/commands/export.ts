@@ -38,6 +38,9 @@ export type ExportCompressionCodec = "SNAPPY" | "ZSTD" | "UNCOMPRESSED";
 /** Default compression codec used when `--codec` is omitted. */
 export const DEFAULT_EXPORT_CODEC: ExportCompressionCodec = "SNAPPY";
 
+/** Maximum number of recent matches included in `summary.json` for instant first-page paint. */
+export const RECENT_MATCHES_LIMIT = 25 as const;
+
 /** Strict allow-list of 36 public Parquet columns (excludes all private notes/overlay fields). */
 export const EXPORT_PARQUET_COLUMNS = [
   { name: "replay_id", type: "STRING", nullable: false },
@@ -256,6 +259,52 @@ export interface ExportRecentSession {
   mrDelta: number | null;
 }
 
+/** Public recent match entry in `data/export/summary.json` for instant first-page paint. */
+export interface ExportRecentMatch {
+  replayId: string;
+  playedAt: number;
+  phaseId: number;
+  phaseName: string;
+  patchVersion: string;
+  sessionId: string;
+  setId: string;
+  gameInSet: number;
+  setOutcome: SetOutcome;
+  myCharId: string;
+  mySide: number | null;
+  result: MatchResult;
+  roundsWon: number;
+  roundsLost: number;
+  roundFinishes: string | null;
+  ratingType: "MR" | "LP";
+  myMrBefore: number | null;
+  myMrAfter: number | null;
+  mrDelta: number | null;
+  myLpBefore: number | null;
+  myLpAfter: number | null;
+  lpDelta: number | null;
+  oppCfnId: number;
+  oppNameSnapshot: string;
+  oppLatestName: string;
+  oppCharId: string;
+  oppControlType: ControlType;
+  oppMr: number | null;
+  oppLp: number | null;
+  oppLifeGames: number;
+  oppLifeWins: number;
+  oppLifeLosses: number;
+  oppLifeDraws: number;
+  oppLifeNetMr: number;
+  oppAliasCount: number;
+  sessionStartedAt: number;
+  sessionEndedAt: number;
+  sessionGames: number;
+  sessionWins: number;
+  sessionLosses: number;
+  sessionDraws: number;
+  sessionNetMr: number;
+}
+
 /** Pre-aggregated public summary payload written to `data/export/summary.json`. */
 export interface ExportSummary {
   v: 1;
@@ -292,6 +341,7 @@ export interface ExportSummary {
     unknownSideGames: number;
   };
   recentSessions: ExportRecentSession[];
+  recentMatches: ExportRecentMatch[];
 }
 
 /** Options configuring `exportDatabase`. */
@@ -994,6 +1044,145 @@ export function buildExportSummary(params: {
     mrDelta: s.mr_delta,
   }));
 
+  const latestScopedMatches = [...scopedMatches]
+    .sort(
+      (a, b) =>
+        b.played_at - a.played_at ||
+        (b.replay_id > a.replay_id ? 1 : b.replay_id < a.replay_id ? -1 : 0),
+    )
+    .slice(0, RECENT_MATCHES_LIMIT);
+
+  let recentMatches: ExportRecentMatch[] = [];
+  if (latestScopedMatches.length > 0 && activePhaseScope !== null) {
+    const recentOppCfnIds = new Set(latestScopedMatches.map((m) => m.opp_cfn_id));
+    const recentSessionIds = new Set(latestScopedMatches.map((m) => m.session_id));
+
+    interface OppLifetimeAcc {
+      games: number;
+      wins: number;
+      losses: number;
+      draws: number;
+      netMr: number;
+      aliases: Set<string>;
+    }
+    interface SessionRollupAcc {
+      startedAt: number;
+      endedAt: number;
+      games: number;
+      wins: number;
+      losses: number;
+      draws: number;
+      netMr: number;
+    }
+
+    const oppLifetimeMap = new Map<number, OppLifetimeAcc>();
+    const sessionRollupMap = new Map<string, SessionRollupAcc>();
+
+    for (const m of matches) {
+      if (m.my_char_id === activePhaseScope.charId && recentOppCfnIds.has(m.opp_cfn_id)) {
+        let oppAcc = oppLifetimeMap.get(m.opp_cfn_id);
+        if (oppAcc === undefined) {
+          oppAcc = {
+            games: 0,
+            wins: 0,
+            losses: 0,
+            draws: 0,
+            netMr: 0,
+            aliases: new Set<string>(),
+          };
+          oppLifetimeMap.set(m.opp_cfn_id, oppAcc);
+        }
+        oppAcc.games += 1;
+        if (m.result === MATCH_RESULT.WIN) {
+          oppAcc.wins += 1;
+        } else if (m.result === MATCH_RESULT.LOSS) {
+          oppAcc.losses += 1;
+        } else {
+          oppAcc.draws += 1;
+        }
+        oppAcc.netMr += m.mr_delta ?? 0;
+        oppAcc.aliases.add(m.opp_name_snapshot);
+      }
+
+      if (recentSessionIds.has(m.session_id)) {
+        let sessAcc = sessionRollupMap.get(m.session_id);
+        if (sessAcc === undefined) {
+          sessAcc = {
+            startedAt: m.played_at,
+            endedAt: m.played_at,
+            games: 0,
+            wins: 0,
+            losses: 0,
+            draws: 0,
+            netMr: 0,
+          };
+          sessionRollupMap.set(m.session_id, sessAcc);
+        } else {
+          sessAcc.startedAt = Math.min(sessAcc.startedAt, m.played_at);
+          sessAcc.endedAt = Math.max(sessAcc.endedAt, m.played_at);
+        }
+        sessAcc.games += 1;
+        if (m.result === MATCH_RESULT.WIN) {
+          sessAcc.wins += 1;
+        } else if (m.result === MATCH_RESULT.LOSS) {
+          sessAcc.losses += 1;
+        } else {
+          sessAcc.draws += 1;
+        }
+        sessAcc.netMr += m.mr_delta ?? 0;
+      }
+    }
+
+    recentMatches = latestScopedMatches.map((m) => {
+      const oppLife = oppLifetimeMap.get(m.opp_cfn_id);
+      const sess = sessionRollupMap.get(m.session_id);
+      return {
+        replayId: m.replay_id,
+        playedAt: m.played_at,
+        phaseId: m.phase_id,
+        phaseName: m.phase_name,
+        patchVersion: m.patch_version,
+        sessionId: m.session_id,
+        setId: m.set_id,
+        gameInSet: m.game_in_set,
+        setOutcome: m.set_outcome,
+        myCharId: m.my_char_id,
+        mySide: m.my_side,
+        result: m.result,
+        roundsWon: m.rounds_won,
+        roundsLost: m.rounds_lost,
+        roundFinishes: m.round_finishes,
+        ratingType: m.rating_type,
+        myMrBefore: m.my_mr_before,
+        myMrAfter: m.my_mr_after,
+        mrDelta: m.mr_delta,
+        myLpBefore: m.my_lp_before,
+        myLpAfter: m.my_lp_after,
+        lpDelta: m.lp_delta,
+        oppCfnId: m.opp_cfn_id,
+        oppNameSnapshot: m.opp_name_snapshot,
+        oppLatestName: m.opp_latest_name,
+        oppCharId: m.opp_char_id,
+        oppControlType: m.opp_control_type,
+        oppMr: m.opp_mr,
+        oppLp: m.opp_lp,
+        oppLifeGames: oppLife?.games ?? 1,
+        oppLifeWins: oppLife?.wins ?? (m.result === MATCH_RESULT.WIN ? 1 : 0),
+        oppLifeLosses: oppLife?.losses ?? (m.result === MATCH_RESULT.LOSS ? 1 : 0),
+        oppLifeDraws: oppLife?.draws ?? (m.result === MATCH_RESULT.DRAW ? 1 : 0),
+        oppLifeNetMr: oppLife?.netMr ?? m.mr_delta ?? 0,
+        oppAliasCount: oppLife?.aliases.size ?? 1,
+        sessionStartedAt: sess?.startedAt ?? m.played_at,
+        sessionEndedAt: sess?.endedAt ?? m.played_at,
+        sessionGames: sess?.games ?? 1,
+        sessionWins: sess?.wins ?? (m.result === MATCH_RESULT.WIN ? 1 : 0),
+        sessionLosses: sess?.losses ?? (m.result === MATCH_RESULT.LOSS ? 1 : 0),
+        sessionDraws: sess?.draws ?? (m.result === MATCH_RESULT.DRAW ? 1 : 0),
+        sessionNetMr: sess?.netMr ?? m.mr_delta ?? 0,
+      };
+    });
+  }
+
   let latestProfileMr: ExportLatestProfileRating | undefined;
   const snapshotsForChar = (params.ratingSnapshots ?? []).filter(
     (s) => s.my_cfn_id === cfnId && s.my_char_id === scopeCharId && s.master_rating > 0,
@@ -1073,6 +1262,7 @@ export function buildExportSummary(params: {
       unknownSideGames,
     },
     recentSessions: recentSessionSummaries,
+    recentMatches,
   };
 }
 
