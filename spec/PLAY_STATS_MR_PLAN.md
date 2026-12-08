@@ -1,11 +1,14 @@
 # Buckler `/play` Stats Page — Latest MR Settlement Plan
 
-> **Companion Design Doc** to [spec/PLAN.md](./PLAN.md) · **Target Profile**: CFN `1155748759` (`ryu`)  
-> **Note on `spec/PLAN.md`**: `spec/PLAN.md` remains unrenamed because it is referenced by `.agents/skills/spec-status/scripts/check-spec-status.sh`, `AGENTS.md`, `README.md`, and the project workflow skills.
+> **Spec Status**: ✅ Done  
+> **Spec Progress**: 2 / 2 PRs merged (live verified via [#22](https://github.com/edwardkcyu/sf6-stats/pull/22)) · Last updated: 2026-12-08  
+> **Spec Index**: [spec/README.md](./README.md) · **Companion To**: [PLAN.md](./PLAN.md) · **Target Profile**: CFN `1155748759` (`ryu`)
 
 ---
 
 ## 1. Problem Statement & Root Cause
+
+> **Resolved in Production**: The unsettled tail-match behavior described below was the pre-implementation baseline. It is now resolved via PR [#18](https://github.com/edwardkcyu/sf6-stats/pull/18) and PR [#20](https://github.com/edwardkcyu/sf6-stats/pull/20), and live-verified on Phase 14 data in PR [#22](https://github.com/edwardkcyu/sf6-stats/pull/22) (settling `SJSCX8Y6B` from `1244` to `1253 MR`, `+9 MR`).
 
 In [`packages/cli/src/engine/ratings.ts`](../packages/cli/src/engine/ratings.ts), Buckler's battlelog `master_rating` field is calibrated as **`pre-match`** (`DEFAULT_SNAPSHOT_TIMING = "pre-match"`). During chronological reconstruction in `computeMatchRatings()`, match `i`'s `my_mr_after` and `mr_delta` are backfilled from match `i + 1`'s `my_mr_before` within the same `(my_cfn_id, my_char_id, phase_id)` stream.
 
@@ -182,6 +185,15 @@ In [`packages/cli/src/engine/ratings.ts`](../packages/cli/src/engine/ratings.ts)
 ---
 
 ## 7. Phased PR Breakdown & Verification Plan
+
+### Implementation Progress Tracker
+
+| PR | Scope | Title | Status | Branch / PR | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| PR A | Shared + CLI | `feat(cli): add rating snapshots store and tail-match MR settlement gate` | ✅ Done | [#18](https://github.com/edwardkcyu/sf6-stats/pull/18) (`42eaf80`) | Merged to `main`; `rating_snapshots.jsonl` + SQLite table, 6-part settlement gate, rebuild parity, and unit/integration tests. |
+| PR B | Extension + Export + Web | `feat(extension): capture Buckler /play per-character ratings during sync` | ✅ Done | [#20](https://github.com/edwardkcyu/sf6-stats/pull/20) (`4286628`) | Merged to `main`; `/play` parser & paced fetch (15s timeout), snapshot-only sync delivery, `latestProfileMr` export & KpiStrip badge. Live verified in [#22](https://github.com/edwardkcyu/sf6-stats/pull/22) (`607ee3b`). |
+
+### PR Scope Breakdown
 
 1. **PR A — `feat(cli): add rating snapshots store and tail-match MR settlement gate`**
    - Scope: `packages/shared` schemas + `packages/cli` storage (`rating_snapshots.jsonl`, `schema.sql`), `computeMatchRatings()` 6-part validation gate, `rebuild`/`sync` allowlist wiring, and unit/integration tests covering all 7 edge cases.

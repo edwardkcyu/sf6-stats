@@ -1,0 +1,41 @@
+# SF6 Stats — Specification Index & Status Registry
+
+> **Spec Registry**: 2 / 2 active specs done (14 / 14 tracked PRs merged) · Last updated: 2026-12-08
+
+This registry gives AI agents and contributors a single entry point to see all architectural and feature specifications in `sf6-stats`, their current implementation status, and shipped post-roadmap PRs on `main`.
+
+## Spec Registry
+
+| Spec | Scope | Status | Progress | Last Updated | Summary |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`PLAN.md`](./PLAN.md) | Foundational Architecture (Phases 1–5) | ✅ Done | 12 / 12 PRs | 2026-12-08 | Pure Bun + `bun:sqlite` WAL + phase-partitioned `.jsonl` + Parquet/DuckDB-WASM stack, MV3 extension/bookmarklet, `sf6` CLI, 7-view web dashboard, `sf6 sync --push`, OBS overlay, and Sheets summary export. |
+| [`PLAY_STATS_MR_PLAN.md`](./PLAY_STATS_MR_PLAN.md) | Tail-Match MR Settlement (`/play`) | ✅ Done | 2 / 2 PRs | 2026-12-08 | Captures `/profile/{cfnId}/play` per-character ratings into `rating_snapshots.jsonl`, runs a 6-part Elo validation gate to settle the newest match's MR, and surfaces `latestProfileMr` in `summary.json` and the web `KpiStrip`. |
+
+## Shipped Post-Roadmap & Workflow PRs
+
+Notable PRs merged to `main` outside the numbered spec PR tables so AI agents have an accurate picture of current repository behavior:
+
+| PR | Commit | Summary |
+| :--- | :--- | :--- |
+| [#5](https://github.com/edwardkcyu/sf6-stats/pull/5) | `42509e9` | `.coderabbit.yaml` noise tuning and 2-round triage budget. |
+| [#9](https://github.com/edwardkcyu/sf6-stats/pull/9) | `91e3755` | Live `1155748759` pre-match MR default and Year 2/3/4 Buckler character IDs calibration. |
+| [#14](https://github.com/edwardkcyu/sf6-stats/pull/14) | `01874c8` | `.worktreeinclude` local test data copy in `create-worktree.sh`. |
+| [#16](https://github.com/edwardkcyu/sf6-stats/pull/16) | `fa74d2b` | Initial Phase 14 archive & web exports (155 matches). |
+| [#19](https://github.com/edwardkcyu/sf6-stats/pull/19) | `3b006da` | Mandatory 90s post-PR/post-push CodeRabbit monitor timer in skills & `AGENTS.md`. |
+| [#21](https://github.com/edwardkcyu/sf6-stats/pull/21) | `8ab69e7` | `sf6 sync --push` PR-branch routing for protected `main`. |
+| [#22](https://github.com/edwardkcyu/sf6-stats/pull/22) | `607ee3b` | Live `rating_snapshots.jsonl` capture settling tail match `SJSCX8Y6B` (`1244 -> 1253 MR`). |
+
+## Spec Lifecycle & Tracking Contract
+
+- **Naming & Location**: Place every spec directly under `spec/` using `UPPER_SNAKE_CASE.md` (keep existing filenames stable so skill scripts and docs links never break).
+- **Required Top-of-File Status Block**: Every spec under `spec/` must include:
+  - `> **Spec Status**: <badge>`
+  - `> **Spec Progress**: <done> / <total> PRs merged (...) · Last updated: YYYY-MM-DD`
+  - `> **Spec Index**: [spec/README.md](./README.md)`
+- **Required PR Tracker Table**: Every spec must include a `### Implementation Progress Tracker` section with a Markdown table (`| PR | ... | Status | Branch / PR | Notes |`).
+- **Canonical Document Badges**: `📝 Draft`, `⬜ Not Started`, `🚧 In Progress`, `👀 In Review`, `✅ Done`, `⏸️ Blocked`, `🗄️ Superseded`
+- **Canonical PR Row Badges**: `⬜ Not Started`, `🚧 In Progress`, `👀 In Review`, `✅ Done`, `⏸️ Blocked`
+- **Authoring & Verification**:
+  - Author new specs using [`.agents/skills/spec-authoring/SKILL.md`](../.agents/skills/spec-authoring/SKILL.md).
+  - Keep status synchronized using [`.agents/skills/spec-status/SKILL.md`](../.agents/skills/spec-status/SKILL.md).
+  - Validate all specs and this registry with `./.agents/skills/spec-status/scripts/check-spec-status.sh`.

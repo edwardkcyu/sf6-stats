@@ -23,7 +23,7 @@ Run an independent, zero-bias code review on any pull request using Antigravity'
    *(Before opening a PR, inspect `git -C "<pr_worktree>" diff "origin/<base_branch>...HEAD"` locally instead.)*
 2. **Spawn a Blind `research` Subagent Reviewer**:
    Call `invoke_subagent` with `TypeName: "research"`, `Model: "inherit"`, and `Role: "Blind PR Reviewer"`. Instruct the subagent to:
-   - Read `AGENTS.md`, the matching PR section in `spec/PLAN.md`, and [review-rubric.md](./references/review-rubric.md).
+   - Read `AGENTS.md`, `spec/README.md`, the matching spec in `spec/`, and [review-rubric.md](./references/review-rubric.md).
    - Inspect the PR diff (`gh pr diff` output or `git -C "<pr_worktree>" diff "origin/<base_branch>...HEAD"`) and read all added/modified files in full.
    - Return a complete Markdown review following the exact template in [review-rubric.md](./references/review-rubric.md) (starting with `<!-- sf6-antigravity-pr-review -->`).
    *(For multi-package PRs > 300 LOC such as PR #6, #10, or #11, optionally use `run_workflow` to fan out 3 parallel reviewers: Spec & SF6 Domain, Bun/SQLite Perf, and Public-Repo Privacy.)*
