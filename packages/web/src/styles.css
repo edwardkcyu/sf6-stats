@@ -644,6 +644,221 @@ th[aria-sort="descending"] .sort-icon::after {
   color: var(--muted);
 }
 
+button:disabled,
+select:disabled,
+input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.history-toolbar {
+  gap: 0.65rem;
+}
+
+.rival-banner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 0.5rem;
+  background: var(--surface-alt);
+  border: 1px solid var(--accent);
+}
+
+.rival-banner-identity {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.rival-banner-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.9375rem;
+}
+
+.rival-banner-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.875rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.history-table {
+  min-inline-size: 980px;
+}
+
+.history-table thead th.opp-col {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 3;
+  background: var(--surface-alt);
+  border-inline-end: 1px solid var(--border);
+}
+
+.history-table tbody th.opp-cell {
+  border-inline-end: 1px solid var(--border);
+}
+
+.session-divider-row td {
+  background: var(--surface-alt);
+  border-top: 2px solid var(--border);
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  padding-block: 0.4rem;
+}
+
+.session-divider-content {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.set-group-start td:first-child,
+.set-group-mid td:first-child,
+.set-group-end td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.result-pill {
+  display: inline-block;
+  padding: 0.1rem 0.4rem;
+  border-radius: 0.3rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  border: 1px solid var(--border);
+}
+
+.result-win {
+  color: var(--win);
+  border-color: var(--win);
+}
+
+.result-loss {
+  color: var(--loss);
+  border-color: var(--loss);
+}
+
+.result-draw {
+  color: var(--muted);
+}
+
+.rival-cell-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.rival-cell-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.125rem;
+}
+
+.rival-link-btn {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+}
+
+.rival-link-btn:hover:not(:disabled) {
+  color: var(--accent);
+  text-decoration-color: var(--accent);
+}
+
+.rival-history-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.0625rem 0.45rem;
+  background: var(--surface-alt);
+  color: var(--accent);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rival-history-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.h2h-badge {
+  display: inline-block;
+  padding: 0.0625rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.mr-transition {
+  white-space: nowrap;
+}
+
+.set-badge {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.replay-copy-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  padding: 0.18rem 0.45rem;
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.replay-copy-btn:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.pagination-info {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.pagination-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
 button:focus-visible,
 select:focus-visible,
 input:focus-visible,

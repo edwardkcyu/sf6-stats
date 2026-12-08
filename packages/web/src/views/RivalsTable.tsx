@@ -15,6 +15,7 @@ export interface RivalsTableProps {
   searchQuery: string;
   syncedSearchQuery: string;
   onSearchChange: (next: string) => void;
+  onSelectRival?: (cfnId: number) => void;
 }
 
 const COLUMNS: ReadonlyArray<{
@@ -38,6 +39,7 @@ export function RivalsTable({
   searchQuery,
   syncedSearchQuery,
   onSearchChange,
+  onSelectRival,
 }: RivalsTableProps) {
   const [minGames, setMinGames] = useState(2);
   const [sortKey, setSortKey] = useState<RivalSortKey>("games");
@@ -170,13 +172,36 @@ export function RivalsTable({
                 return (
                   <tr key={row.cfnId}>
                     <th scope="row" className="opp-cell">
-                      <div>
-                        <span>{row.latestName}</span>
+                      <div className="rival-cell-top">
+                        {onSelectRival ? (
+                          <button
+                            type="button"
+                            className="rival-link-btn"
+                            onClick={() => onSelectRival(row.cfnId)}
+                            title={`View match history vs ${row.latestName}`}
+                          >
+                            {row.latestName}
+                          </button>
+                        ) : (
+                          <span>{row.latestName}</span>
+                        )}
                         {row.aliasCount > 1 && (
                           <span className="alias-badge">{row.aliasCount} names</span>
                         )}
                       </div>
-                      <div className="cfn-sub tabular-nums">CFN {row.cfnId}</div>
+                      <div className="rival-cell-sub tabular-nums">
+                        <span className="cfn-sub">CFN {row.cfnId}</span>
+                        {onSelectRival && (
+                          <button
+                            type="button"
+                            className="rival-history-btn"
+                            onClick={() => onSelectRival(row.cfnId)}
+                            aria-label={`View match history vs ${row.latestName}`}
+                          >
+                            History
+                          </button>
+                        )}
+                      </div>
                     </th>
                     <td>
                       <span>{formatCharacterName(row.primaryCharId)}</span>{" "}
