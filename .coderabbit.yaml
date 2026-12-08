@@ -21,6 +21,7 @@ reviews:
     - "!node_modules/**"
     - "!dist/**"
     - "!data/export/**"
+    - "!data/archive/**"
   path_instructions:
     - path: "**/*"
       instructions: |
