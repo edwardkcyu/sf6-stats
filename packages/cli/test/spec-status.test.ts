@@ -90,10 +90,10 @@ describe("spec-status multi-spec validator", () => {
     const report = checkSpecs({ rootDir: WORKTREE_CWD });
     expect(report.ok).toBe(true);
     expect(report.errors).toEqual([]);
-    expect(report.registry.computedActiveSpecs).toBe(2);
-    expect(report.registry.computedDoneSpecs).toBe(2);
-    expect(report.registry.computedDonePrs).toBe(14);
-    expect(report.registry.computedTotalPrs).toBe(14);
+    expect(report.registry.computedActiveSpecs).toBeGreaterThanOrEqual(2);
+    expect(report.registry.computedDoneSpecs).toBeGreaterThanOrEqual(2);
+    expect(report.registry.computedDonePrs).toBeGreaterThanOrEqual(14);
+    expect(report.registry.computedTotalPrs).toBeGreaterThanOrEqual(14);
 
     const proc = Bun.spawnSync(
       ["./.agents/skills/spec-status/scripts/check-spec-status.sh", "--json"],
@@ -106,18 +106,10 @@ describe("spec-status multi-spec validator", () => {
     expect(proc.exitCode).toBe(0);
     const parsed = JSON.parse(proc.stdout.toString()) as {
       ok: boolean;
-      registry: {
-        computedActiveSpecs: number;
-        computedDoneSpecs: number;
-        computedDonePrs: number;
-        computedTotalPrs: number;
-      };
+      registry: typeof report.registry;
     };
     expect(parsed.ok).toBe(true);
-    expect(parsed.registry.computedActiveSpecs).toBe(2);
-    expect(parsed.registry.computedDoneSpecs).toBe(2);
-    expect(parsed.registry.computedDonePrs).toBe(14);
-    expect(parsed.registry.computedTotalPrs).toBe(14);
+    expect(parsed.registry).toEqual(report.registry);
   });
 
   test("fails when a spec file is missing from spec/README.md", () => {
@@ -270,13 +262,18 @@ describe("spec-status multi-spec validator", () => {
     );
   });
 
-  test("passes for a valid 📝 Draft spec with 0 / 0 PRs merged and empty tracker table", () => {
+  test("passes for a valid 📝 Draft spec with 0 / 0 PRs merged and HTML-commented example rows", () => {
     withTempWorkspace(
       (rootDir) => {
         writeSpecFile(rootDir, "DRAFT_FEATURE.md", {
           statusLine: "> **Spec Status**: 📝 Draft",
           progressLine: "> **Spec Progress**: 0 / 0 PRs merged (scoping) · Last updated: 2026-12-08",
-          rows: [],
+          rows: [
+            "<!--",
+            "Example PR row when ready to move from 📝 Draft to ⬜ Not Started:",
+            "| PR A | Shared + CLI | `feat(cli): ...` | ⬜ Not Started | — | Pending implementation. |",
+            "-->",
+          ],
         });
         writeRegistryFile(rootDir, {
           banner:

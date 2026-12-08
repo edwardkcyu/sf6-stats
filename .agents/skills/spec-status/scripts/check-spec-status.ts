@@ -95,6 +95,11 @@ function isSeparatorRow(cells: readonly string[]): boolean {
   return cells.length > 0 && cells.every((cell) => /^:?-{2,}:?$/.test(cell));
 }
 
+function extractTableLines(sectionLines: readonly string[]): string[] {
+  const withoutComments = sectionLines.join("\n").replace(/<!--[\s\S]*?-->/g, "");
+  return withoutComments.split("\n").filter((line) => line.trim().startsWith("|"));
+}
+
 function parseDocStatus(rawValue: string): DocStatus | null {
   const value = rawValue.trim();
   for (const badge of DOC_STATUSES) {
@@ -207,7 +212,7 @@ function validateSpecFile(specDir: string, fileName: string): SpecCheckResult {
     }
 
     const sectionLines = lines.slice(startIdx, endIdx);
-    const tableLines = sectionLines.filter((line) => line.trim().startsWith("|"));
+    const tableLines = extractTableLines(sectionLines);
 
     if (tableLines.length < 2) {
       errors.push(
@@ -424,7 +429,7 @@ function validateRegistryFile(
       }
     }
 
-    const tableLines = lines.slice(startIdx, endIdx).filter((line) => line.trim().startsWith("|"));
+    const tableLines = extractTableLines(lines.slice(startIdx, endIdx));
     if (tableLines.length < 2) {
       errors.push("spec/README.md: Spec Registry section must contain a Markdown table.");
     } else {
