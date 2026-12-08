@@ -1,10 +1,16 @@
 import {
   CHARACTER_DISPLAY_NAMES,
   MASTER_MR_BANDS,
+  estimatedMrDelta,
+  expectedWinRate,
   type CharacterSlug,
 } from "@sf6-stats/shared";
 import type {
   DashboardFilters,
+  GameHistoryPage,
+  GameHistoryRow,
+  GameHistorySessionMeta,
+  GameHistorySummary,
   MatchupRow,
   MatchupSortKey,
   MrTrajectoryPoint,
@@ -431,4 +437,132 @@ export function selectUnlinkedProfileMr(
     return null;
   }
   return snap;
+}
+
+/** Formats serialized `round_finishes` JSON tokens (e.g. `["W:KO","W:SA3"]`) into `"W:KO · W:SA3"`. */
+export function formatRoundFinishesSummary(raw: string | null): string {
+  if (raw === null || raw.trim().length === 0) {
+    return "";
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return "";
+    }
+    return parsed
+      .filter((item): item is string => typeof item === "string")
+      .map((token) => token.trim())
+      .filter((token) => token.length > 0)
+      .join(" · ");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Formats an Elo expectation tooltip for a Game History MR cell, or a pending message
+ * when the newest tail match has not yet settled (`myMrAfter === null`).
+ */
+export function formatExpectedMrDeltaTooltip(
+  match: Pick<
+    GameHistoryRow,
+    "ratingType" | "myMrBefore" | "myMrAfter" | "mrDelta" | "oppMr" | "result"
+  >,
+): string | null {
+  if (match.ratingType === "LP") {
+    return null;
+  }
+  if (match.myMrAfter === null) {
+    return "Awaiting next match or Buckler /play capture";
+  }
+  if (match.myMrBefore === null || match.oppMr === null || match.oppMr <= 0) {
+    return null;
+  }
+  const expected = estimatedMrDelta(match.myMrBefore, match.oppMr, match.result);
+  const winProbPct = Math.round(expectedWinRate(match.myMrBefore, match.oppMr) * 1000) / 10;
+  return `Expected: ${formatSigned(expected)} MR (${winProbPct.toFixed(1)}% win prob)`;
+}
+
+/**
+ * Hydrates initial Game History summary + first-page rows from `summary.json` (`recentMatches`)
+ * before DuckDB-WASM finishes initializing `matches.parquet`.
+ */
+export function gameHistoryFromSummary(
+  summary: SummaryJson,
+): { summary: GameHistorySummary; page: GameHistoryPage } | null {
+  if (!Array.isArray(summary.recentMatches)) {
+    return null;
+  }
+
+  const rows: GameHistoryRow[] = [];
+  const sessions: Record<string, GameHistorySessionMeta> = {};
+
+  for (const m of summary.recentMatches) {
+    rows.push({
+      replayId: m.replayId,
+      playedAt: m.playedAt,
+      phaseId: m.phaseId,
+      phaseName: m.phaseName,
+      patchVersion: m.patchVersion,
+      sessionId: m.sessionId,
+      setId: m.setId,
+      gameInSet: m.gameInSet,
+      setOutcome: m.setOutcome,
+      myCharId: m.myCharId,
+      mySide: m.mySide,
+      result: m.result,
+      roundsWon: m.roundsWon,
+      roundsLost: m.roundsLost,
+      roundFinishes: m.roundFinishes,
+      ratingType: m.ratingType,
+      myMrBefore: m.myMrBefore,
+      myMrAfter: m.myMrAfter,
+      mrDelta: m.mrDelta,
+      myLpBefore: m.myLpBefore,
+      myLpAfter: m.myLpAfter,
+      lpDelta: m.lpDelta,
+      oppCfnId: m.oppCfnId,
+      oppNameSnapshot: m.oppNameSnapshot,
+      oppLatestName: m.oppLatestName,
+      oppCharId: m.oppCharId,
+      oppControlType: m.oppControlType,
+      oppMr: m.oppMr,
+      oppLp: m.oppLp,
+      oppLifeGames: m.oppLifeGames,
+      oppLifeWins: m.oppLifeWins,
+      oppLifeLosses: m.oppLifeLosses,
+      oppLifeDraws: m.oppLifeDraws,
+      oppLifeNetMr: m.oppLifeNetMr,
+      oppAliasCount: m.oppAliasCount,
+    });
+
+    if (m.sessionId.length > 0 && !Object.hasOwn(sessions, m.sessionId)) {
+      sessions[m.sessionId] = {
+        sessionId: m.sessionId,
+        startedAt: m.sessionStartedAt,
+        endedAt: m.sessionEndedAt,
+        games: m.sessionGames,
+        wins: m.sessionWins,
+        losses: m.sessionLosses,
+        draws: m.sessionDraws,
+        netMr: m.sessionNetMr,
+      };
+    }
+  }
+
+  const active = summary.activePhase;
+  return {
+    summary: {
+      totalMatches: active ? active.matchesPlayed : summary.totals.matches,
+      wins: active ? active.wins : summary.totals.wins,
+      losses: active ? active.losses : summary.totals.losses,
+      draws: active ? active.draws : summary.totals.draws,
+      netMr: active?.netMr ?? 0,
+      pinnedRival: null,
+    },
+    page: {
+      rows,
+      sessions,
+    },
+  };
 }
