@@ -1,7 +1,8 @@
 # Full Game History View (First Page) — Design, Spec & Implementation Plan
 
-> **Companion Design Doc** to [spec/PLAN.md](./PLAN.md) and [spec/PLAY_STATS_MR_PLAN.md](./PLAY_STATS_MR_PLAN.md) · **Target Profile**: CFN `1155748759` (`ryu`)  
-> **Note on `spec/PLAN.md`**: `spec/PLAN.md` remains unrenamed because it is referenced by `.agents/skills/spec-status/scripts/check-spec-status.sh`, `AGENTS.md`, `README.md`, and the project workflow skills.
+> **Spec Status**: ⬜ Not Started  
+> **Spec Progress**: 0 / 3 PRs merged (ready for implementation) · Last updated: 2026-12-08  
+> **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [PLAN.md](./PLAN.md), [PLAY_STATS_MR_PLAN.md](./PLAY_STATS_MR_PLAN.md) · **Target Profile**: CFN `1155748759` (`ryu`)
 
 ---
 
@@ -427,6 +428,16 @@ ORDER BY /* same allowlisted ORDER BY */
 
 ## 7. Phased PR Breakdown & Verification Plan
 
+### Implementation Progress Tracker
+
+| PR | Scope | Title | Status | Branch / PR | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| PR A | CLI Export | `feat(cli): export recentMatches with rival H2H in summary.json` | ⬜ Not Started | — | Pending implementation. |
+| PR B | Web Queries + Tests | `feat(web): add DuckDB-WASM game history queries, mappers, and helpers` | ⬜ Not Started | — | Pending implementation. |
+| PR C | Web UI + Routing | `feat(web): add Game History first-page view and rival cross-drilldown` | ⬜ Not Started | — | Pending implementation. |
+
+### PR Scope Breakdown
+
 1. **PR A — `feat(cli): export recentMatches with rival H2H in summary.json`**
    - Scope: `packages/cli/src/commands/export.ts` + `packages/cli/test/export.test.ts`.
 2. **PR B — `feat(web): add DuckDB-WASM game history queries, mappers, and helpers`**
@@ -443,6 +454,7 @@ bun run typecheck
 bun test
 bun run --cwd packages/web build
 bun run sf6 export
+./.agents/skills/spec-status/scripts/check-spec-status.sh --ci
 ```
 
 - **Manual Browser & Mobile Checklist**:
