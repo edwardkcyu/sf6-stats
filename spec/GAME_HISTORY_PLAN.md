@@ -1,7 +1,7 @@
 # Full Game History View (First Page) — Design, Spec & Implementation Plan
 
-> **Spec Status**: 🚧 In Progress  
-> **Spec Progress**: 2 / 3 PRs merged (PR C in progress) · Last updated: 2026-12-08  
+> **Spec Status**: 👀 In Review  
+> **Spec Progress**: 2 / 3 PRs merged (PR C in review) · Last updated: 2026-12-08  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [PLAN.md](./PLAN.md), [PLAY_STATS_MR_PLAN.md](./PLAY_STATS_MR_PLAN.md) · **Target Profile**: CFN `1155748759` (`ryu`)
 
 ---
@@ -437,7 +437,7 @@ ORDER BY /* same allowlisted ORDER BY */
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PR A | CLI Export | `feat(cli): export recentMatches with rival H2H in summary.json` | ✅ Done | [#25](https://github.com/edwardkcyu/sf6-stats/pull/25) (`aec5275`) | `recentMatches` (25 newest in `activePhaseScope`) with char-scoped lifetime H2H and full session rollups (including `sessionStartedAt`, `sessionEndedAt`, `sessionDraws`). |
 | PR B | Web Queries + Tests | `feat(web): add DuckDB-WASM game history queries, mappers, and helpers` | ✅ Done | [#26](https://github.com/edwardkcyu/sf6-stats/pull/26) (`10f1afb`) | DuckDB-WASM game history summary/page queries, mappers, DashboardDb methods, analytics helpers, and integration tests. |
-| PR C | Web UI + Routing | `feat(web): add Game History first-page view and rival cross-drilldown` | 🚧 In Progress | `pr-c-game-history-ui` | Game History first-page view, URL query sync, and Regional Rivals cross-drilldown. |
+| PR C | Web UI + Routing | `feat(web): add Game History first-page view and rival cross-drilldown` | 👀 In Review | [#27](https://github.com/edwardkcyu/sf6-stats/pull/27) | Game History first-page view, URL query sync, and Regional Rivals cross-drilldown. |
 
 ### PR Scope Breakdown
 
