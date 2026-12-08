@@ -9,6 +9,14 @@ import type {
   FilterOptions,
   Ft2AdaptationData,
   Ft2StageBucket,
+  GameHistoryFilterOptions,
+  GameHistoryPage,
+  GameHistoryPinnedRival,
+  GameHistoryQueryOptions,
+  GameHistoryRow,
+  GameHistorySessionMeta,
+  GameHistorySortKey,
+  GameHistorySummary,
   MatchupRow,
   MrTrajectoryPoint,
   OverviewKpis,
@@ -19,6 +27,7 @@ import type {
   SessionStaminaData,
   SideAuditData,
   SideAuditStats,
+  SortDirection,
   StaminaBucket,
   StaminaBucketKey,
   TiltSplit,
@@ -111,12 +120,12 @@ function tokenCountExpr(token: string): string {
   return `CAST(COALESCE(SUM(CASE WHEN round_finishes IS NULL OR NOT CONTAINS(round_finishes, '${quoted}') THEN 0 ELSE (LENGTH(round_finishes) - LENGTH(REPLACE(round_finishes, '${quoted}', ''))) / ${quoted.length} END), 0) AS INTEGER)`;
 }
 
-function buildFilterWhereClauseInternal(
+function buildFilterConditionsInternal(
   filters: DashboardFilters,
   includeControlType: boolean,
   includeDateRange = true,
 ): {
-  whereSql: string;
+  clauses: string[];
   params: Array<string | number>;
 } {
   const clauses: string[] = [];
@@ -153,6 +162,23 @@ function buildFilterWhereClauseInternal(
       params.push(toSec);
     }
   }
+
+  return { clauses, params };
+}
+
+function buildFilterWhereClauseInternal(
+  filters: DashboardFilters,
+  includeControlType: boolean,
+  includeDateRange = true,
+): {
+  whereSql: string;
+  params: Array<string | number>;
+} {
+  const { clauses, params } = buildFilterConditionsInternal(
+    filters,
+    includeControlType,
+    includeDateRange,
+  );
 
   return {
     whereSql: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "",
@@ -1053,4 +1079,472 @@ export function mapRivalRows(rows: ReadonlyArray<Record<string, unknown>>): Riva
       lifeNetMr: toFiniteNumber(row.life_net_mr),
     };
   });
+}
+
+function buildGameHistoryConditions(
+  filters: DashboardFilters,
+  options: GameHistoryFilterOptions,
+): {
+  clauses: string[];
+  params: Array<string | number>;
+  validRivalCfnId: number | null;
+} {
+  const { clauses, params } = buildFilterConditionsInternal(filters, true, true);
+
+  if (options.resultFilter === "win") {
+    clauses.push("result = 1");
+  } else if (options.resultFilter === "loss") {
+    clauses.push("result = 0");
+  } else if (options.resultFilter === "draw") {
+    clauses.push("result = 2");
+  }
+
+  let validRivalCfnId: number | null = null;
+  if (options.rivalCfnId !== null) {
+    if (Number.isSafeInteger(options.rivalCfnId) && options.rivalCfnId > 0) {
+      validRivalCfnId = options.rivalCfnId;
+      clauses.push("opp_cfn_id = ?");
+      params.push(options.rivalCfnId);
+    } else {
+      clauses.push("1 = 0");
+    }
+  }
+
+  const q = options.searchQuery.trim().toLowerCase();
+  if (q.length > 0) {
+    const matchedCharSlugs = Object.entries(CHARACTER_DISPLAY_NAMES)
+      .filter(([, label]) => label.toLowerCase().includes(q))
+      .map(([slug]) => slug);
+
+    const charSlugClause =
+      matchedCharSlugs.length > 0
+        ? ` OR opp_char_id IN (${matchedCharSlugs.map(() => "?").join(", ")})`
+        : "";
+
+    clauses.push(
+      `(CONTAINS(LOWER(opp_latest_name), ?) OR CONTAINS(LOWER(opp_name_snapshot), ?) OR CONTAINS(CAST(opp_cfn_id AS VARCHAR), ?) OR CONTAINS(LOWER(opp_char_id), ?) OR CONTAINS(LOWER(replay_id), ?)${charSlugClause})`,
+    );
+    params.push(q, q, q, q, q, ...matchedCharSlugs);
+  }
+
+  if (options.recurringOnly) {
+    clauses.push("opp_cfn_id IN (SELECT opp_cfn_id FROM recurring_opps)");
+  }
+
+  return { clauses, params, validRivalCfnId };
+}
+
+function buildGameHistoryOrderBy(
+  sortKey: GameHistorySortKey,
+  sortDirection: SortDirection,
+  alias = "",
+): string {
+  const p = alias ? `${alias}.` : "";
+  const dir = sortDirection === "ascending" ? "ASC" : "DESC";
+
+  switch (sortKey) {
+    case "playedAt":
+      return `${p}played_at ${dir}, ${p}replay_id ${dir}`;
+    case "mrDelta":
+      return `${p}mr_delta ${dir} NULLS LAST, ${p}played_at DESC, ${p}replay_id DESC`;
+    case "myMrAfter":
+      return `COALESCE(${p}my_mr_after, ${p}my_mr_before) ${dir} NULLS LAST, ${p}played_at DESC, ${p}replay_id DESC`;
+    case "oppMr":
+      return `${p}opp_mr ${dir} NULLS LAST, ${p}played_at DESC, ${p}replay_id DESC`;
+  }
+}
+
+/** Parameterized DuckDB SQL query for Game History summary counts & optional pinned rival context. */
+export function buildGameHistorySummaryQuery(
+  filters: DashboardFilters,
+  options: GameHistoryFilterOptions,
+): ParameterizedQuery {
+  const { clauses, params, validRivalCfnId } = buildGameHistoryConditions(filters, options);
+  const allParams: Array<string | number> = [];
+  const ctes: string[] = [];
+  const hasCharScope = Boolean(filters.charId && filters.charId !== "all");
+
+  if (options.recurringOnly) {
+    let recurringWhere = "";
+    if (hasCharScope) {
+      recurringWhere = "WHERE my_char_id = ?";
+      allParams.push(filters.charId);
+    }
+    ctes.push(`
+    recurring_opps AS (
+      SELECT opp_cfn_id
+      FROM matches
+      ${recurringWhere}
+      GROUP BY opp_cfn_id
+      HAVING COUNT(*) >= 2
+    )`);
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  allParams.push(...params);
+  ctes.push(`
+    filtered_matches AS (
+      SELECT result, mr_delta
+      FROM matches
+      ${whereSql}
+    )`,
+  `
+    summary_agg AS (
+      SELECT
+        CAST(COUNT(*) AS INTEGER) AS total_matches,
+        CAST(COALESCE(SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS wins,
+        CAST(COALESCE(SUM(CASE WHEN result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS losses,
+        CAST(COALESCE(SUM(CASE WHEN result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS draws,
+        CAST(COALESCE(SUM(mr_delta), 0) AS INTEGER) AS net_mr
+      FROM filtered_matches
+    )`);
+
+  if (validRivalCfnId !== null) {
+    const pinnedClauses = ["opp_cfn_id = ?"];
+    allParams.push(validRivalCfnId);
+    if (hasCharScope) {
+      pinnedClauses.push("my_char_id = ?");
+      allParams.push(filters.charId);
+    }
+    ctes.push(`
+    pinned_rival AS (
+      SELECT
+        CAST(opp_cfn_id AS DOUBLE) AS pinned_cfn_id,
+        ARG_MAX(opp_latest_name, STRUCT_PACK(played_at, replay_id)) AS pinned_latest_name,
+        ARG_MAX(opp_char_id, STRUCT_PACK(played_at, replay_id)) AS pinned_primary_char_id,
+        ARG_MAX(opp_control_type, STRUCT_PACK(played_at, replay_id)) AS pinned_primary_control_type,
+        CAST(COUNT(*) AS INTEGER) AS pinned_life_games,
+        CAST(COALESCE(SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS pinned_life_wins,
+        CAST(COALESCE(SUM(CASE WHEN result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS pinned_life_losses,
+        CAST(COALESCE(SUM(CASE WHEN result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS pinned_life_draws,
+        CAST(COALESCE(SUM(mr_delta), 0) AS INTEGER) AS pinned_life_net_mr
+      FROM matches
+      WHERE ${pinnedClauses.join(" AND ")}
+      GROUP BY opp_cfn_id
+    )`);
+
+    const sql = `
+      WITH ${ctes.join(",")}
+      SELECT
+        s.total_matches,
+        s.wins,
+        s.losses,
+        s.draws,
+        s.net_mr,
+        pr.pinned_cfn_id,
+        pr.pinned_latest_name,
+        pr.pinned_primary_char_id,
+        pr.pinned_primary_control_type,
+        pr.pinned_life_games,
+        pr.pinned_life_wins,
+        pr.pinned_life_losses,
+        pr.pinned_life_draws,
+        pr.pinned_life_net_mr
+      FROM summary_agg s
+      LEFT JOIN pinned_rival pr ON TRUE
+    `;
+    return { sql, params: allParams };
+  }
+
+  const sql = `
+    WITH ${ctes.join(",")}
+    SELECT
+      total_matches,
+      wins,
+      losses,
+      draws,
+      net_mr,
+      CAST(NULL AS DOUBLE) AS pinned_cfn_id,
+      CAST(NULL AS VARCHAR) AS pinned_latest_name,
+      CAST(NULL AS VARCHAR) AS pinned_primary_char_id,
+      CAST(NULL AS VARCHAR) AS pinned_primary_control_type,
+      CAST(NULL AS INTEGER) AS pinned_life_games,
+      CAST(NULL AS INTEGER) AS pinned_life_wins,
+      CAST(NULL AS INTEGER) AS pinned_life_losses,
+      CAST(NULL AS INTEGER) AS pinned_life_draws,
+      CAST(NULL AS INTEGER) AS pinned_life_net_mr
+    FROM summary_agg
+  `;
+  return { sql, params: allParams };
+}
+
+/** Parameterized DuckDB SQL query for paginated Game History rows + session/rival rollups. */
+export function buildGameHistoryPageQuery(
+  filters: DashboardFilters,
+  options: GameHistoryQueryOptions,
+): ParameterizedQuery {
+  const { clauses, params } = buildGameHistoryConditions(filters, options);
+  const safePageSize = options.pageSize === 50 || options.pageSize === 100 ? options.pageSize : 25;
+  const safePage = Number.isInteger(options.page) && options.page >= 1 ? options.page : 1;
+  const offset = (safePage - 1) * safePageSize;
+  const innerOrderBy = buildGameHistoryOrderBy(options.sortKey, options.sortDirection);
+  const outerOrderBy = buildGameHistoryOrderBy(options.sortKey, options.sortDirection, "pm");
+
+  const hasCharScope = Boolean(filters.charId && filters.charId !== "all");
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const allParams: Array<string | number> = [];
+  const ctes: string[] = [];
+
+  if (options.recurringOnly) {
+    let recurringWhere = "";
+    if (hasCharScope) {
+      recurringWhere = "WHERE my_char_id = ?";
+      allParams.push(filters.charId);
+    }
+    ctes.push(`
+    recurring_opps AS (
+      SELECT
+        opp_cfn_id,
+        CAST(COUNT(*) AS INTEGER) AS opp_life_games,
+        CAST(COALESCE(SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS opp_life_wins,
+        CAST(COALESCE(SUM(CASE WHEN result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS opp_life_losses,
+        CAST(COALESCE(SUM(CASE WHEN result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS opp_life_draws,
+        CAST(COALESCE(SUM(mr_delta), 0) AS INTEGER) AS opp_life_net_mr,
+        CAST(COUNT(DISTINCT opp_name_snapshot) AS INTEGER) AS opp_alias_count
+      FROM matches
+      ${recurringWhere}
+      GROUP BY opp_cfn_id
+      HAVING COUNT(*) >= 2
+    )`);
+  }
+
+  allParams.push(...params, safePageSize, offset);
+
+  ctes.push(
+    `
+    filtered_matches AS (
+      SELECT
+        replay_id,
+        played_at,
+        phase_id,
+        phase_name,
+        patch_version,
+        session_id,
+        set_id,
+        game_in_set,
+        set_outcome,
+        my_char_id,
+        my_side,
+        result,
+        rounds_won,
+        rounds_lost,
+        round_finishes,
+        rating_type,
+        my_mr_before,
+        my_mr_after,
+        mr_delta,
+        my_lp_before,
+        my_lp_after,
+        lp_delta,
+        opp_cfn_id,
+        opp_name_snapshot,
+        opp_latest_name,
+        opp_char_id,
+        opp_control_type,
+        opp_mr,
+        opp_lp
+      FROM matches
+      ${whereSql}
+    )`,
+    `
+    paged_matches AS (
+      SELECT *
+      FROM filtered_matches
+      ORDER BY ${innerOrderBy}
+      LIMIT ? OFFSET ?
+    )`,
+  );
+
+  if (!options.recurringOnly) {
+    const oppLifeClauses = ["m.opp_cfn_id IN (SELECT DISTINCT opp_cfn_id FROM paged_matches)"];
+    if (hasCharScope) {
+      oppLifeClauses.push("m.my_char_id = ?");
+      allParams.push(filters.charId);
+    }
+    ctes.push(`
+    opp_lifetime AS (
+      SELECT
+        m.opp_cfn_id,
+        CAST(COUNT(*) AS INTEGER) AS opp_life_games,
+        CAST(COALESCE(SUM(CASE WHEN m.result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS opp_life_wins,
+        CAST(COALESCE(SUM(CASE WHEN m.result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS opp_life_losses,
+        CAST(COALESCE(SUM(CASE WHEN m.result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS opp_life_draws,
+        CAST(COALESCE(SUM(m.mr_delta), 0) AS INTEGER) AS opp_life_net_mr,
+        CAST(COUNT(DISTINCT m.opp_name_snapshot) AS INTEGER) AS opp_alias_count
+      FROM matches m
+      WHERE ${oppLifeClauses.join(" AND ")}
+      GROUP BY m.opp_cfn_id
+    )`);
+  }
+
+  ctes.push(`
+    session_rollups AS (
+      SELECT
+        session_id,
+        CAST(MIN(played_at) AS DOUBLE) AS session_started_at,
+        CAST(MAX(played_at) AS DOUBLE) AS session_ended_at,
+        CAST(COUNT(*) AS INTEGER) AS session_games,
+        CAST(COALESCE(SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS session_wins,
+        CAST(COALESCE(SUM(CASE WHEN result = 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS session_losses,
+        CAST(COALESCE(SUM(CASE WHEN result = 2 THEN 1 ELSE 0 END), 0) AS INTEGER) AS session_draws,
+        CAST(COALESCE(SUM(mr_delta), 0) AS INTEGER) AS session_net_mr
+      FROM matches
+      WHERE session_id IN (SELECT DISTINCT session_id FROM paged_matches)
+      GROUP BY session_id
+    )`);
+
+  const oppJoinTable = options.recurringOnly ? "recurring_opps" : "opp_lifetime";
+
+  const sql = `
+    WITH ${ctes.join(",")}
+    SELECT
+      pm.replay_id,
+      CAST(pm.played_at AS DOUBLE) AS played_at,
+      CAST(pm.phase_id AS INTEGER) AS phase_id,
+      pm.phase_name,
+      pm.patch_version,
+      pm.session_id,
+      pm.set_id,
+      CAST(pm.game_in_set AS INTEGER) AS game_in_set,
+      pm.set_outcome,
+      pm.my_char_id,
+      CAST(pm.my_side AS INTEGER) AS my_side,
+      CAST(pm.result AS INTEGER) AS result,
+      CAST(pm.rounds_won AS INTEGER) AS rounds_won,
+      CAST(pm.rounds_lost AS INTEGER) AS rounds_lost,
+      pm.round_finishes,
+      pm.rating_type,
+      CAST(pm.my_mr_before AS INTEGER) AS my_mr_before,
+      CAST(pm.my_mr_after AS INTEGER) AS my_mr_after,
+      CAST(pm.mr_delta AS INTEGER) AS mr_delta,
+      CAST(pm.my_lp_before AS INTEGER) AS my_lp_before,
+      CAST(pm.my_lp_after AS INTEGER) AS my_lp_after,
+      CAST(pm.lp_delta AS INTEGER) AS lp_delta,
+      CAST(pm.opp_cfn_id AS DOUBLE) AS opp_cfn_id,
+      pm.opp_name_snapshot,
+      pm.opp_latest_name,
+      pm.opp_char_id,
+      pm.opp_control_type,
+      CAST(pm.opp_mr AS INTEGER) AS opp_mr,
+      CAST(pm.opp_lp AS INTEGER) AS opp_lp,
+      ol.opp_life_games,
+      ol.opp_life_wins,
+      ol.opp_life_losses,
+      ol.opp_life_draws,
+      ol.opp_life_net_mr,
+      ol.opp_alias_count,
+      sr.session_started_at,
+      sr.session_ended_at,
+      sr.session_games,
+      sr.session_wins,
+      sr.session_losses,
+      sr.session_draws,
+      sr.session_net_mr
+    FROM paged_matches pm
+    JOIN ${oppJoinTable} ol ON ol.opp_cfn_id = pm.opp_cfn_id
+    JOIN session_rollups sr ON sr.session_id = pm.session_id
+    ORDER BY ${outerOrderBy}
+  `;
+
+  return { sql, params: allParams };
+}
+
+export function mapGameHistorySummaryRow(
+  row: Record<string, unknown> | undefined,
+): GameHistorySummary {
+  const pinnedCfnId = toNullableNumber(row?.pinned_cfn_id);
+  const pinnedRival: GameHistoryPinnedRival | null =
+    pinnedCfnId !== null
+      ? {
+          cfnId: pinnedCfnId,
+          latestName: String(row?.pinned_latest_name ?? ""),
+          primaryCharId: String(row?.pinned_primary_char_id ?? ""),
+          primaryControlType: String(row?.pinned_primary_control_type ?? "classic") as ControlType,
+          lifeGames: toFiniteNumber(row?.pinned_life_games),
+          lifeWins: toFiniteNumber(row?.pinned_life_wins),
+          lifeLosses: toFiniteNumber(row?.pinned_life_losses),
+          lifeDraws: toFiniteNumber(row?.pinned_life_draws),
+          lifeNetMr: toFiniteNumber(row?.pinned_life_net_mr),
+        }
+      : null;
+
+  return {
+    totalMatches: toFiniteNumber(row?.total_matches),
+    wins: toFiniteNumber(row?.wins),
+    losses: toFiniteNumber(row?.losses),
+    draws: toFiniteNumber(row?.draws),
+    netMr: toFiniteNumber(row?.net_mr),
+    pinnedRival,
+  };
+}
+
+export function mapGameHistoryPageRows(
+  rows: ReadonlyArray<Record<string, unknown>>,
+): GameHistoryPage {
+  const mappedRows: GameHistoryRow[] = [];
+  const sessions: Record<string, GameHistorySessionMeta> = {};
+
+  for (const row of rows) {
+    const sessionId = String(row.session_id ?? "");
+    const playedAt = toFiniteNumber(row.played_at);
+
+    mappedRows.push({
+      replayId: String(row.replay_id ?? ""),
+      playedAt,
+      phaseId: toFiniteNumber(row.phase_id),
+      phaseName: String(row.phase_name ?? ""),
+      patchVersion: String(row.patch_version ?? ""),
+      sessionId,
+      setId: String(row.set_id ?? ""),
+      gameInSet: toFiniteNumber(row.game_in_set, 1),
+      setOutcome: String(row.set_outcome ?? "ONE_AND_DONE_LOSS") as SetOutcome,
+      myCharId: String(row.my_char_id ?? "ryu"),
+      mySide: toNullableNumber(row.my_side),
+      result: toFiniteNumber(row.result) as MatchResult,
+      roundsWon: toFiniteNumber(row.rounds_won),
+      roundsLost: toFiniteNumber(row.rounds_lost),
+      roundFinishes:
+        row.round_finishes === null || row.round_finishes === undefined
+          ? null
+          : String(row.round_finishes),
+      ratingType: String(row.rating_type ?? "MR") === "LP" ? "LP" : "MR",
+      myMrBefore: toNullableNumber(row.my_mr_before),
+      myMrAfter: toNullableNumber(row.my_mr_after),
+      mrDelta: toNullableNumber(row.mr_delta),
+      myLpBefore: toNullableNumber(row.my_lp_before),
+      myLpAfter: toNullableNumber(row.my_lp_after),
+      lpDelta: toNullableNumber(row.lp_delta),
+      oppCfnId: toFiniteNumber(row.opp_cfn_id),
+      oppNameSnapshot: String(row.opp_name_snapshot ?? ""),
+      oppLatestName: String(row.opp_latest_name ?? ""),
+      oppCharId: String(row.opp_char_id ?? ""),
+      oppControlType: String(row.opp_control_type ?? "classic") as ControlType,
+      oppMr: toNullableNumber(row.opp_mr),
+      oppLp: toNullableNumber(row.opp_lp),
+      oppLifeGames: toFiniteNumber(row.opp_life_games, 1),
+      oppLifeWins: toFiniteNumber(row.opp_life_wins),
+      oppLifeLosses: toFiniteNumber(row.opp_life_losses),
+      oppLifeDraws: toFiniteNumber(row.opp_life_draws),
+      oppLifeNetMr: toFiniteNumber(row.opp_life_net_mr),
+      oppAliasCount: toFiniteNumber(row.opp_alias_count, 1),
+    });
+
+    if (sessionId.length > 0 && !Object.hasOwn(sessions, sessionId)) {
+      sessions[sessionId] = {
+        sessionId,
+        startedAt: toFiniteNumber(row.session_started_at, playedAt),
+        endedAt: toFiniteNumber(row.session_ended_at, playedAt),
+        games: toFiniteNumber(row.session_games, 1),
+        wins: toFiniteNumber(row.session_wins),
+        losses: toFiniteNumber(row.session_losses),
+        draws: toFiniteNumber(row.session_draws),
+        netMr: toFiniteNumber(row.session_net_mr),
+      };
+    }
+  }
+
+  return {
+    rows: mappedRows,
+    sessions,
+  };
 }

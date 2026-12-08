@@ -93,6 +93,52 @@ export interface SummaryLatestProfileRating {
   linkedToLatestMatch: boolean;
 }
 
+/** Public recent match entry in `data/export/summary.json` for instant first-page paint. */
+export interface SummaryRecentMatch {
+  replayId: string;
+  playedAt: number;
+  phaseId: number;
+  phaseName: string;
+  patchVersion: string;
+  sessionId: string;
+  setId: string;
+  gameInSet: number;
+  setOutcome: SetOutcome;
+  myCharId: string;
+  mySide: number | null;
+  result: MatchResult;
+  roundsWon: number;
+  roundsLost: number;
+  roundFinishes: string | null;
+  ratingType: "MR" | "LP";
+  myMrBefore: number | null;
+  myMrAfter: number | null;
+  mrDelta: number | null;
+  myLpBefore: number | null;
+  myLpAfter: number | null;
+  lpDelta: number | null;
+  oppCfnId: number;
+  oppNameSnapshot: string;
+  oppLatestName: string;
+  oppCharId: string;
+  oppControlType: ControlType;
+  oppMr: number | null;
+  oppLp: number | null;
+  oppLifeGames: number;
+  oppLifeWins: number;
+  oppLifeLosses: number;
+  oppLifeDraws: number;
+  oppLifeNetMr: number;
+  oppAliasCount: number;
+  sessionStartedAt: number;
+  sessionEndedAt: number;
+  sessionGames: number;
+  sessionWins: number;
+  sessionLosses: number;
+  sessionDraws: number;
+  sessionNetMr: number;
+}
+
 /** Public `data/export/summary.json` payload (strictly free of private notes). */
 export interface SummaryJson {
   v: 1;
@@ -124,6 +170,7 @@ export interface SummaryJson {
   topMatchups: SummaryMatchup[];
   ft2?: SummaryFt2;
   sideAudit?: SummarySideAudit;
+  recentMatches?: SummaryRecentMatch[];
 }
 
 /** Global dashboard filter state applied to DuckDB-WASM queries. */
@@ -372,3 +419,105 @@ export type RivalSortKey =
   | "lifeGames"
   | "lifeNetMr"
   | "lastSeenAt";
+
+export type GameHistoryResultFilter = "all" | "win" | "loss" | "draw";
+
+export type GameHistorySortKey = "playedAt" | "mrDelta" | "myMrAfter" | "oppMr";
+
+export type GameHistoryPageSize = 25 | 50 | 100;
+
+/** Filter options for Game History summary and paginated queries. */
+export interface GameHistoryFilterOptions {
+  searchQuery: string;
+  resultFilter: GameHistoryResultFilter;
+  rivalCfnId: number | null;
+  recurringOnly: boolean;
+}
+
+/** Query options for paginated Game History table rows. */
+export interface GameHistoryQueryOptions extends GameHistoryFilterOptions {
+  sortKey: GameHistorySortKey;
+  sortDirection: SortDirection;
+  page: number;
+  pageSize: GameHistoryPageSize;
+}
+
+/** Single chronological match row for the Game History view. */
+export interface GameHistoryRow {
+  replayId: string;
+  playedAt: number;
+  phaseId: number;
+  phaseName: string;
+  patchVersion: string;
+  sessionId: string;
+  setId: string;
+  gameInSet: number;
+  setOutcome: SetOutcome;
+  myCharId: string;
+  mySide: number | null;
+  result: MatchResult;
+  roundsWon: number;
+  roundsLost: number;
+  roundFinishes: string | null;
+  ratingType: "MR" | "LP";
+  myMrBefore: number | null;
+  myMrAfter: number | null;
+  mrDelta: number | null;
+  myLpBefore: number | null;
+  myLpAfter: number | null;
+  lpDelta: number | null;
+  oppCfnId: number;
+  oppNameSnapshot: string;
+  oppLatestName: string;
+  oppCharId: string;
+  oppControlType: ControlType;
+  oppMr: number | null;
+  oppLp: number | null;
+  oppLifeGames: number;
+  oppLifeWins: number;
+  oppLifeLosses: number;
+  oppLifeDraws: number;
+  oppLifeNetMr: number;
+  oppAliasCount: number;
+}
+
+/** Aggregated session metadata for Game History session divider rows. */
+export interface GameHistorySessionMeta {
+  sessionId: string;
+  startedAt: number;
+  endedAt: number;
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  netMr: number;
+}
+
+/** Pinned rival lifetime summary for the Game History context banner. */
+export interface GameHistoryPinnedRival {
+  cfnId: number;
+  latestName: string;
+  primaryCharId: string;
+  primaryControlType: ControlType;
+  lifeGames: number;
+  lifeWins: number;
+  lifeLosses: number;
+  lifeDraws: number;
+  lifeNetMr: number;
+}
+
+/** Aggregated Game History summary & optional pinned rival metadata. */
+export interface GameHistorySummary {
+  totalMatches: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  netMr: number;
+  pinnedRival: GameHistoryPinnedRival | null;
+}
+
+/** Paginated Game History response with deduplicated session rollups. */
+export interface GameHistoryPage {
+  rows: GameHistoryRow[];
+  sessions: Record<string, GameHistorySessionMeta>;
+}

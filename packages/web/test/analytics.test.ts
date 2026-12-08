@@ -6,7 +6,10 @@ import {
   escapeHtml,
   filterMatchupRows,
   filterRivalRows,
+  formatExpectedMrDeltaTooltip,
+  formatRoundFinishesSummary,
   formatSignedFloat,
+  gameHistoryFromSummary,
   getNextMilestone,
   selectUnlinkedProfileMr,
   sortMatchupRows,
@@ -18,6 +21,7 @@ import type {
   MrTrajectoryPoint,
   RivalRow,
   StaminaBucket,
+  SummaryJson,
 } from "../src/types";
 
 function makeMrPoint(overrides: Partial<MrTrajectoryPoint>): MrTrajectoryPoint {
@@ -359,5 +363,214 @@ describe("PR #11 analytics helpers (escapeHtml, fatigue cliff, rivals sort/filte
         { ...baseFilters, oppControlType: "modern" },
       ),
     ).toBeNull();
+  });
+});
+
+describe("Game History analytics helpers", () => {
+  test("formatRoundFinishesSummary parses JSON arrays and handles invalid/empty inputs", () => {
+    expect(formatRoundFinishesSummary('["W:KO","L:OD","W:SA3"]')).toBe("W:KO · L:OD · W:SA3");
+    expect(formatRoundFinishesSummary(null)).toBe("");
+    expect(formatRoundFinishesSummary("")).toBe("");
+    expect(formatRoundFinishesSummary("not-json")).toBe("");
+    expect(formatRoundFinishesSummary('{"a":1}')).toBe("");
+    expect(formatRoundFinishesSummary("[]")).toBe("");
+  });
+
+  test("formatExpectedMrDeltaTooltip handles MR, unsettled tail, LP, and missing ratings", () => {
+    expect(
+      formatExpectedMrDeltaTooltip({
+        ratingType: "MR",
+        myMrBefore: 1500,
+        myMrAfter: 1508,
+        mrDelta: 8,
+        oppMr: 1500,
+        result: 1,
+      }),
+    ).toBe("Expected: +8 MR (50.0% win prob)");
+
+    expect(
+      formatExpectedMrDeltaTooltip({
+        ratingType: "MR",
+        myMrBefore: 1500,
+        myMrAfter: null,
+        mrDelta: null,
+        oppMr: 1500,
+        result: 1,
+      }),
+    ).toBe("Awaiting next match or Buckler /play capture");
+
+    expect(
+      formatExpectedMrDeltaTooltip({
+        ratingType: "LP",
+        myMrBefore: null,
+        myMrAfter: null,
+        mrDelta: null,
+        oppMr: null,
+        result: 1,
+      }),
+    ).toBeNull();
+
+    expect(
+      formatExpectedMrDeltaTooltip({
+        ratingType: "MR",
+        myMrBefore: 1500,
+        myMrAfter: 1508,
+        mrDelta: 8,
+        oppMr: null,
+        result: 1,
+      }),
+    ).toBeNull();
+  });
+
+  test("gameHistoryFromSummary hydrates rows and deduplicates sessions", () => {
+    const baseSummary: SummaryJson = {
+      v: 1,
+      generatedAt: "2026-12-08T00:00:00.000Z",
+      player: { cfnId: 1155748759, mainChar: "ryu" },
+      totals: {
+        matches: 10,
+        wins: 6,
+        losses: 4,
+        draws: 0,
+        winRatePct: 60,
+        sets: 5,
+        sessions: 2,
+        uniqueOpponents: 4,
+        firstMatchAt: 1796000000,
+        lastMatchAt: 1796002000,
+      },
+      activePhase: {
+        phaseId: 14,
+        season: 4,
+        name: "Phase 14",
+        patchVersion: "4.02",
+        startsAt: 1795000000,
+        endsAt: null,
+        matchesPlayed: 4,
+        wins: 3,
+        losses: 1,
+        draws: 0,
+        winRatePct: 75,
+        startingMr: 1500,
+        currentMr: 1516,
+        peakMr: 1516,
+        lowMr: 1492,
+        netMr: 16,
+      },
+      activePhaseScope: { charId: "ryu", phaseId: 14 },
+      phases: [],
+      characters: [],
+      topMatchups: [],
+    };
+
+    expect(gameHistoryFromSummary(baseSummary)).toBeNull();
+    expect(gameHistoryFromSummary({ ...baseSummary, recentMatches: [] })?.page.rows).toEqual([]);
+
+    const hydrated = gameHistoryFromSummary({
+      ...baseSummary,
+      recentMatches: [
+        {
+          replayId: "R2",
+          playedAt: 1796002000,
+          phaseId: 14,
+          phaseName: "Phase 14",
+          patchVersion: "4.02",
+          sessionId: "sess_1",
+          setId: "set_1",
+          gameInSet: 2,
+          setOutcome: "WIN",
+          myCharId: "ryu",
+          mySide: 1,
+          result: 1,
+          roundsWon: 2,
+          roundsLost: 0,
+          roundFinishes: '["W:KO","W:SA3"]',
+          ratingType: "MR",
+          myMrBefore: 1508,
+          myMrAfter: 1516,
+          mrDelta: 8,
+          myLpBefore: 30000,
+          myLpAfter: 30250,
+          lpDelta: 250,
+          oppCfnId: 9001,
+          oppNameSnapshot: "RivalA",
+          oppLatestName: "RivalA",
+          oppCharId: "ken",
+          oppControlType: "classic",
+          oppMr: 1500,
+          oppLp: 40000,
+          oppLifeGames: 2,
+          oppLifeWins: 2,
+          oppLifeLosses: 0,
+          oppLifeDraws: 0,
+          oppLifeNetMr: 16,
+          oppAliasCount: 1,
+          sessionStartedAt: 1796001000,
+          sessionEndedAt: 1796002000,
+          sessionGames: 2,
+          sessionWins: 2,
+          sessionLosses: 0,
+          sessionDraws: 0,
+          sessionNetMr: 16,
+        },
+        {
+          replayId: "R1",
+          playedAt: 1796001000,
+          phaseId: 14,
+          phaseName: "Phase 14",
+          patchVersion: "4.02",
+          sessionId: "sess_1",
+          setId: "set_1",
+          gameInSet: 1,
+          setOutcome: "WIN",
+          myCharId: "ryu",
+          mySide: 1,
+          result: 1,
+          roundsWon: 2,
+          roundsLost: 1,
+          roundFinishes: '["L:KO","W:KO","W:KO"]',
+          ratingType: "MR",
+          myMrBefore: 1500,
+          myMrAfter: 1508,
+          mrDelta: 8,
+          myLpBefore: 29750,
+          myLpAfter: 30000,
+          lpDelta: 250,
+          oppCfnId: 9001,
+          oppNameSnapshot: "RivalA",
+          oppLatestName: "RivalA",
+          oppCharId: "ken",
+          oppControlType: "classic",
+          oppMr: 1500,
+          oppLp: 40000,
+          oppLifeGames: 2,
+          oppLifeWins: 2,
+          oppLifeLosses: 0,
+          oppLifeDraws: 0,
+          oppLifeNetMr: 16,
+          oppAliasCount: 1,
+          sessionStartedAt: 1796001000,
+          sessionEndedAt: 1796002000,
+          sessionGames: 2,
+          sessionWins: 2,
+          sessionLosses: 0,
+          sessionDraws: 0,
+          sessionNetMr: 16,
+        },
+      ],
+    });
+
+    expect(hydrated).not.toBeNull();
+    expect(hydrated!.summary).toEqual({
+      totalMatches: 4,
+      wins: 3,
+      losses: 1,
+      draws: 0,
+      netMr: 16,
+      pinnedRival: null,
+    });
+    expect(hydrated!.page.rows).toHaveLength(2);
+    expect(Object.keys(hydrated!.page.sessions)).toEqual(["sess_1"]);
+    expect(hydrated!.page.sessions.sess_1!.netMr).toBe(16);
   });
 });

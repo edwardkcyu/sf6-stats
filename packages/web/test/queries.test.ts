@@ -4,6 +4,8 @@ import {
   buildFilterWhereClause,
   buildFilterWhereClauseWithoutControl,
   buildFt2AdaptationQuery,
+  buildGameHistoryPageQuery,
+  buildGameHistorySummaryQuery,
   buildMatchupMatrixQuery,
   buildMrTrajectoryQuery,
   buildOverviewKpisQuery,
@@ -13,6 +15,8 @@ import {
   buildSideAuditQuery,
   mapFilterOptionsRows,
   mapFt2AdaptationRow,
+  mapGameHistoryPageRows,
+  mapGameHistorySummaryRow,
   mapMatchupRows,
   mapMrTrajectoryRows,
   mapOverviewKpisRow,
@@ -381,5 +385,260 @@ describe("DuckDB row mappers", () => {
     expect(rivalMapped[0]!.aliasCount).toBe(2);
     expect(rivalMapped[0]!.setWinRatePct).toBe(100);
     expect(rivalMapped[0]!.lifeWinRatePct).toBe(60);
+  });
+});
+
+describe("Game History SQL builders and row mappers", () => {
+  const baseFilterOpts = {
+    searchQuery: "",
+    resultFilter: "all" as const,
+    rivalCfnId: null,
+    recurringOnly: false,
+  };
+
+  test("buildGameHistorySummaryQuery handles filters, search expansion, pinned rival, and recurringOnly", () => {
+    const baseQ = buildGameHistorySummaryQuery(BASE_FILTERS, baseFilterOpts);
+    expect(baseQ.sql).toContain("CAST(NULL AS DOUBLE) AS pinned_cfn_id");
+    expect(baseQ.params).toEqual(buildFilterWhereClause(BASE_FILTERS).params);
+
+    const winPinnedQ = buildGameHistorySummaryQuery(BASE_FILTERS, {
+      searchQuery: "Chun-Li",
+      resultFilter: "win",
+      rivalCfnId: 2337181302,
+      recurringOnly: true,
+    });
+    expect(winPinnedQ.sql).toContain("recurring_opps AS");
+    expect(winPinnedQ.sql).toContain("pinned_rival AS");
+    expect(winPinnedQ.sql).toContain("result = 1");
+    expect(winPinnedQ.sql).toContain("opp_char_id IN (?)");
+    expect(winPinnedQ.params).toEqual([
+      "ryu", // recurring_opps charId
+      ...buildFilterWhereClause(BASE_FILTERS).params,
+      2337181302, // opp_cfn_id = ?
+      "chun-li",
+      "chun-li",
+      "chun-li",
+      "chun-li",
+      "chun-li",
+      "chunli",
+      2337181302, // pinned_rival opp_cfn_id = ?
+      "ryu", // pinned_rival my_char_id = ?
+    ]);
+
+    const invalidRivalQ = buildGameHistorySummaryQuery(BASE_FILTERS, {
+      ...baseFilterOpts,
+      rivalCfnId: -5,
+    });
+    expect(invalidRivalQ.sql).toContain("1 = 0");
+    expect(invalidRivalQ.sql).not.toContain("pinned_rival AS");
+  });
+
+  test("buildGameHistoryPageQuery enforces allowlisted ORDER BY, LIMIT/OFFSET, and recurringOnly CTEs", () => {
+    const playedAsc = buildGameHistoryPageQuery(BASE_FILTERS, {
+      ...baseFilterOpts,
+      sortKey: "playedAt",
+      sortDirection: "ascending",
+      page: 2,
+      pageSize: 50,
+    });
+    expect(playedAsc.sql).toContain("ORDER BY played_at ASC, replay_id ASC");
+    expect(playedAsc.sql).toContain("ORDER BY pm.played_at ASC, pm.replay_id ASC");
+    expect(playedAsc.sql).toContain("JOIN opp_lifetime ol ON ol.opp_cfn_id = pm.opp_cfn_id");
+    expect(playedAsc.params).toEqual([
+      ...buildFilterWhereClause(BASE_FILTERS).params,
+      50,
+      50,
+      "ryu", // opp_lifetime my_char_id
+    ]);
+
+    const mrDeltaDesc = buildGameHistoryPageQuery(BASE_FILTERS, {
+      ...baseFilterOpts,
+      sortKey: "mrDelta",
+      sortDirection: "descending",
+      page: 0, // clamped to 1 -> offset 0
+      pageSize: 25,
+    });
+    expect(mrDeltaDesc.sql).toContain("ORDER BY mr_delta DESC NULLS LAST, played_at DESC, replay_id DESC");
+    expect(mrDeltaDesc.params.slice(-3)).toEqual([25, 0, "ryu"]);
+
+    const myMrAsc = buildGameHistoryPageQuery(BASE_FILTERS, {
+      ...baseFilterOpts,
+      sortKey: "myMrAfter",
+      sortDirection: "ascending",
+      page: 1,
+      pageSize: 100,
+    });
+    expect(myMrAsc.sql).toContain(
+      "ORDER BY COALESCE(my_mr_after, my_mr_before) ASC NULLS LAST, played_at DESC, replay_id DESC",
+    );
+
+    const oppMrDesc = buildGameHistoryPageQuery(BASE_FILTERS, {
+      ...baseFilterOpts,
+      recurringOnly: true,
+      resultFilter: "loss",
+      sortKey: "oppMr",
+      sortDirection: "descending",
+      page: 3,
+      pageSize: 25,
+    });
+    expect(oppMrDesc.sql).toContain("recurring_opps AS");
+    expect(oppMrDesc.sql).toContain("JOIN recurring_opps ol ON ol.opp_cfn_id = pm.opp_cfn_id");
+    expect(oppMrDesc.sql).toContain("ORDER BY opp_mr DESC NULLS LAST, played_at DESC, replay_id DESC");
+    expect(oppMrDesc.params).toEqual([
+      "ryu", // recurring_opps my_char_id
+      ...buildFilterWhereClause(BASE_FILTERS).params,
+      25,
+      50,
+    ]);
+  });
+
+  test("mapGameHistorySummaryRow and mapGameHistoryPageRows coerce BigInts, nullables, and session rollups", () => {
+    const emptySummary = mapGameHistorySummaryRow(undefined);
+    expect(emptySummary).toEqual({
+      totalMatches: 0,
+      wins: 0,
+      losses: 0,
+      draws: 0,
+      netMr: 0,
+      pinnedRival: null,
+    });
+
+    const pinnedSummary = mapGameHistorySummaryRow({
+      total_matches: 12n,
+      wins: 8n,
+      losses: 3n,
+      draws: 1n,
+      net_mr: 41n,
+      pinned_cfn_id: 2337181302,
+      pinned_latest_name: "kuroikenshi420",
+      pinned_primary_char_id: "sagat",
+      pinned_primary_control_type: "classic",
+      pinned_life_games: 15n,
+      pinned_life_wins: 10n,
+      pinned_life_losses: 4n,
+      pinned_life_draws: 1n,
+      pinned_life_net_mr: 49n,
+    });
+    expect(pinnedSummary.totalMatches).toBe(12);
+    expect(pinnedSummary.pinnedRival).toEqual({
+      cfnId: 2337181302,
+      latestName: "kuroikenshi420",
+      primaryCharId: "sagat",
+      primaryControlType: "classic",
+      lifeGames: 15,
+      lifeWins: 10,
+      lifeLosses: 4,
+      lifeDraws: 1,
+      lifeNetMr: 49,
+    });
+
+    const page = mapGameHistoryPageRows([
+      {
+        replay_id: "R_TAIL",
+        played_at: 1796029900,
+        phase_id: 14,
+        phase_name: "Phase 14",
+        patch_version: "4.02",
+        session_id: "sess_1",
+        set_id: "set_1",
+        game_in_set: 1,
+        set_outcome: "ONE_AND_DONE_WIN",
+        my_char_id: "ryu",
+        my_side: 1,
+        result: 1,
+        rounds_won: 2,
+        rounds_lost: 0,
+        round_finishes: '["W:KO","W:SA3"]',
+        rating_type: "MR",
+        my_mr_before: 1244,
+        my_mr_after: null,
+        mr_delta: null,
+        my_lp_before: 30000,
+        my_lp_after: 30250,
+        lp_delta: 250,
+        opp_cfn_id: 9001,
+        opp_name_snapshot: "OldName",
+        opp_latest_name: "NewName",
+        opp_char_id: "ken",
+        opp_control_type: "classic",
+        opp_mr: 1250,
+        opp_lp: 31000,
+        opp_life_games: 3n,
+        opp_life_wins: 2n,
+        opp_life_losses: 1n,
+        opp_life_draws: 0n,
+        opp_life_net_mr: 9n,
+        opp_alias_count: 2n,
+        session_started_at: 1796029000,
+        session_ended_at: 1796029900,
+        session_games: 5n,
+        session_wins: 3n,
+        session_losses: 2n,
+        session_draws: 0n,
+        session_net_mr: 12n,
+      },
+      {
+        replay_id: "R_LP",
+        played_at: 1796029500,
+        phase_id: 14,
+        phase_name: "Phase 14",
+        patch_version: "4.02",
+        session_id: "sess_1",
+        set_id: "set_0",
+        game_in_set: 1,
+        set_outcome: "ONE_AND_DONE_LOSS",
+        my_char_id: "ryu",
+        my_side: null,
+        result: 0,
+        rounds_won: 0,
+        rounds_lost: 2,
+        round_finishes: null,
+        rating_type: "LP",
+        my_mr_before: null,
+        my_mr_after: null,
+        mr_delta: null,
+        my_lp_before: 24500,
+        my_lp_after: 24460,
+        lp_delta: -40,
+        opp_cfn_id: 9002,
+        opp_name_snapshot: "LpOpp",
+        opp_latest_name: "LpOpp",
+        opp_char_id: "luke",
+        opp_control_type: "modern",
+        opp_mr: null,
+        opp_lp: 24600,
+        opp_life_games: 1n,
+        opp_life_wins: 0n,
+        opp_life_losses: 1n,
+        opp_life_draws: 0n,
+        opp_life_net_mr: 0n,
+        opp_alias_count: 1n,
+        session_started_at: 1796029000,
+        session_ended_at: 1796029900,
+        session_games: 5n,
+        session_wins: 3n,
+        session_losses: 2n,
+        session_draws: 0n,
+        session_net_mr: 12n,
+      },
+    ]);
+
+    expect(page.rows).toHaveLength(2);
+    expect(page.rows[0]!.myMrAfter).toBeNull();
+    expect(page.rows[0]!.mrDelta).toBeNull();
+    expect(page.rows[0]!.oppAliasCount).toBe(2);
+    expect(page.rows[1]!.ratingType).toBe("LP");
+    expect(page.rows[1]!.lpDelta).toBe(-40);
+    expect(Object.keys(page.sessions)).toEqual(["sess_1"]);
+    expect(page.sessions.sess_1).toEqual({
+      sessionId: "sess_1",
+      startedAt: 1796029000,
+      endedAt: 1796029900,
+      games: 5,
+      wins: 3,
+      losses: 2,
+      draws: 0,
+      netMr: 12,
+    });
   });
 });

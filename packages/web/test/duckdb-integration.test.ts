@@ -4,6 +4,8 @@ import { dirname, resolve } from "node:path";
 import type * as DuckDbModule from "@duckdb/duckdb-wasm/blocking";
 import {
   buildFt2AdaptationQuery,
+  buildGameHistoryPageQuery,
+  buildGameHistorySummaryQuery,
   buildMatchupMatrixQuery,
   buildMrTrajectoryQuery,
   buildOverviewKpisQuery,
@@ -12,6 +14,8 @@ import {
   buildSessionStaminaQuery,
   buildSideAuditQuery,
   mapFt2AdaptationRow,
+  mapGameHistoryPageRows,
+  mapGameHistorySummaryRow,
   mapMatchupRows,
   mapMrTrajectoryRows,
   mapOverviewKpisRow,
@@ -260,6 +264,206 @@ describe("DuckDB-WASM query correctness on 36-column matches schema", () => {
     });
     expect(stamina.baseline.games).toBe(0);
   });
+
+  test("executes Game History summary and paginated queries with edge cases", () => {
+    conn.query(`
+      CREATE OR REPLACE TABLE matches (
+        replay_id VARCHAR,
+        played_at BIGINT,
+        phase_id INTEGER,
+        season INTEGER,
+        phase_name VARCHAR,
+        patch_version VARCHAR,
+        session_id VARCHAR,
+        set_id VARCHAR,
+        game_in_set INTEGER,
+        set_outcome VARCHAR,
+        my_cfn_id BIGINT,
+        my_char_id VARCHAR,
+        my_control_type VARCHAR,
+        my_side INTEGER,
+        result INTEGER,
+        rounds_won INTEGER,
+        rounds_lost INTEGER,
+        round_finishes VARCHAR,
+        rating_type VARCHAR,
+        my_mr_before INTEGER,
+        my_mr_after INTEGER,
+        mr_delta INTEGER,
+        my_lp_before INTEGER,
+        my_lp_after INTEGER,
+        lp_delta INTEGER,
+        my_rank_code INTEGER,
+        opp_cfn_id BIGINT,
+        opp_name_snapshot VARCHAR,
+        opp_latest_name VARCHAR,
+        opp_char_id VARCHAR,
+        opp_control_type VARCHAR,
+        opp_mr INTEGER,
+        opp_lp INTEGER,
+        opp_rank_code INTEGER,
+        raw_source VARCHAR,
+        ingested_at BIGINT
+      );
+    `);
+
+    const insertRows: string[] = [];
+    // Seed 24 baseline matches in Phase 14 (sess_bulk) vs unique opponents
+    for (let i = 1; i <= 24; i++) {
+      const ts = 1796000000 + i * 100;
+      const result = i % 2 === 0 ? 1 : 0;
+      const mrBefore = 1500;
+      const mrAfter = result === 1 ? 1508 : 1492;
+      const mrDelta = result === 1 ? 8 : -8;
+      insertRows.push(
+        `('R_BULK_${i}', ${ts}, 14, 4, 'Phase 14', '4.02', 'sess_bulk', 'set_bulk_${i}', 1, '${result === 1 ? "ONE_AND_DONE_WIN" : "ONE_AND_DONE_LOSS"}', 1155748759, 'ryu', 'classic', 1, ${result}, ${result === 1 ? 2 : 0}, ${result === 1 ? 0 : 2}, '["W:KO","W:KO"]', 'MR', ${mrBefore}, ${mrAfter}, ${mrDelta}, 30000, 30050, 50, 36, ${8000 + i}, 'Bulk_${i}', 'Bulk_${i}', 'guile', 'classic', 1500, 40000, 36, 'buckler-ext', 1796009000)`,
+      );
+    }
+
+    // Add 3 special Phase 14 matches in sess_special (total 27 Ryu Phase 14 matches):
+    // - R_LP: LP match vs Rival 9001 (Chun-Li) with old alias
+    // - R_DRAW: Draw vs Rival 9001 (Chun-Li) with new alias
+    // - R_TAIL: Unsettled tail match (my_mr_after = NULL, mr_delta = NULL) vs Rival 9002
+    insertRows.push(
+      `('R_LP', 1796010000, 14, 4, 'Phase 14', '4.02', 'sess_special', 'set_sp_1', 1, 'ONE_AND_DONE_WIN', 1155748759, 'ryu', 'classic', 1, 1, 2, 0, '["W:KO","W:SA3"]', 'LP', NULL, NULL, NULL, 24500, 24550, 50, 35, 9001, 'OldAlias', 'NewAlias', 'chunli', 'classic', NULL, 24400, 35, 'buckler-ext', 1796019000)`,
+      `('R_DRAW', 1796010200, 14, 4, 'Phase 14', '4.02', 'sess_special', 'set_sp_2', 1, 'DRAW', 1155748759, 'ryu', 'classic', 2, 2, 1, 1, '["W:KO","L:KO","D:DRAW"]', 'MR', 1500, 1500, 0, 30000, 30000, 0, 36, 9001, 'NewAlias', 'NewAlias', 'chunli', 'classic', 1510, 40000, 36, 'buckler-ext', 1796019000)`,
+      `('R_TAIL', 1796010400, 14, 4, 'Phase 14', '4.02', 'sess_special', 'set_sp_3', 1, 'ONE_AND_DONE_WIN', 1155748759, 'ryu', 'classic', 2, 1, 2, 1, '["L:KO","W:OD","W:CA"]', 'MR', 1500, NULL, NULL, 30000, 30250, 250, 36, 9002, 'TailOpp', 'TailOpp', 'ken', 'modern', 1525, 41000, 36, 'buckler-ext', 1796019000)`,
+      // Phase 13 Ryu match vs Rival 9001 (must count toward Ryu lifetime H2H)
+      `('R_P13_RYU', 1785000000, 13, 4, 'Phase 13', '3.05', 'sess_p13', 'set_p13_1', 1, 'ONE_AND_DONE_WIN', 1155748759, 'ryu', 'classic', 1, 1, 2, 0, '["W:KO","W:KO"]', 'MR', 1490, 1499, 9, 29000, 29250, 250, 36, 9001, 'OldAlias', 'NewAlias', 'chunli', 'classic', 1505, 39000, 36, 'buckler-ext', 1785001000)`,
+      // Phase 14 Ken match vs Rival 9001 (must be excluded when charId = 'ryu')
+      `('R_P14_KEN', 1796010500, 14, 4, 'Phase 14', '4.02', 'sess_ken', 'set_ken_1', 1, 'ONE_AND_DONE_LOSS', 1155748759, 'ken', 'classic', 1, 0, 0, 2, '["L:KO","L:KO"]', 'MR', 1400, 1392, -8, 25000, 25040, 40, 36, 9001, 'NewAlias', 'NewAlias', 'chunli', 'classic', 1410, 38000, 36, 'buckler-ext', 1796019000)`,
+    );
+
+    conn.query(`INSERT INTO matches VALUES ${insertRows.join(",")}`);
+
+    const baseOpts = {
+      searchQuery: "",
+      resultFilter: "all" as const,
+      rivalCfnId: null,
+      recurringOnly: false,
+    };
+
+    // 1. Summary & multi-page pagination (27 matches -> page 1 = 25, page 2 = 2)
+    const sumQ = buildGameHistorySummaryQuery(filters, baseOpts);
+    const sum = mapGameHistorySummaryRow(queryDuckDb(sumQ.sql, sumQ.params)[0]);
+    expect(sum.totalMatches).toBe(27);
+    expect(sum.wins).toBe(14);
+    expect(sum.losses).toBe(12);
+    expect(sum.draws).toBe(1);
+    expect(sum.netMr).toBe(0);
+    expect(sum.pinnedRival).toBeNull();
+
+    const p1Q = buildGameHistoryPageQuery(filters, {
+      ...baseOpts,
+      sortKey: "playedAt",
+      sortDirection: "descending",
+      page: 1,
+      pageSize: 25,
+    });
+    const p1 = mapGameHistoryPageRows(queryDuckDb(p1Q.sql, p1Q.params));
+    expect(p1.rows).toHaveLength(25);
+    expect(p1.rows[0]!.replayId).toBe("R_TAIL");
+    expect(p1.rows[0]!.myMrAfter).toBeNull();
+    expect(p1.rows[0]!.mrDelta).toBeNull();
+    expect(p1.rows[1]!.replayId).toBe("R_DRAW");
+    expect(p1.rows[1]!.oppLifeGames).toBe(3); // R_LP + R_DRAW + R_P13_RYU (excludes R_P14_KEN)
+    expect(p1.rows[1]!.oppAliasCount).toBe(2); // OldAlias + NewAlias
+    expect(p1.rows[2]!.replayId).toBe("R_LP");
+    expect(p1.rows[2]!.ratingType).toBe("LP");
+    expect(p1.rows[2]!.lpDelta).toBe(50);
+    expect(p1.sessions.sess_special!.games).toBe(3);
+    expect(p1.sessions.sess_special!.draws).toBe(1);
+
+    const p2Q = buildGameHistoryPageQuery(filters, {
+      ...baseOpts,
+      sortKey: "playedAt",
+      sortDirection: "descending",
+      page: 2,
+      pageSize: 25,
+    });
+    const p2 = mapGameHistoryPageRows(queryDuckDb(p2Q.sql, p2Q.params));
+    expect(p2.rows).toHaveLength(2);
+    expect(p2.rows.map((r) => r.replayId)).toEqual(["R_BULK_2", "R_BULK_1"]);
+
+    // 2. Search query (character display name expansion + case-insensitive replay_id)
+    const chunSumQ = buildGameHistorySummaryQuery(filters, {
+      ...baseOpts,
+      searchQuery: "Chun-Li",
+    });
+    expect(mapGameHistorySummaryRow(queryDuckDb(chunSumQ.sql, chunSumQ.params)[0]).totalMatches).toBe(2);
+
+    const replayQ = buildGameHistoryPageQuery(filters, {
+      ...baseOpts,
+      searchQuery: "r_tail",
+      sortKey: "playedAt",
+      sortDirection: "descending",
+      page: 1,
+      pageSize: 25,
+    });
+    const replayPage = mapGameHistoryPageRows(queryDuckDb(replayQ.sql, replayQ.params));
+    expect(replayPage.rows.map((r) => r.replayId)).toEqual(["R_TAIL"]);
+
+    // 3. Result filter & recurringOnly
+    const drawSumQ = buildGameHistorySummaryQuery(filters, {
+      ...baseOpts,
+      resultFilter: "draw",
+    });
+    expect(mapGameHistorySummaryRow(queryDuckDb(drawSumQ.sql, drawSumQ.params)[0]).draws).toBe(1);
+
+    const recSumQ = buildGameHistorySummaryQuery(filters, {
+      ...baseOpts,
+      recurringOnly: true,
+    });
+    const recPageQ = buildGameHistoryPageQuery(filters, {
+      ...baseOpts,
+      recurringOnly: true,
+      sortKey: "playedAt",
+      sortDirection: "descending",
+      page: 1,
+      pageSize: 25,
+    });
+    const recSum = mapGameHistorySummaryRow(queryDuckDb(recSumQ.sql, recSumQ.params)[0]);
+    const recPage = mapGameHistoryPageRows(queryDuckDb(recPageQ.sql, recPageQ.params));
+    expect(recSum.totalMatches).toBe(2);
+    expect(recPage.rows.map((r) => r.replayId)).toEqual(["R_DRAW", "R_LP"]);
+
+    // 4. Pinned rival (char-scoped lifetime stats, 0-match filter scope, and nonexistent CFN)
+    const pinnedQ = buildGameHistorySummaryQuery(
+      { ...filters, patchVersion: "9.99" },
+      { ...baseOpts, rivalCfnId: 9001 },
+    );
+    const pinnedSum = mapGameHistorySummaryRow(queryDuckDb(pinnedQ.sql, pinnedQ.params)[0]);
+    expect(pinnedSum.totalMatches).toBe(0);
+    expect(pinnedSum.pinnedRival).toEqual({
+      cfnId: 9001,
+      latestName: "NewAlias",
+      primaryCharId: "chunli",
+      primaryControlType: "classic",
+      lifeGames: 3,
+      lifeWins: 2,
+      lifeLosses: 0,
+      lifeDraws: 1,
+      lifeNetMr: 9,
+    });
+
+    const missingPinnedQ = buildGameHistorySummaryQuery(filters, {
+      ...baseOpts,
+      rivalCfnId: 99999999,
+    });
+    expect(mapGameHistorySummaryRow(queryDuckDb(missingPinnedQ.sql, missingPinnedQ.params)[0]).pinnedRival).toBeNull();
+
+    // 5. Sort keys with NULLS LAST (mrDelta DESC puts +8 before 0 and NULL last)
+    const mrDeltaQ = buildGameHistoryPageQuery(filters, {
+      ...baseOpts,
+      sortKey: "mrDelta",
+      sortDirection: "descending",
+      page: 1,
+      pageSize: 50,
+    });
+    const mrDeltaPage = mapGameHistoryPageRows(queryDuckDb(mrDeltaQ.sql, mrDeltaQ.params));
+    expect(mrDeltaPage.rows[0]!.mrDelta).toBe(8);
+    expect(mrDeltaPage.rows.at(-1)!.mrDelta).toBeNull();
+  });
 });
 
 describe("DuckDB-WASM 100k-row query latency (< 200 ms per filter update)", () => {
@@ -360,5 +564,51 @@ describe("DuckDB-WASM 100k-row query latency (< 200 ms per filter update)", () =
     const searchElapsedMs = performance.now() - tSearch0;
     expect(searchRows.some((r) => r.latestName === "Opp_19999")).toBe(true);
     expect(searchElapsedMs).toBeLessThan(maxLatencyMs);
+
+    // Verify 100k-row Game History summary + paginated queries stay under latency budget
+    const historyFilterOpts = {
+      searchQuery: "",
+      resultFilter: "all" as const,
+      rivalCfnId: null,
+      recurringOnly: false,
+    };
+    const historyQueries = [
+      buildGameHistorySummaryQuery(allPhasesFilters, historyFilterOpts),
+      buildGameHistorySummaryQuery(allPhasesFilters, {
+        ...historyFilterOpts,
+        rivalCfnId: 2000000000,
+      }),
+      buildGameHistoryPageQuery(allPhasesFilters, {
+        ...historyFilterOpts,
+        sortKey: "playedAt",
+        sortDirection: "descending",
+        page: 1,
+        pageSize: 25,
+      }),
+      buildGameHistoryPageQuery(allPhasesFilters, {
+        ...historyFilterOpts,
+        recurringOnly: true,
+        sortKey: "playedAt",
+        sortDirection: "descending",
+        page: 1,
+        pageSize: 25,
+      }),
+      buildGameHistoryPageQuery(allPhasesFilters, {
+        ...historyFilterOpts,
+        searchQuery: "Opp_19999",
+        sortKey: "playedAt",
+        sortDirection: "descending",
+        page: 1,
+        pageSize: 25,
+      }),
+    ];
+
+    for (const hq of historyQueries) {
+      const t0 = performance.now();
+      const rows = queryDuckDb(hq.sql, hq.params);
+      const elapsedMs = performance.now() - t0;
+      expect(rows.length).toBeGreaterThan(0);
+      expect(elapsedMs).toBeLessThan(maxLatencyMs);
+    }
   });
 });

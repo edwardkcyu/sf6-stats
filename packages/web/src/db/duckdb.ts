@@ -7,6 +7,10 @@ import type {
   DashboardFilters,
   FilterOptions,
   Ft2AdaptationData,
+  GameHistoryFilterOptions,
+  GameHistoryPage,
+  GameHistoryQueryOptions,
+  GameHistorySummary,
   MatchupRow,
   MrTrajectoryPoint,
   OverviewKpis,
@@ -19,6 +23,8 @@ import type {
 import {
   buildFilterOptionsQueries,
   buildFt2AdaptationQuery,
+  buildGameHistoryPageQuery,
+  buildGameHistorySummaryQuery,
   buildMatchupMatrixQuery,
   buildMrTrajectoryQuery,
   buildOverviewKpisQuery,
@@ -28,6 +34,8 @@ import {
   buildSideAuditQuery,
   mapFilterOptionsRows,
   mapFt2AdaptationRow,
+  mapGameHistoryPageRows,
+  mapGameHistorySummaryRow,
   mapMatchupRows,
   mapMrTrajectoryRows,
   mapOverviewKpisRow,
@@ -62,6 +70,14 @@ export interface DashboardDb {
     limit?: number,
     searchQuery?: string,
   ) => Promise<RivalRow[]>;
+  queryGameHistorySummary: (
+    filters: DashboardFilters,
+    options: GameHistoryFilterOptions,
+  ) => Promise<GameHistorySummary>;
+  queryGameHistoryPage: (
+    filters: DashboardFilters,
+    options: GameHistoryQueryOptions,
+  ) => Promise<GameHistoryPage>;
   close: () => Promise<void>;
 }
 
@@ -196,6 +212,18 @@ export async function createDashboardDb(
         const { sql, params } = buildRivalsQuery(filters, limit, searchQuery);
         const rows = await queryRows(conn, sql, params);
         return mapRivalRows(rows);
+      },
+
+      async queryGameHistorySummary(filters, options) {
+        const { sql, params } = buildGameHistorySummaryQuery(filters, options);
+        const rows = await queryRows(conn, sql, params);
+        return mapGameHistorySummaryRow(rows[0]);
+      },
+
+      async queryGameHistoryPage(filters, options) {
+        const { sql, params } = buildGameHistoryPageQuery(filters, options);
+        const rows = await queryRows(conn, sql, params);
+        return mapGameHistoryPageRows(rows);
       },
 
       async close() {
