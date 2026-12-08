@@ -1,7 +1,7 @@
 # Full Game History View (First Page) — Design, Spec & Implementation Plan
 
-> **Spec Status**: ⬜ Not Started  
-> **Spec Progress**: 0 / 3 PRs merged (ready for implementation) · Last updated: 2026-12-08  
+> **Spec Status**: 🚧 In Progress  
+> **Spec Progress**: 0 / 3 PRs merged (PR A in review) · Last updated: 2026-12-08  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [PLAN.md](./PLAN.md), [PLAY_STATS_MR_PLAN.md](./PLAY_STATS_MR_PLAN.md) · **Target Profile**: CFN `1155748759` (`ryu`)
 
 ---
@@ -102,9 +102,12 @@ export interface ExportRecentMatch {
   oppLifeDraws: number;
   oppLifeNetMr: number;
   oppAliasCount: number;
+  sessionStartedAt: number;
+  sessionEndedAt: number;
   sessionGames: number;
   sessionWins: number;
   sessionLosses: number;
+  sessionDraws: number;
   sessionNetMr: number;
 }
 ```
@@ -432,7 +435,7 @@ ORDER BY /* same allowlisted ORDER BY */
 
 | PR | Scope | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| PR A | CLI Export | `feat(cli): export recentMatches with rival H2H in summary.json` | ⬜ Not Started | — | Pending implementation. |
+| PR A | CLI Export | `feat(cli): export recentMatches with rival H2H in summary.json` | 👀 In Review | [#25](https://github.com/edwardkcyu/sf6-stats/pull/25) | `recentMatches` (25 newest in `activePhaseScope`) with char-scoped lifetime H2H and full session rollups (including `sessionStartedAt`, `sessionEndedAt`, `sessionDraws`). |
 | PR B | Web Queries + Tests | `feat(web): add DuckDB-WASM game history queries, mappers, and helpers` | ⬜ Not Started | — | Pending implementation. |
 | PR C | Web UI + Routing | `feat(web): add Game History first-page view and rival cross-drilldown` | ⬜ Not Started | — | Pending implementation. |
 

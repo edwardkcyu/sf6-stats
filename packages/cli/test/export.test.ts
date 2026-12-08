@@ -7,6 +7,7 @@ import { parquetMetadata, parquetReadObjects } from "hyparquet";
 import { generateSyntheticMatches, writeSyntheticArchive } from "../src/bench/seed100k";
 import {
   EXPORT_PARQUET_COLUMNS,
+  RECENT_MATCHES_LIMIT,
   exportDatabase,
   runExportCommand,
   type ExportCompressionCodec,
@@ -303,6 +304,36 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
       expect(summaryOnDisk.topMatchups[0]?.oppCharId).toBe("ken");
       expect(summaryOnDisk.topMatchups[0]?.setWinRatePct).toBe(100);
       expect(summaryOnDisk.topMatchups[0]?.eloEdgePct).not.toBeNull();
+
+      // Verify recentMatches (7 Phase 14 Ryu matches newest-first; Phase 13 Ken LP match excluded)
+      expect(summaryOnDisk.recentMatches.length).toBe(7);
+      expect(summaryOnDisk.recentMatches.map((m) => m.replayId)).toEqual([
+        "EXP_P14_S4_G1",
+        "EXP_P14_S3_G1",
+        "EXP_P14_S2_G2",
+        "EXP_P14_S2_G1",
+        "EXP_P14_S1_G3",
+        "EXP_P14_S1_G2",
+        "EXP_P14_S1_G1",
+      ]);
+
+      const tailMatch = summaryOnDisk.recentMatches[0]!;
+      expect(tailMatch.myMrBefore).toBe(1586);
+      expect(tailMatch.myMrAfter).toBeNull();
+      expect(tailMatch.mrDelta).toBeNull();
+      expect(tailMatch.sessionGames).toBe(7);
+      expect(tailMatch.sessionWins).toBe(2);
+      expect(tailMatch.sessionLosses).toBe(4);
+      expect(tailMatch.sessionDraws).toBe(1);
+
+      const s1g1Recent = summaryOnDisk.recentMatches.find((m) => m.replayId === "EXP_P14_S1_G1")!;
+      expect(s1g1Recent.oppNameSnapshot).toBe("KenOldName");
+      expect(s1g1Recent.oppLatestName).toBe("KenLatestName");
+      expect(s1g1Recent.oppAliasCount).toBe(2);
+      expect(s1g1Recent.oppLifeGames).toBe(3);
+      expect(s1g1Recent.oppLifeWins).toBe(2);
+      expect(s1g1Recent.oppLifeLosses).toBe(1);
+      expect(s1g1Recent.oppLifeDraws).toBe(0);
     });
   });
 
@@ -401,6 +432,12 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
         expect(summaryText).not.toContain('"notes"');
         expect(summaryText).not.toContain('"isRival"');
         expect(summaryText).not.toContain('"tags"');
+
+        expect(result.summary.recentMatches.length).toBe(1);
+        const recentKeys = Object.keys(result.summary.recentMatches[0]!);
+        for (const forbiddenKey of ["notes", "tags", "isRival", "is_rival", "focusGoal", "focus_goal"]) {
+          expect(recentKeys).not.toContain(forbiddenKey);
+        }
       } finally {
         db.close();
       }
@@ -418,6 +455,7 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
         expect(res.summary.activePhase).toBeNull();
         expect(res.summary.activePhaseScope).toBeNull();
         expect(res.summary.totals.matches).toBe(0);
+        expect(res.summary.recentMatches).toEqual([]);
 
         const { metadata, rows } = await readParquetFile(res.parquetPath, res.codec);
         expect(Number(metadata.num_rows)).toBe(0);
@@ -475,6 +513,15 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
         expect(rows[0]!.my_mr_before).toBeNull();
         expect(rows[0]!.opp_mr).toBeNull();
         expect(rows[0]!.my_lp_before).toBe(22100);
+        expect(res.summary.recentMatches.length).toBe(1);
+        const lpRecent = res.summary.recentMatches[0]!;
+        expect(lpRecent.ratingType).toBe("LP");
+        expect(lpRecent.myLpBefore).toBe(22100);
+        expect(lpRecent.oppLp).toBe(22050);
+        expect(lpRecent.myMrBefore).toBeNull();
+        expect(lpRecent.myMrAfter).toBeNull();
+        expect(lpRecent.mrDelta).toBeNull();
+        expect(lpRecent.oppMr).toBeNull();
       } finally {
         lpDb.close();
       }
@@ -544,6 +591,8 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
         const res = await exportDatabase(db, { outDir, codec: "SNAPPY" });
         expect(res.matchCount).toBe(2000);
         expect(res.parquetBytes).toBeGreaterThan(0);
+        expect(res.summary.recentMatches.length).toBe(RECENT_MATCHES_LIMIT);
+        expect(res.summaryBytes).toBeLessThan(64 * 1024);
 
         const { metadata, rows } = await readParquetFile(res.parquetPath, "SNAPPY");
         expect(Number(metadata.num_rows)).toBe(2000);
@@ -735,6 +784,131 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
         });
       } finally {
         db2.close();
+      }
+    });
+  });
+
+  test("exports recentMatches capped at 25 newest-first with cross-phase char-scoped H2H and full session rollups", async () => {
+    await withTempDir(async (dir) => {
+      const archiveDir = join(dir, "archive");
+      const dbPath = join(dir, "sf6_stats.db");
+      const outDir = join(dir, "export");
+
+      const p13Base = 1_785_600_000;
+      const p14Base = 1_795_730_000;
+      const rivalCfnId = 4_111_222_333;
+      const matches: ArchiveMatch[] = [
+        // Phase 13 Ryu match vs rival (should count toward Ryu lifetime H2H and alias count)
+        makeArchiveMatch({
+          replay_id: "RIVAL_P13_RYU",
+          played_at: p13Base,
+          phase_id: 13,
+          my_char_id: "ryu",
+          result: MATCH_RESULT.WIN,
+          my_mr_reported: 1500,
+          opp_cfn_id: rivalCfnId,
+          opp_name: "RivalOldAlias",
+          opp_char_id: "luke",
+          opp_mr: 1510,
+        }),
+        // Phase 14 Ken match vs same rival (should be excluded from Ryu H2H and Ryu alias count)
+        makeArchiveMatch({
+          replay_id: "RIVAL_P14_KEN",
+          played_at: p14Base - 10_000,
+          phase_id: 14,
+          my_char_id: "ken",
+          result: MATCH_RESULT.LOSS,
+          rounds_won: 1,
+          rounds_lost: 2,
+          round_finishes: ["W:KO", "L:OD", "L:KO"],
+          my_mr_reported: 1700,
+          opp_cfn_id: rivalCfnId,
+          opp_name: "RivalKenOnlyAlias",
+          opp_char_id: "luke",
+          opp_mr: 1700,
+        }),
+      ];
+
+      // 30 Phase 14 Ryu matches in one session (gaps of 180s < 2700s)
+      // Matches 29 and 30 share the same played_at to verify replay_id DESC tie-breaking.
+      for (let i = 1; i <= 30; i += 1) {
+        const isLastTwo = i >= 29;
+        const playedAt = isLastTwo ? p14Base + 29 * 180 : p14Base + i * 180;
+        const replayId =
+          i === 29
+            ? "P14_SESSION_TIE_A"
+            : i === 30
+              ? "P14_SESSION_TIE_B"
+              : `P14_SESSION_${String(i).padStart(2, "0")}`;
+        const result = i % 3 === 0 ? MATCH_RESULT.LOSS : MATCH_RESULT.WIN;
+        const isRivalMatch = i === 30;
+        matches.push(
+          makeArchiveMatch({
+            replay_id: replayId,
+            played_at: playedAt,
+            phase_id: 14,
+            my_char_id: "ryu",
+            result,
+            rounds_won: result === MATCH_RESULT.WIN ? 2 : 1,
+            rounds_lost: result === MATCH_RESULT.WIN ? 1 : 2,
+            round_finishes:
+              result === MATCH_RESULT.WIN
+                ? ["W:KO", "L:OD", "W:SA3"]
+                : ["W:KO", "L:OD", "L:KO"],
+            my_mr_reported: 1600 + i * 2,
+            opp_cfn_id: isRivalMatch ? rivalCfnId : 5_000_000_000 + i,
+            opp_name: isRivalMatch ? "RivalNewAlias" : `Opp_${i}`,
+            opp_char_id: isRivalMatch ? "luke" : "ken",
+            opp_mr: 1600,
+          }),
+        );
+      }
+
+      await appendMatchesToArchive(matches, { archiveDir });
+      await rebuildDatabase({ dbPath, archiveDir });
+
+      const db = openDatabase({ path: dbPath, applySchema: false });
+      try {
+        const res = await exportDatabase(db, { outDir, mainChar: "ryu" });
+        const recent = res.summary.recentMatches;
+
+        expect(recent.length).toBe(RECENT_MATCHES_LIMIT);
+        // Tie-breaker: P14_SESSION_TIE_B > P14_SESSION_TIE_A at identical played_at
+        expect(recent[0]!.replayId).toBe("P14_SESSION_TIE_B");
+        expect(recent[1]!.replayId).toBe("P14_SESSION_TIE_A");
+        expect(recent[24]!.replayId).toBe("P14_SESSION_06");
+
+        // Strictly ordered newest-first (playedAt DESC, replayId DESC)
+        for (let i = 1; i < recent.length; i += 1) {
+          const prev = recent[i - 1]!;
+          const curr = recent[i]!;
+          const ordered =
+            prev.playedAt > curr.playedAt ||
+            (prev.playedAt === curr.playedAt && prev.replayId > curr.replayId);
+          expect(ordered).toBe(true);
+        }
+
+        // Full session rollup covers all 30 matches in the session, not just the 25-row slice
+        const newest = recent[0]!;
+        expect(newest.sessionGames).toBe(30);
+        expect(newest.sessionWins).toBe(20);
+        expect(newest.sessionLosses).toBe(10);
+        expect(newest.sessionDraws).toBe(0);
+        expect(newest.sessionStartedAt).toBe(p14Base + 180);
+        expect(newest.sessionEndedAt).toBe(p14Base + 29 * 180);
+
+        // Cross-phase Ryu-scoped H2H vs rivalCfnId: 1 WIN in Phase 13 + 1 LOSS (i=30) in Phase 14;
+        // excludes the Phase 14 Ken match and its "RivalKenOnlyAlias" name.
+        expect(newest.oppCfnId).toBe(rivalCfnId);
+        expect(newest.oppNameSnapshot).toBe("RivalNewAlias");
+        expect(newest.oppLatestName).toBe("RivalNewAlias");
+        expect(newest.oppAliasCount).toBe(2);
+        expect(newest.oppLifeGames).toBe(2);
+        expect(newest.oppLifeWins).toBe(1);
+        expect(newest.oppLifeLosses).toBe(1);
+        expect(newest.oppLifeDraws).toBe(0);
+      } finally {
+        db.close();
       }
     });
   });
