@@ -5,18 +5,13 @@ export const DOC_STATUSES = [
   "📝 Draft",
   "⬜ Not Started",
   "🚧 In Progress",
-  "👀 In Review",
   "✅ Done",
-  "⏸️ Blocked",
   "🗄️ Superseded",
 ] as const;
 
 export const ROW_STATUSES = [
   "⬜ Not Started",
-  "🚧 In Progress",
-  "👀 In Review",
   "✅ Done",
-  "⏸️ Blocked",
 ] as const;
 
 export type DocStatus = (typeof DOC_STATUSES)[number];
@@ -258,10 +253,6 @@ function validateSpecFile(specDir: string, fileName: string): SpecCheckResult {
           errors.push(
             `${relativePath}: Invalid row status '${status}' for ${pr}. Must be one of: ${ROW_STATUSES.join(", ")}.`,
           );
-        } else if (status === "✅ Done" && !/#\d+/.test(branchOrPr)) {
-          errors.push(
-            `${relativePath}: Row ${pr} is marked '✅ Done' but Branch / PR '${branchOrPr}' is missing a '#<number>' PR reference.`,
-          );
         }
 
         rows.push({ pr, scope, title, status, branchOrPr, notes });
@@ -271,9 +262,6 @@ function validateSpecFile(specDir: string, fileName: string): SpecCheckResult {
 
   const actualTotal = rows.length;
   const actualDone = rows.filter((row) => row.status === "✅ Done").length;
-  const inProgressCount = rows.filter((row) => row.status === "🚧 In Progress").length;
-  const inReviewCount = rows.filter((row) => row.status === "👀 In Review").length;
-  const notStartedCount = rows.filter((row) => row.status === "⬜ Not Started").length;
 
   // 4. Progress count consistency
   if (reportedDone !== null && reportedTotal !== null) {
@@ -292,25 +280,18 @@ function validateSpecFile(specDir: string, fileName: string): SpecCheckResult {
           `${relativePath}: Spec has 0 tracker rows, so Spec Status must be '📝 Draft' or '🗄️ Superseded' (got '${docStatus}').`,
         );
       }
-    } else {
-      if (docStatus === "✅ Done" && actualDone !== actualTotal) {
+    } else if (docStatus !== "🗄️ Superseded") {
+      if (actualDone === 0 && docStatus !== "⬜ Not Started") {
         errors.push(
-          `${relativePath}: Spec Status is '✅ Done' but only ${actualDone} / ${actualTotal} tracker rows are '✅ Done'.`,
+          `${relativePath}: Spec has 0 / ${actualTotal} PR rows '✅ Done', so Spec Status must be '⬜ Not Started' (got '${docStatus}').`,
         );
-      }
-      if (docStatus === "⬜ Not Started" && (actualDone > 0 || inProgressCount > 0 || inReviewCount > 0)) {
+      } else if (actualDone > 0 && actualDone < actualTotal && docStatus !== "🚧 In Progress") {
         errors.push(
-          `${relativePath}: Spec Status is '⬜ Not Started' but tracker contains active or completed PR rows.`,
+          `${relativePath}: Spec has ${actualDone} / ${actualTotal} PR rows '✅ Done', so Spec Status must be '🚧 In Progress' (got '${docStatus}').`,
         );
-      }
-      if (actualDone === actualTotal && docStatus !== "✅ Done" && docStatus !== "🗄️ Superseded") {
+      } else if (actualDone === actualTotal && docStatus !== "✅ Done") {
         errors.push(
-          `${relativePath}: All ${actualTotal} PR rows are '✅ Done', so Spec Status must be '✅ Done' or '🗄️ Superseded' (got '${docStatus}').`,
-        );
-      }
-      if (docStatus === "👀 In Review" && (inReviewCount === 0 || notStartedCount > 0 || inProgressCount > 0)) {
-        errors.push(
-          `${relativePath}: Spec Status is '👀 In Review' which requires at least 1 '👀 In Review' row and zero '⬜ Not Started' / '🚧 In Progress' rows.`,
+          `${relativePath}: All ${actualTotal} PR rows are '✅ Done', so Spec Status must be '✅ Done' (got '${docStatus}').`,
         );
       }
     }

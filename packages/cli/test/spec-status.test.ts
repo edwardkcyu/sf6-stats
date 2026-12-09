@@ -175,13 +175,14 @@ describe("spec-status multi-spec validator", () => {
     );
   });
 
-  test("fails on inconsistent doc status vs PR rows", () => {
+  test("enforces derived doc status from binary Not Started / Done PR rows", () => {
+    // 0 / 1 done with ✅ Done fails (must be ⬜ Not Started)
     withTempWorkspace(
       (rootDir) => {
         writeSpecFile(rootDir, "PLAN.md", {
           statusLine: "> **Spec Status**: ✅ Done",
           progressLine: "> **Spec Progress**: 0 / 1 PRs merged · Last updated: 2026-12-08",
-          rows: ["| PR #1 | Phase 1 | `feat: wip` | 🚧 In Progress | branch | WIP. |"],
+          rows: ["| PR #1 | Phase 1 | `feat: wip` | ⬜ Not Started | — | Pending. |"],
         });
         writeRegistryFile(rootDir);
       },
@@ -190,12 +191,39 @@ describe("spec-status multi-spec validator", () => {
         expect(report.ok).toBe(false);
         expect(
           report.errors.some((e) =>
-            e.includes("Spec Status is '✅ Done' but only 0 / 1 tracker rows are '✅ Done'"),
+            e.includes("Spec has 0 / 1 PR rows '✅ Done', so Spec Status must be '⬜ Not Started'"),
           ),
         ).toBe(true);
       },
     );
 
+    // 1 / 2 done with 🚧 In Progress passes
+    withTempWorkspace(
+      (rootDir) => {
+        writeSpecFile(rootDir, "PLAN.md", {
+          statusLine: "> **Spec Status**: 🚧 In Progress",
+          progressLine: "> **Spec Progress**: 1 / 2 PRs merged · Last updated: 2026-12-08",
+          rows: [
+            "| PR A | Phase 1 | `feat: one` | ✅ Done | feat-one | Done in PR. |",
+            "| PR B | Phase 2 | `feat: two` | ⬜ Not Started | — | Pending. |",
+          ],
+        });
+        writeRegistryFile(rootDir, {
+          banner:
+            "> **Spec Registry**: 0 / 1 active specs done (1 / 2 tracked PRs merged) · Last updated: 2026-12-08",
+          rows: [
+            "| [`PLAN.md`](./PLAN.md) | Core | 🚧 In Progress | 1 / 2 PRs | 2026-12-08 | Core plan. |",
+          ],
+        });
+      },
+      (rootDir) => {
+        const report = checkSpecs({ rootDir });
+        expect(report.ok).toBe(true);
+        expect(report.errors).toEqual([]);
+      },
+    );
+
+    // 1 / 1 done with 🚧 In Progress fails (must be ✅ Done)
     withTempWorkspace(
       (rootDir) => {
         writeSpecFile(rootDir, "PLAN.md", {
@@ -215,25 +243,47 @@ describe("spec-status multi-spec validator", () => {
         expect(report.ok).toBe(false);
         expect(
           report.errors.some((e) =>
-            e.includes("All 1 PR rows are '✅ Done', so Spec Status must be '✅ Done' or '🗄️ Superseded'"),
+            e.includes("All 1 PR rows are '✅ Done', so Spec Status must be '✅ Done'"),
           ),
         ).toBe(true);
       },
     );
   });
 
-  test("fails when a Done PR row is missing a #N PR reference", () => {
+  test("allows Done PR rows without a #N PR reference or commit SHA and rejects legacy row badges", () => {
     withTempWorkspace(
       (rootDir) => {
         writeSpecFile(rootDir, "PLAN.md", {
-          rows: ["| PR #1 | Phase 1 | `feat: test` | ✅ Done | main (`abc1234`) | Missing link. |"],
+          rows: ["| PR #1 | Phase 1 | `feat: test` | ✅ Done | feat-branch | Done without PR #. |"],
         });
         writeRegistryFile(rootDir);
       },
       (rootDir) => {
         const report = checkSpecs({ rootDir });
+        expect(report.ok).toBe(true);
+        expect(report.errors).toEqual([]);
+      },
+    );
+
+    withTempWorkspace(
+      (rootDir) => {
+        writeSpecFile(rootDir, "PLAN.md", {
+          statusLine: "> **Spec Status**: ⬜ Not Started",
+          progressLine: "> **Spec Progress**: 0 / 1 PRs merged · Last updated: 2026-12-08",
+          rows: ["| PR #1 | Phase 1 | `feat: test` | 👀 In Review | #1 | Legacy row badge. |"],
+        });
+        writeRegistryFile(rootDir, {
+          banner:
+            "> **Spec Registry**: 0 / 1 active specs done (0 / 1 tracked PRs merged) · Last updated: 2026-12-08",
+          rows: [
+            "| [`PLAN.md`](./PLAN.md) | Core | ⬜ Not Started | 0 / 1 PRs | 2026-12-08 | Core plan. |",
+          ],
+        });
+      },
+      (rootDir) => {
+        const report = checkSpecs({ rootDir });
         expect(report.ok).toBe(false);
-        expect(report.errors.some((e) => e.includes("missing a '#<number>' PR reference"))).toBe(
+        expect(report.errors.some((e) => e.includes("Invalid row status '👀 In Review'"))).toBe(
           true,
         );
       },
