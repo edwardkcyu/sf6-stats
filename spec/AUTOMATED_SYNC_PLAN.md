@@ -91,7 +91,7 @@ Chrome MV3 service workers are ephemeral and terminate after **30 seconds of ina
 ### D. Sleep-Resilient Daily Scheduling
 If a Mac is asleep at a fixed cron time (e.g., 03:00), a once-per-day alarm can miss or drift. A **heartbeat pattern** solves this cleanly:
 - Register `"alarms"` permission in `manifest.json`.
-- Create a `chrome.alarms.create("sf6-daily-heartbeat", { periodInMinutes: 60 })` on install and check immediately on `chrome.runtime.onStartup`.
+- Create `chrome.alarms.create("sf6-daily-heartbeat", { periodInMinutes: 60 })` on install, and on `chrome.runtime.onStartup` (and service-worker boot) check `chrome.alarms.get("sf6-daily-heartbeat")` and recreate it if missing, in addition to running an immediate sync check.
 - On each wake, compare `Date.now() - lastSuccessSyncAt >= 24 * 60 * 60 * 1000` (or check if today's local date has not yet synced after the preferred hour).
 - As soon as Chrome is open after a gaming session or Mac wake, the missed daily sync runs automatically.
 
@@ -258,7 +258,7 @@ CREATE INDEX IF NOT EXISTS idx_rating_snapshots_lookup
 ```
 
 - **Idempotency & Domain Invariants**: `replay_id PRIMARY KEY` preserves `INSERT OR IGNORE` deduplication, `phase_id` isolates MR deltas across 3-month Phase resets, and `rating_snapshots` preserves the 6-part Elo tail-match MR settlement gate.
-- **Staying Under Cloudflare Workers' 10 ms CPU Limit**: On `POST /api/ingest`, the Worker queries **only** the affected `(my_cfn_id, my_char_id, phase_id)` stream from D1 (typically a few hundred rows, < 2 ms CPU), runs the pure TypeScript `computeMatchRatings()` logic from `@sf6-stats/shared`, and commits new rows + updated `my_mr_after`/`mr_delta` values atomically via `env.DB.batch([...])`.
+- **Staying Under Cloudflare Workers' 10 ms CPU Limit**: On `POST /api/ingest`, the Worker queries **only** the affected `(my_cfn_id, my_char_id, phase_id)` stream from D1 (typically a few hundred rows, < 2 ms CPU), runs the pure TypeScript `computeMatchRatings()` logic (extracted from [`packages/cli/src/engine/ratings.ts`](../packages/cli/src/engine/ratings.ts) into `@sf6-stats/shared` in PR A), and commits new rows plus all updated `my_mr_after`/`mr_delta` and `my_lp_after`/`lp_delta` settlements atomically via `env.DB.batch([...])`.
 
 ### B. Worker HTTP API Contract (5 Endpoints)
 
