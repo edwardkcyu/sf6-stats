@@ -201,7 +201,7 @@ export function buildBackfillSql(options: BuildBackfillSqlOptions): string {
         sqlLiteral(s.league_rank),
         sqlLiteral(s.season_id ?? null),
         sqlLiteral(s.raw_source),
-      ].join(", ")} WHERE NOT EXISTS (SELECT 1 FROM rating_snapshots WHERE captured_at = ${sqlLiteral(s.captured_at)} AND phase_id = ${sqlLiteral(s.phase_id)} AND my_cfn_id = ${sqlLiteral(s.my_cfn_id)} AND my_char_id = ${sqlLiteral(s.my_char_id)} AND master_rating = ${sqlLiteral(s.master_rating)} AND league_rank = ${sqlLiteral(s.league_rank)});`,
+      ].join(", ")} WHERE NOT EXISTS (SELECT 1 FROM rating_snapshots WHERE captured_at = ${sqlLiteral(s.captured_at)} AND phase_id = ${sqlLiteral(s.phase_id)} AND my_cfn_id = ${sqlLiteral(s.my_cfn_id)} AND my_char_id = ${sqlLiteral(s.my_char_id)} AND master_rating = ${sqlLiteral(s.master_rating)} AND league_point IS ${sqlLiteral(s.league_point)} AND league_rank = ${sqlLiteral(s.league_rank)});`,
     );
   }
 

@@ -164,11 +164,8 @@ export async function handleWorkerRequest(
     if (error instanceof NormalizationError) {
       return jsonResponse({ error: error.message, code: error.code }, 400, cors.headers);
     }
-    return jsonResponse(
-      { error: error instanceof Error ? error.message : String(error) },
-      500,
-      cors.headers,
-    );
+    console.error("Unhandled worker error:", error);
+    return jsonResponse({ error: "Internal server error" }, 500, cors.headers);
   }
 }
 

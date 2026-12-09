@@ -582,17 +582,22 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
 type HistorySortKey = "playedAt" | "mrDelta" | "myMrAfter" | "oppMr";
 type HistorySortDir = "ascending" | "descending";
 
-function buildHistoryOrderBy(sortKey: HistorySortKey, sortDir: HistorySortDir): string {
+function buildHistoryOrderBy(
+  sortKey: HistorySortKey,
+  sortDir: HistorySortDir,
+  alias = "m",
+): string {
+  const p = alias ? `${alias}.` : "";
   const dir = sortDir === "ascending" ? "ASC" : "DESC";
   switch (sortKey) {
     case "playedAt":
-      return `m.played_at ${dir}, m.replay_id ${dir}`;
+      return `${p}played_at ${dir}, ${p}replay_id ${dir}`;
     case "mrDelta":
-      return `CASE WHEN m.mr_delta IS NULL THEN 1 ELSE 0 END ASC, m.mr_delta ${dir}, m.played_at DESC, m.replay_id DESC`;
+      return `CASE WHEN ${p}mr_delta IS NULL THEN 1 ELSE 0 END ASC, ${p}mr_delta ${dir}, ${p}played_at DESC, ${p}replay_id DESC`;
     case "myMrAfter":
-      return `CASE WHEN COALESCE(m.my_mr_after, m.my_mr_before) IS NULL THEN 1 ELSE 0 END ASC, COALESCE(m.my_mr_after, m.my_mr_before) ${dir}, m.played_at DESC, m.replay_id DESC`;
+      return `CASE WHEN COALESCE(${p}my_mr_after, ${p}my_mr_before) IS NULL THEN 1 ELSE 0 END ASC, COALESCE(${p}my_mr_after, ${p}my_mr_before) ${dir}, ${p}played_at DESC, ${p}replay_id DESC`;
     case "oppMr":
-      return `CASE WHEN m.opp_mr IS NULL THEN 1 ELSE 0 END ASC, m.opp_mr ${dir}, m.played_at DESC, m.replay_id DESC`;
+      return `CASE WHEN ${p}opp_mr IS NULL THEN 1 ELSE 0 END ASC, ${p}opp_mr ${dir}, ${p}played_at DESC, ${p}replay_id DESC`;
   }
 }
 
@@ -746,131 +751,271 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
   const hasCharScope = filters.charId !== "all";
   const oppLifetimeWhere = hasCharScope ? "WHERE my_char_id = ?" : "";
   const oppLifetimeParams: Array<string | number> = hasCharScope ? [filters.charId] : [];
-
-  const oppLifetimeCte = `
-    opp_latest AS (
-      SELECT
-        opp_cfn_id,
-        opp_name_snapshot AS opp_latest_name,
-        opp_char_id AS opp_primary_char_id,
-        opp_control_type AS opp_primary_control_type,
-        ROW_NUMBER() OVER (PARTITION BY opp_cfn_id ORDER BY played_at DESC, replay_id DESC) AS rn
-      FROM matches
-      ${oppLifetimeWhere}
-    ),
-    opp_lifetime AS (
-      SELECT
-        m2.opp_cfn_id,
-        MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_latest_name END) AS opp_latest_name,
-        MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_primary_char_id END) AS opp_primary_char_id,
-        MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_primary_control_type END) AS opp_primary_control_type,
-        COUNT(*) AS opp_life_games,
-        COALESCE(SUM(CASE WHEN m2.result = 1 THEN 1 ELSE 0 END), 0) AS opp_life_wins,
-        COALESCE(SUM(CASE WHEN m2.result = 0 THEN 1 ELSE 0 END), 0) AS opp_life_losses,
-        COALESCE(SUM(CASE WHEN m2.result = 2 THEN 1 ELSE 0 END), 0) AS opp_life_draws,
-        COALESCE(SUM(m2.mr_delta), 0) AS opp_life_net_mr,
-        COUNT(DISTINCT m2.opp_name_snapshot) AS opp_alias_count
-      FROM matches m2
-      JOIN opp_latest ol2 ON ol2.opp_cfn_id = m2.opp_cfn_id AND ol2.rn = 1
-      ${hasCharScope ? "WHERE m2.my_char_id = ?" : ""}
-      GROUP BY m2.opp_cfn_id
-    )`;
-
-  const oppCteBindings = hasCharScope
-    ? [...oppLifetimeParams, ...oppLifetimeParams]
-    : [];
-
   const fullWhereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-  const orderBy = buildHistoryOrderBy(sortKey, sortDir);
+  const innerOrderBy = buildHistoryOrderBy(sortKey, sortDir, "m");
+  const outerOrderBy = buildHistoryOrderBy(sortKey, sortDir, "pm");
   const offset = (page - 1) * pageSize;
 
-  const summaryPromise = db
-    .prepare(
-      `WITH ${oppLifetimeCte}
-       SELECT
-         COUNT(*) AS total_matches,
-         COALESCE(SUM(CASE WHEN m.result = 1 THEN 1 ELSE 0 END), 0) AS wins,
-         COALESCE(SUM(CASE WHEN m.result = 0 THEN 1 ELSE 0 END), 0) AS losses,
-         COALESCE(SUM(CASE WHEN m.result = 2 THEN 1 ELSE 0 END), 0) AS draws,
-         COALESCE(SUM(m.mr_delta), 0) AS net_mr
-       FROM matches m
-       JOIN phases p ON p.phase_id = m.phase_id
-       JOIN opp_lifetime ol ON ol.opp_cfn_id = m.opp_cfn_id
-       ${fullWhereSql}`,
-    )
-    .bind(...oppCteBindings, ...filterParams)
-    .first<{
-      total_matches: number;
-      wins: number;
-      losses: number;
-      draws: number;
-      net_mr: number;
-    }>();
+  const needsFullOppCte = recurringOnly || searchQuery.length > 0;
 
-  const rowsPromise = db
-    .prepare(
-      `WITH ${oppLifetimeCte}
-       SELECT
-         m.replay_id,
-         m.played_at,
-         m.phase_id,
-         p.name AS phase_name,
-         p.patch_version,
-         m.my_char_id,
-         m.my_side,
-         m.result,
-         m.rounds_won,
-         m.rounds_lost,
-         m.round_finishes,
-         m.rating_type,
-         m.my_mr_before,
-         m.my_mr_after,
-         m.mr_delta,
-         m.my_lp_before,
-         m.my_lp_after,
-         m.lp_delta,
-         m.opp_cfn_id,
-         m.opp_name_snapshot,
-         ol.opp_latest_name,
-         m.opp_char_id,
-         m.opp_control_type,
-         m.opp_mr,
-         m.opp_lp,
-         ol.opp_life_games,
-         ol.opp_life_wins,
-         ol.opp_life_losses,
-         ol.opp_life_draws,
-         ol.opp_life_net_mr,
-         ol.opp_alias_count
-       FROM matches m
-       JOIN phases p ON p.phase_id = m.phase_id
-       JOIN opp_lifetime ol ON ol.opp_cfn_id = m.opp_cfn_id
-       ${fullWhereSql}
-       ORDER BY ${orderBy}
-       LIMIT ? OFFSET ?`,
-    )
-    .bind(...oppCteBindings, ...filterParams, pageSize, offset)
-    .all<HistorySqlRow>();
+  let summaryPromise: Promise<{
+    total_matches: number;
+    wins: number;
+    losses: number;
+    draws: number;
+    net_mr: number;
+  } | null>;
+  let rowsPromise: Promise<{ results: HistorySqlRow[] }>;
+
+  if (needsFullOppCte) {
+    const oppLifetimeCte = `
+      opp_latest AS (
+        SELECT
+          opp_cfn_id,
+          opp_name_snapshot AS opp_latest_name,
+          ROW_NUMBER() OVER (PARTITION BY opp_cfn_id ORDER BY played_at DESC, replay_id DESC) AS rn
+        FROM matches
+        ${oppLifetimeWhere}
+      ),
+      opp_lifetime AS (
+        SELECT
+          m2.opp_cfn_id,
+          MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_latest_name END) AS opp_latest_name,
+          COUNT(*) AS opp_life_games,
+          COALESCE(SUM(CASE WHEN m2.result = 1 THEN 1 ELSE 0 END), 0) AS opp_life_wins,
+          COALESCE(SUM(CASE WHEN m2.result = 0 THEN 1 ELSE 0 END), 0) AS opp_life_losses,
+          COALESCE(SUM(CASE WHEN m2.result = 2 THEN 1 ELSE 0 END), 0) AS opp_life_draws,
+          COALESCE(SUM(m2.mr_delta), 0) AS opp_life_net_mr,
+          COUNT(DISTINCT m2.opp_name_snapshot) AS opp_alias_count
+        FROM matches m2
+        JOIN opp_latest ol2 ON ol2.opp_cfn_id = m2.opp_cfn_id AND ol2.rn = 1
+        ${hasCharScope ? "WHERE m2.my_char_id = ?" : ""}
+        GROUP BY m2.opp_cfn_id
+      )`;
+
+    const oppCteBindings = hasCharScope
+      ? [...oppLifetimeParams, ...oppLifetimeParams]
+      : [];
+
+    summaryPromise = db
+      .prepare(
+        `WITH ${oppLifetimeCte}
+         SELECT
+           COUNT(*) AS total_matches,
+           COALESCE(SUM(CASE WHEN m.result = 1 THEN 1 ELSE 0 END), 0) AS wins,
+           COALESCE(SUM(CASE WHEN m.result = 0 THEN 1 ELSE 0 END), 0) AS losses,
+           COALESCE(SUM(CASE WHEN m.result = 2 THEN 1 ELSE 0 END), 0) AS draws,
+           COALESCE(SUM(m.mr_delta), 0) AS net_mr
+         FROM matches m
+         JOIN phases p ON p.phase_id = m.phase_id
+         JOIN opp_lifetime ol ON ol.opp_cfn_id = m.opp_cfn_id
+         ${fullWhereSql}`,
+      )
+      .bind(...oppCteBindings, ...filterParams)
+      .first();
+
+    rowsPromise = db
+      .prepare(
+        `WITH ${oppLifetimeCte}
+         SELECT
+           m.replay_id,
+           m.played_at,
+           m.phase_id,
+           p.name AS phase_name,
+           p.patch_version,
+           m.my_char_id,
+           m.my_side,
+           m.result,
+           m.rounds_won,
+           m.rounds_lost,
+           m.round_finishes,
+           m.rating_type,
+           m.my_mr_before,
+           m.my_mr_after,
+           m.mr_delta,
+           m.my_lp_before,
+           m.my_lp_after,
+           m.lp_delta,
+           m.opp_cfn_id,
+           m.opp_name_snapshot,
+           ol.opp_latest_name,
+           m.opp_char_id,
+           m.opp_control_type,
+           m.opp_mr,
+           m.opp_lp,
+           ol.opp_life_games,
+           ol.opp_life_wins,
+           ol.opp_life_losses,
+           ol.opp_life_draws,
+           ol.opp_life_net_mr,
+           ol.opp_alias_count
+         FROM matches m
+         JOIN phases p ON p.phase_id = m.phase_id
+         JOIN opp_lifetime ol ON ol.opp_cfn_id = m.opp_cfn_id
+         ${fullWhereSql}
+         ORDER BY ${innerOrderBy}
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(...oppCteBindings, ...filterParams, pageSize, offset)
+      .all<HistorySqlRow>();
+  } else {
+    summaryPromise = db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_matches,
+           COALESCE(SUM(CASE WHEN m.result = 1 THEN 1 ELSE 0 END), 0) AS wins,
+           COALESCE(SUM(CASE WHEN m.result = 0 THEN 1 ELSE 0 END), 0) AS losses,
+           COALESCE(SUM(CASE WHEN m.result = 2 THEN 1 ELSE 0 END), 0) AS draws,
+           COALESCE(SUM(m.mr_delta), 0) AS net_mr
+         FROM matches m
+         JOIN phases p ON p.phase_id = m.phase_id
+         ${fullWhereSql}`,
+      )
+      .bind(...filterParams)
+      .first();
+
+    const pagedOppScope = hasCharScope ? "AND m2.my_char_id = ?" : "";
+    const pagedLatestScope = hasCharScope ? "AND my_char_id = ?" : "";
+    const pagedOppBindings = hasCharScope
+      ? [...oppLifetimeParams, ...oppLifetimeParams]
+      : [];
+
+    rowsPromise = db
+      .prepare(
+        `WITH paged_matches AS (
+           SELECT
+             m.replay_id,
+             m.played_at,
+             m.phase_id,
+             p.name AS phase_name,
+             p.patch_version,
+             m.my_char_id,
+             m.my_side,
+             m.result,
+             m.rounds_won,
+             m.rounds_lost,
+             m.round_finishes,
+             m.rating_type,
+             m.my_mr_before,
+             m.my_mr_after,
+             m.mr_delta,
+             m.my_lp_before,
+             m.my_lp_after,
+             m.lp_delta,
+             m.opp_cfn_id,
+             m.opp_name_snapshot,
+             m.opp_char_id,
+             m.opp_control_type,
+             m.opp_mr,
+             m.opp_lp
+           FROM matches m
+           JOIN phases p ON p.phase_id = m.phase_id
+           ${fullWhereSql}
+           ORDER BY ${innerOrderBy}
+           LIMIT ? OFFSET ?
+         ),
+         opp_latest AS (
+           SELECT
+             opp_cfn_id,
+             opp_name_snapshot AS opp_latest_name,
+             ROW_NUMBER() OVER (PARTITION BY opp_cfn_id ORDER BY played_at DESC, replay_id DESC) AS rn
+           FROM matches
+           WHERE opp_cfn_id IN (SELECT DISTINCT opp_cfn_id FROM paged_matches)
+           ${pagedLatestScope}
+         ),
+         opp_lifetime AS (
+           SELECT
+             m2.opp_cfn_id,
+             MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_latest_name END) AS opp_latest_name,
+             COUNT(*) AS opp_life_games,
+             COALESCE(SUM(CASE WHEN m2.result = 1 THEN 1 ELSE 0 END), 0) AS opp_life_wins,
+             COALESCE(SUM(CASE WHEN m2.result = 0 THEN 1 ELSE 0 END), 0) AS opp_life_losses,
+             COALESCE(SUM(CASE WHEN m2.result = 2 THEN 1 ELSE 0 END), 0) AS opp_life_draws,
+             COALESCE(SUM(m2.mr_delta), 0) AS opp_life_net_mr,
+             COUNT(DISTINCT m2.opp_name_snapshot) AS opp_alias_count
+           FROM matches m2
+           JOIN opp_latest ol2 ON ol2.opp_cfn_id = m2.opp_cfn_id AND ol2.rn = 1
+           WHERE m2.opp_cfn_id IN (SELECT DISTINCT opp_cfn_id FROM paged_matches)
+           ${pagedOppScope}
+           GROUP BY m2.opp_cfn_id
+         )
+         SELECT
+           pm.replay_id,
+           pm.played_at,
+           pm.phase_id,
+           pm.phase_name,
+           pm.patch_version,
+           pm.my_char_id,
+           pm.my_side,
+           pm.result,
+           pm.rounds_won,
+           pm.rounds_lost,
+           pm.round_finishes,
+           pm.rating_type,
+           pm.my_mr_before,
+           pm.my_mr_after,
+           pm.mr_delta,
+           pm.my_lp_before,
+           pm.my_lp_after,
+           pm.lp_delta,
+           pm.opp_cfn_id,
+           pm.opp_name_snapshot,
+           ol.opp_latest_name,
+           pm.opp_char_id,
+           pm.opp_control_type,
+           pm.opp_mr,
+           pm.opp_lp,
+           ol.opp_life_games,
+           ol.opp_life_wins,
+           ol.opp_life_losses,
+           ol.opp_life_draws,
+           ol.opp_life_net_mr,
+           ol.opp_alias_count
+         FROM paged_matches pm
+         JOIN opp_lifetime ol ON ol.opp_cfn_id = pm.opp_cfn_id
+         ORDER BY ${outerOrderBy}`,
+      )
+      .bind(...filterParams, pageSize, offset, ...pagedOppBindings)
+      .all<HistorySqlRow>();
+  }
+
+  const pinnedCharClause = hasCharScope ? "AND my_char_id = ?" : "";
+  const pinnedBindings = hasCharScope
+    ? [rivalCfnId, filters.charId, rivalCfnId, filters.charId]
+    : [rivalCfnId, rivalCfnId];
 
   const pinnedPromise =
     rivalCfnId !== null
       ? db
           .prepare(
-            `WITH ${oppLifetimeCte}
+            `WITH opp_latest AS (
+               SELECT
+                 opp_cfn_id,
+                 opp_name_snapshot AS opp_latest_name,
+                 opp_char_id AS opp_primary_char_id,
+                 opp_control_type AS opp_primary_control_type,
+                 ROW_NUMBER() OVER (ORDER BY played_at DESC, replay_id DESC) AS rn
+               FROM matches
+               WHERE opp_cfn_id = ?
+               ${pinnedCharClause}
+             )
              SELECT
-               opp_cfn_id,
-               opp_latest_name,
-               opp_primary_char_id,
-               opp_primary_control_type,
-               opp_life_games,
-               opp_life_wins,
-               opp_life_losses,
-               opp_life_draws,
-               opp_life_net_mr
-             FROM opp_lifetime
-             WHERE opp_cfn_id = ?`,
+               m2.opp_cfn_id,
+               MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_latest_name END) AS opp_latest_name,
+               MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_primary_char_id END) AS opp_primary_char_id,
+               MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_primary_control_type END) AS opp_primary_control_type,
+               COUNT(*) AS opp_life_games,
+               COALESCE(SUM(CASE WHEN m2.result = 1 THEN 1 ELSE 0 END), 0) AS opp_life_wins,
+               COALESCE(SUM(CASE WHEN m2.result = 0 THEN 1 ELSE 0 END), 0) AS opp_life_losses,
+               COALESCE(SUM(CASE WHEN m2.result = 2 THEN 1 ELSE 0 END), 0) AS opp_life_draws,
+               COALESCE(SUM(m2.mr_delta), 0) AS opp_life_net_mr
+             FROM matches m2
+             JOIN opp_latest ol2 ON ol2.opp_cfn_id = m2.opp_cfn_id AND ol2.rn = 1
+             WHERE m2.opp_cfn_id = ?
+             ${pinnedCharClause}
+             GROUP BY m2.opp_cfn_id`,
           )
-          .bind(...oppCteBindings, rivalCfnId)
+          .bind(...pinnedBindings)
           .first<{
             opp_cfn_id: number;
             opp_latest_name: string;

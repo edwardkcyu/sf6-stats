@@ -512,6 +512,22 @@ describe("Cloudflare Worker API", () => {
       expect(traj.latestProfileMr?.linkedToLatestMatch).toBe(true);
       expect(traj.points.map((p) => p.replayId)).toEqual(["R1", "R2", "R3"]);
 
+      // Common path (no q, no recurring) uses paginated-first query and returns identical H2H & alias counts
+      const histCommonRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/history?page=1&pageSize=25"),
+        env,
+      );
+      expect(histCommonRes.status).toBe(200);
+      const histCommon = (await histCommonRes.json()) as {
+        summary: { totalMatches: number };
+        rows: Array<{ replayId: string; oppLatestName: string; oppAliasCount: number; oppLifeGames: number }>;
+      };
+      expect(histCommon.summary.totalMatches).toBe(3);
+      const r1Common = histCommon.rows.find((r) => r.replayId === "R1");
+      expect(r1Common?.oppLatestName).toBe("NewName");
+      expect(r1Common?.oppAliasCount).toBe(2);
+      expect(r1Common?.oppLifeGames).toBe(2);
+
       // History search with literal % escape + recurring + rival pin
       const histSearchRes = await handleWorkerRequest(
         new Request("https://sf6-stats.example.workers.dev/api/history?q=%251&recurring=true"),
@@ -594,6 +610,16 @@ describe("Cloudflare Worker API", () => {
         env,
       );
       expect(api404.status).toBe(404);
+
+      // Unhandled DB errors return generic 500 without leaking SQLite details
+      db.close();
+      const res500 = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/health"),
+        env,
+      );
+      expect(res500.status).toBe(500);
+      const body500 = (await res500.json()) as { error: string };
+      expect(body500.error).toBe("Internal server error");
     } finally {
       db.close();
     }
