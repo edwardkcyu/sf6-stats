@@ -1,6 +1,6 @@
 # SF6 Stats — Specification Index & Status Registry
 
-> **Spec Registry**: 3 / 4 active specs done (17 / 21 tracked PRs merged) · Last updated: 2026-12-10
+> **Spec Registry**: 3 / 4 active specs done (18 / 21 tracked PRs merged) · Last updated: 2026-12-10
 
 This registry gives AI agents and contributors a single entry point to see all architectural and feature specifications in `sf6-stats`, their current implementation status, and shipped post-roadmap PRs on `main`.
 
@@ -11,7 +11,7 @@ This registry gives AI agents and contributors a single entry point to see all a
 | [`PLAN.md`](./PLAN.md) | Foundational Architecture (Phases 1–5) | ✅ Done | 12 / 12 PRs | 2026-12-08 | Pure Bun + `bun:sqlite` WAL + phase-partitioned `.jsonl` + Parquet/DuckDB-WASM stack, MV3 extension/bookmarklet, `sf6` CLI, 7-view web dashboard, `sf6 sync --push`, OBS overlay, and Sheets summary export. |
 | [`PLAY_STATS_MR_PLAN.md`](./PLAY_STATS_MR_PLAN.md) | Tail-Match MR Settlement (`/play`) | ✅ Done | 2 / 2 PRs | 2026-12-08 | Captures `/profile/{cfnId}/play` per-character ratings into `rating_snapshots.jsonl`, runs a 6-part Elo validation gate to settle the newest match's MR, and surfaces `latestProfileMr` in `summary.json` and the web `KpiStrip`. |
 | [`GAME_HISTORY_PLAN.md`](./GAME_HISTORY_PLAN.md) | Full Game History (First Page) | ✅ Done | 3 / 3 PRs | 2026-12-10 | Chronological match-by-match history as the default landing page tracking rivals (immutable `opp_cfn_id`, H2H badges, drill-down), MR/LP transitions, instant `summary.json` first paint, and 100k-scale DuckDB-WASM pagination. |
-| [`AUTOMATED_SYNC_PLAN.md`](./AUTOMATED_SYNC_PLAN.md) | Automated Remote Sync & Lean Dashboard (v2) | 🚧 In Progress | 0 / 4 PRs | 2026-12-10 | Locked v2 plan: Chrome MV3 background alarms + direct Buckler fetch -> Cloudflare Worker (API + Static Assets) + D1 free tier via `wrangler.jsonc`, Bun monorepo, public Match History + MR/LP Score Chart UI, and `v1.0.0` tag checkpoint before pruning v1 views. |
+| [`AUTOMATED_SYNC_PLAN.md`](./AUTOMATED_SYNC_PLAN.md) | Automated Remote Sync & Lean Dashboard (v2) | 🚧 In Progress | 1 / 4 PRs | 2026-12-10 | Locked v2 plan: Chrome MV3 background alarms + direct Buckler fetch -> Cloudflare Worker (API + Static Assets) + D1 free tier via `wrangler.jsonc`, Bun monorepo, public Match History + MR/LP Score Chart UI, and `v1.0.0` tag checkpoint before pruning v1 views. |
 
 ## Shipped Post-Roadmap & Workflow PRs
 

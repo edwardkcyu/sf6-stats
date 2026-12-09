@@ -124,6 +124,85 @@ describe("D1 backfill script", () => {
     }
   });
 
+  test("buildBackfillSql reconciles previously unsettled MR deltas when a fuller archive is applied", async () => {
+    const adapter = createMigratedTestDb();
+    try {
+      const partialSql = buildBackfillSql({
+        phases: DEFAULT_PHASES,
+        matches: [SAMPLE_MATCHES[0]!],
+        snapshots: [],
+      });
+      adapter.db.exec(partialSql);
+
+      const before = await adapter
+        .prepare("SELECT my_mr_after, mr_delta FROM matches WHERE replay_id = ?")
+        .bind("BF_M1")
+        .first<{ my_mr_after: number | null; mr_delta: number | null }>();
+      expect(before?.my_mr_after).toBeNull();
+      expect(before?.mr_delta).toBeNull();
+
+      const fullSql = buildBackfillSql({
+        phases: DEFAULT_PHASES,
+        matches: SAMPLE_MATCHES,
+        snapshots: SAMPLE_SNAPSHOTS,
+      });
+      adapter.db.exec(fullSql);
+
+      const after = await adapter
+        .prepare("SELECT my_mr_after, mr_delta FROM matches WHERE replay_id = ?")
+        .bind("BF_M1")
+        .first<{ my_mr_after: number | null; mr_delta: number | null }>();
+      expect(after?.my_mr_after).toBe(1508);
+      expect(after?.mr_delta).toBe(8);
+    } finally {
+      adapter.close();
+    }
+  });
+
+  test("runBackfillHttp rejects remote cleartext HTTP URLs and 3xx redirects before sending credentials", async () => {
+    let fetchCalled = false;
+    const trackingFetch: FetchLike = async () => {
+      fetchCalled = true;
+      return new Response("{}", { status: 200 });
+    };
+
+    await expect(
+      runBackfillHttp({
+        url: "http://sf6-stats.example.com",
+        token: "secret-token",
+        matches: SAMPLE_MATCHES,
+        snapshots: [],
+        fetchImpl: trackingFetch,
+      }),
+    ).rejects.toThrow(/cleartext/i);
+    expect(fetchCalled).toBe(false);
+
+    // Loopback HTTP is allowed for local Wrangler dev.
+    const loopbackRes = await runBackfillHttp({
+      url: "http://127.0.0.1:8787",
+      token: "secret-token",
+      matches: SAMPLE_MATCHES,
+      snapshots: [],
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ insertedCount: 2, duplicateCount: 0, snapshotsInserted: 0, totalMatches: 2 }),
+          { status: 200 },
+        ),
+    });
+    expect(loopbackRes.insertedCount).toBe(2);
+
+    // 3xx redirects are rejected.
+    await expect(
+      runBackfillHttp({
+        url: "https://sf6-stats.example.workers.dev",
+        token: "secret-token",
+        matches: SAMPLE_MATCHES,
+        snapshots: [],
+        fetchImpl: async () => new Response(null, { status: 302, headers: { Location: "https://evil.example.com" } }),
+      }),
+    ).rejects.toThrow(/redirect/i);
+  });
+
   test("runBackfillHttp chunks archiveMatches and posts idempotently to /api/ingest", async () => {
     const db = createMigratedTestDb();
     const env = {

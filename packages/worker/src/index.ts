@@ -141,8 +141,8 @@ export async function handleWorkerRequest(
       if (!auth.ok) {
         return jsonResponse({ error: auth.error }, auth.status, cors.headers);
       }
-      const ndjson = await handleExportJsonl(env.DB, url);
-      return new Response(ndjson, {
+      const stream = handleExportJsonl(env.DB, url);
+      return new Response(stream, {
         status: 200,
         headers: {
           "Content-Type": "application/x-ndjson; charset=utf-8",

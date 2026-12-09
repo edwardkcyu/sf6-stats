@@ -24,8 +24,11 @@ import type { D1DatabaseLike, D1PreparedStatementLike } from "./env";
 /** Maximum accepted HTTP request body size (5 MiB). */
 export const MAX_INGEST_BODY_BYTES = 5 * 1024 * 1024;
 
+/** Maximum statements committed in a single atomic D1 `db.batch()` transaction. */
+export const MAX_D1_BATCH_STATEMENTS = 500;
+
 const REPLAY_ID_QUERY_CHUNK_SIZE = 80;
-const D1_BATCH_CHUNK_SIZE = 500;
+const CHAR_ID_QUERY_CHUNK_SIZE = 80;
 
 /** Thrown when one or more items in an ingest batch fail normalization or schema validation. */
 export class IngestValidationError extends Error {
@@ -222,8 +225,9 @@ export function parseIngestPayload(
       throw new IngestValidationError("archiveMatches must be an array");
     }
     const matches = record.archiveMatches.map((item, idx) => {
+      let parsedMatch: ArchiveMatch;
       try {
-        return ArchiveMatchSchema.parse(item);
+        parsedMatch = ArchiveMatchSchema.parse(item);
       } catch (error) {
         throw new IngestValidationError(
           `Invalid archiveMatches[${idx}]: ${error instanceof Error ? error.message : String(error)}`,
@@ -236,6 +240,20 @@ export function parseIngestPayload(
           ],
         );
       }
+      if (parsedMatch.my_cfn_id !== trackedCfnId) {
+        throw new IngestValidationError(
+          `archiveMatches[${idx}] my_cfn_id=${parsedMatch.my_cfn_id} does not match tracked CFN ID ${trackedCfnId}`,
+          [
+            {
+              index: idx,
+              replayId: parsedMatch.replay_id,
+              code: "player_not_found",
+              message: `Expected my_cfn_id=${trackedCfnId}, got ${parsedMatch.my_cfn_id}`,
+            },
+          ],
+        );
+      }
+      return parsedMatch;
     });
 
     const rawSnapshots = record.ratingSnapshots ?? [];
@@ -243,8 +261,9 @@ export function parseIngestPayload(
       throw new IngestValidationError("ratingSnapshots must be an array");
     }
     const snapshots = rawSnapshots.map((item, idx) => {
+      let parsedSnapshot: RatingSnapshot;
       try {
-        return RatingSnapshotSchema.parse(item);
+        parsedSnapshot = RatingSnapshotSchema.parse(item);
       } catch (error) {
         throw new IngestValidationError(
           `Invalid ratingSnapshots[${idx}]: ${error instanceof Error ? error.message : String(error)}`,
@@ -257,6 +276,19 @@ export function parseIngestPayload(
           ],
         );
       }
+      if (parsedSnapshot.my_cfn_id !== trackedCfnId) {
+        throw new IngestValidationError(
+          `ratingSnapshots[${idx}] my_cfn_id=${parsedSnapshot.my_cfn_id} does not match tracked CFN ID ${trackedCfnId}`,
+          [
+            {
+              index: idx,
+              code: "player_not_found",
+              message: `Expected my_cfn_id=${trackedCfnId}, got ${parsedSnapshot.my_cfn_id}`,
+            },
+          ],
+        );
+      }
+      return parsedSnapshot;
     });
 
     return {
@@ -408,16 +440,19 @@ async function fetchExistingReplayIds(
   return existing;
 }
 
-async function executeBatched(
+async function executeSingleAtomicBatch(
   db: D1DatabaseLike,
   statements: readonly D1PreparedStatementLike[],
 ): Promise<void> {
-  for (let i = 0; i < statements.length; i += D1_BATCH_CHUNK_SIZE) {
-    const chunk = statements.slice(i, i + D1_BATCH_CHUNK_SIZE);
-    if (chunk.length > 0) {
-      await db.batch(chunk);
-    }
+  if (statements.length === 0) {
+    return;
   }
+  if (statements.length > MAX_D1_BATCH_STATEMENTS) {
+    throw new IngestValidationError(
+      `Ingest batch requires ${statements.length} D1 statements, exceeding the atomic transaction limit of ${MAX_D1_BATCH_STATEMENTS}. Send smaller batches.`,
+    );
+  }
+  await db.batch(statements);
 }
 
 /**
@@ -498,38 +533,70 @@ export async function ingestIntoD1(
     streamMap.set(key, { myCfnId: s.my_cfn_id, myCharId: s.my_char_id, phaseId: s.phase_id });
   }
 
-  // Load existing snapshots & latest match timestamps per affected stream to deduplicate snapshots.
+  // Group affected streams by (myCfnId, phaseId) so multi-character ingests use bounded grouped queries.
+  interface PhaseCfnGroup {
+    myCfnId: number;
+    phaseId: number;
+    charIds: string[];
+  }
+  const groupByCfnPhase = new Map<string, PhaseCfnGroup>();
+  for (const stream of streamMap.values()) {
+    const groupKey = `${stream.myCfnId}:${stream.phaseId}`;
+    let group = groupByCfnPhase.get(groupKey);
+    if (!group) {
+      group = { myCfnId: stream.myCfnId, phaseId: stream.phaseId, charIds: [] };
+      groupByCfnPhase.set(groupKey, group);
+    }
+    group.charIds.push(stream.myCharId);
+  }
+
+  // Load existing snapshots & latest match timestamps using grouped queries per (myCfnId, phaseId).
   const existingSnapshotsByStream = new Map<string, RatingSnapshot[]>();
   const latestMatchAtByStream = new Map<string, number>();
 
-  for (const [streamKey, stream] of streamMap.entries()) {
-    const [snapRes, maxMatchRow] = await Promise.all([
-      db
-        .prepare(
-          `SELECT captured_at, phase_id, my_cfn_id, my_char_id, master_rating,
-                  master_rating_ranking, league_point, league_rank, season_id, raw_source
-           FROM rating_snapshots
-           WHERE my_cfn_id = ? AND my_char_id = ? AND phase_id = ?
-           ORDER BY captured_at ASC`,
-        )
-        .bind(stream.myCfnId, stream.myCharId, stream.phaseId)
-        .all<D1SnapshotRow>(),
-      db
-        .prepare(
-          `SELECT MAX(played_at) AS max_played_at
-           FROM matches
-           WHERE my_cfn_id = ? AND my_char_id = ? AND phase_id = ?`,
-        )
-        .bind(stream.myCfnId, stream.myCharId, stream.phaseId)
-        .first<{ max_played_at: number | null }>(),
-    ]);
+  for (const group of groupByCfnPhase.values()) {
+    for (let i = 0; i < group.charIds.length; i += CHAR_ID_QUERY_CHUNK_SIZE) {
+      const charChunk = group.charIds.slice(i, i + CHAR_ID_QUERY_CHUNK_SIZE);
+      const placeholders = charChunk.map(() => "?").join(", ");
+      const [snapRes, maxMatchRes] = await Promise.all([
+        db
+          .prepare(
+            `SELECT captured_at, phase_id, my_cfn_id, my_char_id, master_rating,
+                    master_rating_ranking, league_point, league_rank, season_id, raw_source
+             FROM rating_snapshots
+             WHERE my_cfn_id = ? AND phase_id = ? AND my_char_id IN (${placeholders})
+             ORDER BY captured_at ASC`,
+          )
+          .bind(group.myCfnId, group.phaseId, ...charChunk)
+          .all<D1SnapshotRow>(),
+        db
+          .prepare(
+            `SELECT my_char_id, MAX(played_at) AS max_played_at
+             FROM matches
+             WHERE my_cfn_id = ? AND phase_id = ? AND my_char_id IN (${placeholders})
+             GROUP BY my_char_id`,
+          )
+          .bind(group.myCfnId, group.phaseId, ...charChunk)
+          .all<{ my_char_id: string; max_played_at: number | null }>(),
+      ]);
 
-    existingSnapshotsByStream.set(
-      streamKey,
-      snapRes.results.map(dbSnapshotRowToRatingSnapshot),
-    );
-    if (maxMatchRow?.max_played_at !== null && maxMatchRow?.max_played_at !== undefined) {
-      latestMatchAtByStream.set(streamKey, maxMatchRow.max_played_at);
+      for (const row of snapRes.results) {
+        const sk = `${row.my_cfn_id}:${row.my_char_id}:${row.phase_id}`;
+        const bucket = existingSnapshotsByStream.get(sk);
+        const converted = dbSnapshotRowToRatingSnapshot(row);
+        if (bucket !== undefined) {
+          bucket.push(converted);
+        } else {
+          existingSnapshotsByStream.set(sk, [converted]);
+        }
+      }
+
+      for (const row of maxMatchRes.results) {
+        if (row.max_played_at !== null && row.max_played_at !== undefined) {
+          const sk = `${group.myCfnId}:${row.my_char_id}:${group.phaseId}`;
+          latestMatchAtByStream.set(sk, row.max_played_at);
+        }
+      }
     }
   }
 
@@ -640,28 +707,62 @@ export async function ingestIntoD1(
   const existingDbRowsByReplayId = new Map<string, D1MatchRow>();
   const tailSettlements: TailSettlementDiagnostic[] = [];
 
+  // Only load matches for streams that actually have new matches or new snapshots to apply.
+  const activeStreamMap = new Map<string, StreamKey>();
   for (const [streamKey, stream] of streamMap.entries()) {
-    const existingRowsRes = await db
-      .prepare(
-        `SELECT replay_id, played_at, phase_id, my_cfn_id, my_char_id, my_control_type, my_side,
-                result, rounds_won, rounds_lost, round_finishes, rating_type,
-                my_mr_reported, my_mr_before, my_mr_after, mr_delta,
-                my_lp_reported, my_lp_before, my_lp_after, lp_delta,
-                my_rank_code, opp_cfn_id, opp_name_snapshot, opp_char_id, opp_control_type,
-                opp_mr, opp_lp, opp_rank_code, raw_source, ingested_at
-         FROM matches
-         WHERE my_cfn_id = ? AND my_char_id = ? AND phase_id = ?
-         ORDER BY played_at ASC, replay_id ASC`,
-      )
-      .bind(stream.myCfnId, stream.myCharId, stream.phaseId)
-      .all<D1MatchRow>();
-
-    for (const row of existingRowsRes.results) {
-      existingDbRowsByReplayId.set(row.replay_id, row);
+    if (newMatchesByStream.has(streamKey) || newSnapshotsByStream.has(streamKey)) {
+      activeStreamMap.set(streamKey, stream);
     }
+  }
 
+  const activeGroupByCfnPhase = new Map<string, PhaseCfnGroup>();
+  for (const stream of activeStreamMap.values()) {
+    const groupKey = `${stream.myCfnId}:${stream.phaseId}`;
+    let group = activeGroupByCfnPhase.get(groupKey);
+    if (!group) {
+      group = { myCfnId: stream.myCfnId, phaseId: stream.phaseId, charIds: [] };
+      activeGroupByCfnPhase.set(groupKey, group);
+    }
+    group.charIds.push(stream.myCharId);
+  }
+
+  const existingMatchRowsByStream = new Map<string, D1MatchRow[]>();
+  for (const group of activeGroupByCfnPhase.values()) {
+    for (let i = 0; i < group.charIds.length; i += CHAR_ID_QUERY_CHUNK_SIZE) {
+      const charChunk = group.charIds.slice(i, i + CHAR_ID_QUERY_CHUNK_SIZE);
+      const placeholders = charChunk.map(() => "?").join(", ");
+      const existingRowsRes = await db
+        .prepare(
+          `SELECT replay_id, played_at, phase_id, my_cfn_id, my_char_id, my_control_type, my_side,
+                  result, rounds_won, rounds_lost, round_finishes, rating_type,
+                  my_mr_reported, my_mr_before, my_mr_after, mr_delta,
+                  my_lp_reported, my_lp_before, my_lp_after, lp_delta,
+                  my_rank_code, opp_cfn_id, opp_name_snapshot, opp_char_id, opp_control_type,
+                  opp_mr, opp_lp, opp_rank_code, raw_source, ingested_at
+           FROM matches
+           WHERE my_cfn_id = ? AND phase_id = ? AND my_char_id IN (${placeholders})
+           ORDER BY played_at ASC, replay_id ASC`,
+        )
+        .bind(group.myCfnId, group.phaseId, ...charChunk)
+        .all<D1MatchRow>();
+
+      for (const row of existingRowsRes.results) {
+        existingDbRowsByReplayId.set(row.replay_id, row);
+        const sk = `${row.my_cfn_id}:${row.my_char_id}:${row.phase_id}`;
+        const bucket = existingMatchRowsByStream.get(sk);
+        if (bucket !== undefined) {
+          bucket.push(row);
+        } else {
+          existingMatchRowsByStream.set(sk, [row]);
+        }
+      }
+    }
+  }
+
+  for (const streamKey of activeStreamMap.keys()) {
+    const existingForStream = existingMatchRowsByStream.get(streamKey) ?? [];
     const streamMatches = sortMatchesChronologically([
-      ...existingRowsRes.results.map(dbMatchRowToArchiveMatch),
+      ...existingForStream.map(dbMatchRowToArchiveMatch),
       ...(newMatchesByStream.get(streamKey) ?? []),
     ]);
 
@@ -754,8 +855,14 @@ export async function ingestIntoD1(
       statements.push(
         db
           .prepare(
-            `INSERT OR IGNORE INTO phases (phase_id, season, name, patch_version, starts_at, ends_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO phases (phase_id, season, name, patch_version, starts_at, ends_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(phase_id) DO UPDATE SET
+               season = excluded.season,
+               name = excluded.name,
+               patch_version = excluded.patch_version,
+               starts_at = excluded.starts_at,
+               ends_at = excluded.ends_at`,
           )
           .bind(
             phase.phaseId,
@@ -831,13 +938,21 @@ export async function ingestIntoD1(
     if (!next) {
       continue;
     }
+    // Preserve existing cross-phase LP deltas when no new LP matches were ingested for this character.
+    const hasIncomingLpForChar = charStreamsWithLp.has(
+      `${existingRow.my_cfn_id}:${existingRow.my_char_id}`,
+    );
+    const nextLpBefore = hasIncomingLpForChar ? next.myLpBefore : existingRow.my_lp_before;
+    const nextLpAfter = hasIncomingLpForChar ? next.myLpAfter : existingRow.my_lp_after;
+    const nextLpDelta = hasIncomingLpForChar ? next.lpDelta : existingRow.lp_delta;
+
     const changed =
       existingRow.my_mr_before !== next.myMrBefore ||
       existingRow.my_mr_after !== next.myMrAfter ||
       existingRow.mr_delta !== next.mrDelta ||
-      existingRow.my_lp_before !== next.myLpBefore ||
-      existingRow.my_lp_after !== next.myLpAfter ||
-      existingRow.lp_delta !== next.lpDelta;
+      existingRow.my_lp_before !== nextLpBefore ||
+      existingRow.my_lp_after !== nextLpAfter ||
+      existingRow.lp_delta !== nextLpDelta;
 
     if (changed) {
       statements.push(
@@ -852,9 +967,9 @@ export async function ingestIntoD1(
             next.myMrBefore,
             next.myMrAfter,
             next.mrDelta,
-            next.myLpBefore,
-            next.myLpAfter,
-            next.lpDelta,
+            nextLpBefore,
+            nextLpAfter,
+            nextLpDelta,
             replayId,
           ),
       );
@@ -885,7 +1000,7 @@ export async function ingestIntoD1(
     );
   }
 
-  await executeBatched(db, statements);
+  await executeSingleAtomicBatch(db, statements);
 
   const totalRow = await db.prepare("SELECT COUNT(*) AS c FROM matches").first<{ c: number }>();
 

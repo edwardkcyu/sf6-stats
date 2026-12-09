@@ -1105,131 +1105,240 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
   };
 }
 
-/** Handles `GET /api/export.jsonl?type=matches|snapshots`. */
-export async function handleExportJsonl(db: D1DatabaseLike, url: URL): Promise<string> {
+const EXPORT_PAGE_SIZE = 500;
+
+interface ExportSnapshotRow {
+  snapshot_id: number;
+  captured_at: number;
+  phase_id: number;
+  my_cfn_id: number;
+  my_char_id: string;
+  master_rating: number;
+  master_rating_ranking: number;
+  league_point: number | null;
+  league_rank: number;
+  season_id: number | null;
+  raw_source: RatingSnapshot["raw_source"];
+}
+
+interface ExportMatchRow {
+  replay_id: string;
+  played_at: number;
+  phase_id: number;
+  my_cfn_id: number;
+  my_char_id: string;
+  my_control_type: ArchiveMatch["my_control_type"];
+  my_side: ArchiveMatch["my_side"];
+  result: ArchiveMatch["result"];
+  rounds_won: number;
+  rounds_lost: number;
+  round_finishes: string | null;
+  rating_type: ArchiveMatch["rating_type"];
+  my_mr_reported: number | null;
+  my_lp_reported: number | null;
+  my_rank_code: number;
+  opp_cfn_id: number;
+  opp_name_snapshot: string;
+  opp_char_id: string;
+  opp_control_type: ArchiveMatch["opp_control_type"];
+  opp_mr: number | null;
+  opp_lp: number | null;
+  opp_rank_code: number | null;
+  raw_source: ArchiveMatch["raw_source"];
+  ingested_at: number;
+}
+
+/** Handles `GET /api/export.jsonl?type=matches|snapshots` via bounded keyset-paginated streaming. */
+export function handleExportJsonl(
+  db: D1DatabaseLike,
+  url: URL,
+  pageSize: number = EXPORT_PAGE_SIZE,
+): ReadableStream<Uint8Array> {
   const rawType = url.searchParams.get("type")?.trim().toLowerCase() ?? "matches";
   if (rawType !== "matches" && rawType !== "snapshots") {
     throw new QueryParamError("Query parameter 'type' must be 'matches' or 'snapshots'");
   }
 
+  const safePageSize = Math.max(1, Math.min(1000, Math.round(pageSize)));
+  const encoder = new TextEncoder();
+
   if (rawType === "snapshots") {
-    const res = await db
-      .prepare(
-        `SELECT captured_at, phase_id, my_cfn_id, my_char_id, master_rating,
-                master_rating_ranking, league_point, league_rank, season_id, raw_source
-         FROM rating_snapshots
-         ORDER BY captured_at ASC, snapshot_id ASC`,
-      )
-      .all<{
-        captured_at: number;
-        phase_id: number;
-        my_cfn_id: number;
-        my_char_id: string;
-        master_rating: number;
-        master_rating_ranking: number;
-        league_point: number | null;
-        league_rank: number;
-        season_id: number | null;
-        raw_source: RatingSnapshot["raw_source"];
-      }>();
+    return new ReadableStream<Uint8Array>({
+      async start(controller) {
+        try {
+          let cursorCapturedAt: number | null = null;
+          let cursorSnapshotId = 0;
 
-    if (res.results.length === 0) {
-      return "";
-    }
+          while (true) {
+            const res: { results: ExportSnapshotRow[] } =
+              cursorCapturedAt === null
+                ? await db
+                    .prepare(
+                      `SELECT snapshot_id, captured_at, phase_id, my_cfn_id, my_char_id, master_rating,
+                              master_rating_ranking, league_point, league_rank, season_id, raw_source
+                       FROM rating_snapshots
+                       ORDER BY captured_at ASC, snapshot_id ASC
+                       LIMIT ?`,
+                    )
+                    .bind(safePageSize)
+                    .all<ExportSnapshotRow>()
+                : await db
+                    .prepare(
+                      `SELECT snapshot_id, captured_at, phase_id, my_cfn_id, my_char_id, master_rating,
+                              master_rating_ranking, league_point, league_rank, season_id, raw_source
+                       FROM rating_snapshots
+                       WHERE captured_at > ? OR (captured_at = ? AND snapshot_id > ?)
+                       ORDER BY captured_at ASC, snapshot_id ASC
+                       LIMIT ?`,
+                    )
+                    .bind(cursorCapturedAt, cursorCapturedAt, cursorSnapshotId, safePageSize)
+                    .all<ExportSnapshotRow>();
 
-    return `${res.results
-      .map((row) =>
-        JSON.stringify(
-          RatingSnapshotSchema.parse({
-            v: 1,
-            captured_at: row.captured_at,
-            phase_id: row.phase_id,
-            my_cfn_id: row.my_cfn_id,
-            my_char_id: row.my_char_id,
-            master_rating: row.master_rating,
-            master_rating_ranking: row.master_rating_ranking,
-            league_point: row.league_point,
-            league_rank: row.league_rank,
-            ...(row.season_id !== null ? { season_id: row.season_id } : {}),
-            raw_source: row.raw_source,
-          }),
-        ),
-      )
-      .join("\n")}\n`;
+            if (res.results.length === 0) {
+              break;
+            }
+
+            let chunkText = "";
+            for (const row of res.results) {
+              const line = JSON.stringify(
+                RatingSnapshotSchema.parse({
+                  v: 1,
+                  captured_at: row.captured_at,
+                  phase_id: row.phase_id,
+                  my_cfn_id: row.my_cfn_id,
+                  my_char_id: row.my_char_id,
+                  master_rating: row.master_rating,
+                  master_rating_ranking: row.master_rating_ranking,
+                  league_point: row.league_point,
+                  league_rank: row.league_rank,
+                  ...(row.season_id !== null ? { season_id: row.season_id } : {}),
+                  raw_source: row.raw_source,
+                }),
+              );
+              chunkText += `${line}\n`;
+            }
+            controller.enqueue(encoder.encode(chunkText));
+
+            const last = res.results[res.results.length - 1]!;
+            cursorCapturedAt = last.captured_at;
+            cursorSnapshotId = last.snapshot_id;
+
+            if (res.results.length < safePageSize) {
+              break;
+            }
+          }
+
+          controller.close();
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+    });
   }
 
-  const res = await db
-    .prepare(
-      `SELECT replay_id, played_at, phase_id, my_cfn_id, my_char_id, my_control_type, my_side,
-              result, rounds_won, rounds_lost, round_finishes, rating_type,
-              my_mr_reported, my_lp_reported, my_rank_code,
-              opp_cfn_id, opp_name_snapshot, opp_char_id, opp_control_type,
-              opp_mr, opp_lp, opp_rank_code, raw_source, ingested_at
-       FROM matches
-       ORDER BY phase_id ASC, played_at ASC, replay_id ASC`,
-    )
-    .all<{
-      replay_id: string;
-      played_at: number;
-      phase_id: number;
-      my_cfn_id: number;
-      my_char_id: string;
-      my_control_type: ArchiveMatch["my_control_type"];
-      my_side: ArchiveMatch["my_side"];
-      result: ArchiveMatch["result"];
-      rounds_won: number;
-      rounds_lost: number;
-      round_finishes: string | null;
-      rating_type: ArchiveMatch["rating_type"];
-      my_mr_reported: number | null;
-      my_lp_reported: number | null;
-      my_rank_code: number;
-      opp_cfn_id: number;
-      opp_name_snapshot: string;
-      opp_char_id: string;
-      opp_control_type: ArchiveMatch["opp_control_type"];
-      opp_mr: number | null;
-      opp_lp: number | null;
-      opp_rank_code: number | null;
-      raw_source: ArchiveMatch["raw_source"];
-      ingested_at: number;
-    }>();
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        let cursorPhaseId: number | null = null;
+        let cursorPlayedAt = 0;
+        let cursorReplayId = "";
 
-  if (res.results.length === 0) {
-    return "";
-  }
+        while (true) {
+          const res: { results: ExportMatchRow[] } =
+            cursorPhaseId === null
+              ? await db
+                  .prepare(
+                    `SELECT replay_id, played_at, phase_id, my_cfn_id, my_char_id, my_control_type, my_side,
+                            result, rounds_won, rounds_lost, round_finishes, rating_type,
+                            my_mr_reported, my_lp_reported, my_rank_code,
+                            opp_cfn_id, opp_name_snapshot, opp_char_id, opp_control_type,
+                            opp_mr, opp_lp, opp_rank_code, raw_source, ingested_at
+                     FROM matches
+                     ORDER BY phase_id ASC, played_at ASC, replay_id ASC
+                     LIMIT ?`,
+                  )
+                  .bind(safePageSize)
+                  .all<ExportMatchRow>()
+              : await db
+                  .prepare(
+                    `SELECT replay_id, played_at, phase_id, my_cfn_id, my_char_id, my_control_type, my_side,
+                            result, rounds_won, rounds_lost, round_finishes, rating_type,
+                            my_mr_reported, my_lp_reported, my_rank_code,
+                            opp_cfn_id, opp_name_snapshot, opp_char_id, opp_control_type,
+                            opp_mr, opp_lp, opp_rank_code, raw_source, ingested_at
+                     FROM matches
+                     WHERE phase_id > ?
+                        OR (phase_id = ? AND played_at > ?)
+                        OR (phase_id = ? AND played_at = ? AND replay_id > ?)
+                     ORDER BY phase_id ASC, played_at ASC, replay_id ASC
+                     LIMIT ?`,
+                  )
+                  .bind(
+                    cursorPhaseId,
+                    cursorPhaseId,
+                    cursorPlayedAt,
+                    cursorPhaseId,
+                    cursorPlayedAt,
+                    cursorReplayId,
+                    safePageSize,
+                  )
+                  .all<ExportMatchRow>();
 
-  return `${res.results
-    .map((row) =>
-      JSON.stringify(
-        ArchiveMatchSchema.parse({
-          v: 1,
-          replay_id: row.replay_id,
-          played_at: row.played_at,
-          phase_id: row.phase_id,
-          my_cfn_id: row.my_cfn_id,
-          my_char_id: row.my_char_id,
-          my_control_type: row.my_control_type,
-          my_side: row.my_side,
-          result: row.result,
-          rounds_won: row.rounds_won,
-          rounds_lost: row.rounds_lost,
-          round_finishes: row.round_finishes ? (JSON.parse(row.round_finishes) as string[]) : null,
-          rating_type: row.rating_type,
-          my_mr_reported: row.my_mr_reported,
-          my_lp_reported: row.my_lp_reported,
-          my_rank_code: row.my_rank_code,
-          opp_cfn_id: row.opp_cfn_id,
-          opp_name: row.opp_name_snapshot,
-          opp_char_id: row.opp_char_id,
-          opp_control_type: row.opp_control_type,
-          opp_mr: row.opp_mr,
-          opp_lp: row.opp_lp,
-          opp_rank_code: row.opp_rank_code,
-          raw_source: row.raw_source,
-          ingested_at: row.ingested_at,
-        }),
-      ),
-    )
-    .join("\n")}\n`;
+          if (res.results.length === 0) {
+            break;
+          }
+
+          let chunkText = "";
+          for (const row of res.results) {
+            const line = JSON.stringify(
+              ArchiveMatchSchema.parse({
+                v: 1,
+                replay_id: row.replay_id,
+                played_at: row.played_at,
+                phase_id: row.phase_id,
+                my_cfn_id: row.my_cfn_id,
+                my_char_id: row.my_char_id,
+                my_control_type: row.my_control_type,
+                my_side: row.my_side,
+                result: row.result,
+                rounds_won: row.rounds_won,
+                rounds_lost: row.rounds_lost,
+                round_finishes: row.round_finishes
+                  ? (JSON.parse(row.round_finishes) as string[])
+                  : null,
+                rating_type: row.rating_type,
+                my_mr_reported: row.my_mr_reported,
+                my_lp_reported: row.my_lp_reported,
+                my_rank_code: row.my_rank_code,
+                opp_cfn_id: row.opp_cfn_id,
+                opp_name: row.opp_name_snapshot,
+                opp_char_id: row.opp_char_id,
+                opp_control_type: row.opp_control_type,
+                opp_mr: row.opp_mr,
+                opp_lp: row.opp_lp,
+                opp_rank_code: row.opp_rank_code,
+                raw_source: row.raw_source,
+                ingested_at: row.ingested_at,
+              }),
+            );
+            chunkText += `${line}\n`;
+          }
+          controller.enqueue(encoder.encode(chunkText));
+
+          const last = res.results[res.results.length - 1]!;
+          cursorPhaseId = last.phase_id;
+          cursorPlayedAt = last.played_at;
+          cursorReplayId = last.replay_id;
+
+          if (res.results.length < safePageSize) {
+            break;
+          }
+        }
+
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+  });
 }

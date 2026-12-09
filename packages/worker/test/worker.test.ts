@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { ArchiveMatchSchema, DEFAULT_CFN_ID, RatingSnapshotSchema } from "@sf6-stats/shared";
 import type { WorkerEnv } from "../src/env";
 import { handleWorkerRequest } from "../src/index";
+import { MAX_D1_BATCH_STATEMENTS } from "../src/ingest";
+import { loadPhases } from "../src/phases";
+import { handleExportJsonl } from "../src/queries";
 import { createMigratedTestDb } from "./d1-adapter";
 
 const VALID_TOKEN = "test-secret-ingest-token-123456";
@@ -422,6 +425,46 @@ describe("Cloudflare Worker API", () => {
       expect(p13Lp?.my_lp_before).toBe(24000);
       expect(p13Lp?.my_lp_after).toBe(24050);
       expect(p13Lp?.lp_delta).toBe(50);
+
+      // Snapshot-only ingest on Phase 13 must preserve cross-phase LP delta (+50).
+      const snapOnlyRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            playSnapshot: {
+              capturedAt: 1790000500,
+              cfnId: DEFAULT_CFN_ID,
+              seasonId: 13,
+              characters: [
+                {
+                  character_id: 1,
+                  character_tool_name: "ryu",
+                  league_info: {
+                    league_point: 24050,
+                    league_rank: 31,
+                    master_rating: 0,
+                    master_rating_ranking: 0,
+                  },
+                },
+              ],
+            },
+          }),
+        }),
+        env,
+      );
+      expect(snapOnlyRes.status).toBe(200);
+
+      const p13LpAfterSnap = await db
+        .prepare("SELECT my_lp_before, my_lp_after, lp_delta FROM matches WHERE replay_id = ?")
+        .bind("P13_LP_1")
+        .first<{ my_lp_before: number | null; my_lp_after: number | null; lp_delta: number | null }>();
+      expect(p13LpAfterSnap?.my_lp_before).toBe(24000);
+      expect(p13LpAfterSnap?.my_lp_after).toBe(24050);
+      expect(p13LpAfterSnap?.lp_delta).toBe(50);
     } finally {
       db.close();
     }
@@ -620,6 +663,176 @@ describe("Cloudflare Worker API", () => {
       expect(res500.status).toBe(500);
       const body500 = (await res500.json()) as { error: string };
       expect(body500.error).toBe("Internal server error");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("groups multi-character snapshot-only ingest within D1 query budget (20 chars)", async () => {
+    const { db, env } = createTestEnv();
+    try {
+      const characters = Array.from({ length: 20 }, (_, i) => ({
+        character_id: i + 1,
+        league_info: {
+          league_point: 35000,
+          league_rank: 36,
+          master_rating: 1500 + i,
+          master_rating_ranking: 0,
+        },
+      }));
+
+      db.queryCount = 0;
+      const res = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            playSnapshot: {
+              capturedAt: 1796001000,
+              cfnId: DEFAULT_CFN_ID,
+              seasonId: 14,
+              characters,
+            },
+          }),
+        }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { snapshotsInserted: number };
+      expect(body.snapshotsInserted).toBe(20);
+      // Grouped reads + 1 atomic batch write + count + phase load << 50 D1 query limit.
+      expect(db.queryCount).toBeLessThanOrEqual(10);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("loadPhases prefers bundled boundaries over stale D1 ends_at while keeping D1-only phases", async () => {
+    const { db } = createTestEnv();
+    try {
+      // Simulate stale Phase 13 with ends_at = NULL in D1 and a D1-only Phase 99.
+      await db
+        .prepare("UPDATE phases SET ends_at = NULL WHERE phase_id = 13")
+        .run();
+      await db
+        .prepare(
+          "INSERT INTO phases (phase_id, season, name, patch_version, starts_at, ends_at) VALUES (99, 9, 'Phase 99', '9.00', 2000000000, NULL)",
+        )
+        .run();
+
+      const loaded = await loadPhases(db);
+      const p13 = loaded.find((p) => p.phaseId === 13);
+      const p99 = loaded.find((p) => p.phaseId === 99);
+      expect(p13?.endsAt).toBe(1793491200);
+      expect(p99?.name).toBe("Phase 99");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("rejects oversized ingest batches (> 500 statements) before any write and rejects mismatched archive CFN", async () => {
+    const { db, env } = createTestEnv();
+    try {
+      const tooManyMatches = Array.from({ length: MAX_D1_BATCH_STATEMENTS + 1 }, (_, i) =>
+        makeRawMatch({
+          replayId: `TOO_MANY_${i}`,
+          uploadedAt: 1796000000 + i,
+        }),
+      );
+      const resOver = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ matches: tooManyMatches }),
+        }),
+        env,
+      );
+      expect(resOver.status).toBe(400);
+      const countRow = await db.prepare("SELECT COUNT(*) AS c FROM matches").first<{ c: number }>();
+      expect(countRow?.c).toBe(0);
+
+      const wrongCfnArchive = ArchiveMatchSchema.parse({
+        v: 1,
+        replay_id: "OTHER_CFN_1",
+        played_at: 1796000100,
+        phase_id: 14,
+        my_cfn_id: 999999999,
+        my_char_id: "ryu",
+        my_control_type: "classic",
+        my_side: 1,
+        result: 1,
+        rounds_won: 2,
+        rounds_lost: 0,
+        round_finishes: ["W:KO", "W:KO"],
+        rating_type: "MR",
+        my_mr_reported: 1500,
+        my_lp_reported: 33000,
+        my_rank_code: 36,
+        opp_cfn_id: 888888888,
+        opp_name: "Someone",
+        opp_char_id: "ken",
+        opp_control_type: "classic",
+        opp_mr: 1500,
+        opp_lp: 32000,
+        opp_rank_code: 36,
+        raw_source: "buckler-ext",
+        ingested_at: 1796000200,
+      });
+      const resWrongCfn = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ archiveMatches: [wrongCfnArchive] }),
+        }),
+        env,
+      );
+      expect(resWrongCfn.status).toBe(400);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("handleExportJsonl streams multiple keyset-paginated chunks without buffering full output", async () => {
+    const { db, env } = createTestEnv();
+    try {
+      const matches = Array.from({ length: 5 }, (_, i) =>
+        makeRawMatch({
+          replayId: `STREAM_${i}`,
+          uploadedAt: 1796000000 + i * 10,
+        }),
+      );
+      await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ matches }),
+        }),
+        env,
+      );
+
+      const stream = handleExportJsonl(
+        db,
+        new URL("https://sf6-stats.example.workers.dev/api/export.jsonl?type=matches"),
+        2,
+      );
+      const text = await new Response(stream).text();
+      const lines = text.trim().split("\n");
+      expect(lines).toHaveLength(5);
+      for (const line of lines) {
+        expect(() => ArchiveMatchSchema.parse(JSON.parse(line))).not.toThrow();
+      }
     } finally {
       db.close();
     }

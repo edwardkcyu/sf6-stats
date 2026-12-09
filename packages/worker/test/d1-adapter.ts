@@ -14,18 +14,31 @@ class SqliteD1PreparedStatement implements D1PreparedStatementLike {
   readonly query: string;
   readonly bindings: SQLQueryBindings[];
   private readonly db: Database;
+  private readonly onExecute: () => void;
 
-  constructor(db: Database, query: string, bindings: SQLQueryBindings[] = []) {
+  constructor(
+    db: Database,
+    query: string,
+    bindings: SQLQueryBindings[] = [],
+    onExecute: () => void = () => {},
+  ) {
     this.db = db;
     this.query = query;
     this.bindings = bindings;
+    this.onExecute = onExecute;
   }
 
   bind(...values: unknown[]): D1PreparedStatementLike {
-    return new SqliteD1PreparedStatement(this.db, this.query, values as SQLQueryBindings[]);
+    return new SqliteD1PreparedStatement(
+      this.db,
+      this.query,
+      values as SQLQueryBindings[],
+      this.onExecute,
+    );
   }
 
   async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+    this.onExecute();
     const row = this.db.query<Record<string, unknown>, SQLQueryBindings[]>(this.query).get(...this.bindings);
     if (!row) {
       return null;
@@ -37,6 +50,7 @@ class SqliteD1PreparedStatement implements D1PreparedStatementLike {
   }
 
   async all<T = Record<string, unknown>>(): Promise<D1ResultLike<T>> {
+    this.onExecute();
     const results = this.db
       .query<T, SQLQueryBindings[]>(this.query)
       .all(...this.bindings);
@@ -47,6 +61,7 @@ class SqliteD1PreparedStatement implements D1PreparedStatementLike {
   }
 
   async run(): Promise<D1ResultLike<Record<string, unknown>>> {
+    this.onExecute();
     this.db.query<unknown, SQLQueryBindings[]>(this.query).run(...this.bindings);
     return {
       results: [],
@@ -58,6 +73,7 @@ class SqliteD1PreparedStatement implements D1PreparedStatementLike {
 /** In-memory `bun:sqlite` adapter implementing `D1DatabaseLike` for Worker unit tests. */
 export class SqliteD1Adapter implements D1DatabaseLike {
   readonly db: Database;
+  queryCount = 0;
 
   constructor(db?: Database) {
     this.db = db ?? new Database(":memory:");
@@ -65,12 +81,15 @@ export class SqliteD1Adapter implements D1DatabaseLike {
   }
 
   prepare(query: string): D1PreparedStatementLike {
-    return new SqliteD1PreparedStatement(this.db, query);
+    return new SqliteD1PreparedStatement(this.db, query, [], () => {
+      this.queryCount += 1;
+    });
   }
 
   async batch<T = Record<string, unknown>>(
     statements: readonly D1PreparedStatementLike[],
   ): Promise<Array<D1ResultLike<T>>> {
+    this.queryCount += 1;
     const tx = this.db.transaction(() => {
       const results: Array<D1ResultLike<T>> = [];
       for (const stmt of statements) {

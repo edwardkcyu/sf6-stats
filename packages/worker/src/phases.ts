@@ -26,10 +26,6 @@ export async function loadPhases(db: D1DatabaseLike): Promise<PhaseDefinition[]>
     .all<PhaseRow>();
 
   const byId = new Map<number, PhaseDefinition>();
-  for (const phase of DEFAULT_PHASES) {
-    byId.set(phase.phaseId, phase);
-  }
-
   for (const row of result.results) {
     byId.set(row.phase_id, {
       phaseId: row.phase_id,
@@ -41,6 +37,11 @@ export async function loadPhases(db: D1DatabaseLike): Promise<PhaseDefinition[]>
       startsAtIso: new Date(row.starts_at * 1000).toISOString(),
       endsAtIso: row.ends_at !== null ? new Date(row.ends_at * 1000).toISOString() : null,
     });
+  }
+
+  // Bundled phase boundaries take precedence over stale D1 rows (e.g. newly closed ends_at).
+  for (const phase of DEFAULT_PHASES) {
+    byId.set(phase.phaseId, phase);
   }
 
   return Array.from(byId.values()).sort((a, b) => a.phaseId - b.phaseId);
