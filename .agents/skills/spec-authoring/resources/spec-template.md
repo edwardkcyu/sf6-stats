@@ -6,9 +6,9 @@
 
 <!--
 Template guidance (remove this comment block before merging):
-- Valid Spec Status badges: 📝 Draft | ⬜ Not Started | 🚧 In Progress | 👀 In Review | ✅ Done | ⏸️ Blocked | 🗄️ Superseded
-- Use 📝 Draft when the Implementation Progress Tracker has 0 PR rows.
-- Once PRs are scoped, set Spec Status to ⬜ Not Started (or 🚧 In Progress) and update Spec Progress to `0 / N PRs merged (...) · Last updated: YYYY-MM-DD`.
+- Valid Spec Status badges: 📝 Draft | ⬜ Not Started | 🚧 In Progress | ✅ Done | 🗄️ Superseded
+- Valid PR row Status badges: ⬜ Not Started | ✅ Done (marked ✅ Done directly inside the feature PR)
+- Once PRs are scoped, set Spec Status to ⬜ Not Started and update Spec Progress to `0 / N PRs merged (...) · Last updated: YYYY-MM-DD`.
 - Register this file in spec/README.md and validate with `./.agents/skills/spec-status/scripts/check-spec-status.sh`.
 -->
 

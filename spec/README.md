@@ -37,8 +37,8 @@ Notable PRs merged to `main` outside the numbered spec PR tables so AI agents ha
   - `> **Spec Progress**: <done> / <total> PRs merged (...) · Last updated: YYYY-MM-DD`
   - `> **Spec Index**: [spec/README.md](./README.md)`
 - **Required PR Tracker Table**: Every spec must include a `### Implementation Progress Tracker` section with a Markdown table (`| PR | ... | Status | Branch / PR | Notes |`).
-- **Canonical Document Badges**: `📝 Draft`, `⬜ Not Started`, `🚧 In Progress`, `👀 In Review`, `✅ Done`, `⏸️ Blocked`, `🗄️ Superseded`
-- **Canonical PR Row Badges**: `⬜ Not Started`, `🚧 In Progress`, `👀 In Review`, `✅ Done`, `⏸️ Blocked`
+- **Canonical Document Badges**: `📝 Draft`, `⬜ Not Started`, `🚧 In Progress` (partial PRs done), `✅ Done` (all PRs done), `🗄️ Superseded`
+- **Canonical PR Row Badges**: `⬜ Not Started`, `✅ Done` (marked `✅ Done` directly inside the feature PR itself — no PR number, merge SHA, or follow-up sync PR needed)
 - **Authoring & Verification**:
   - Author new specs using [`.agents/skills/spec-authoring/SKILL.md`](../.agents/skills/spec-authoring/SKILL.md).
   - Keep status synchronized using [`.agents/skills/spec-status/SKILL.md`](../.agents/skills/spec-status/SKILL.md).
