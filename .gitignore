@@ -14,8 +14,13 @@ dist/
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
 *cookies*.json
 *session*.json
+
+# Cloudflare Wrangler local state
+.wrangler/
 
 # Local Operational DB & Private Player Data (NEVER commit to Public Repo)
 data/sf6_stats.db

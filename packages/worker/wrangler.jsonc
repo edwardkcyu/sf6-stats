@@ -1,0 +1,29 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "sf6-stats",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sf6-stats",
+      // Replace with the UUID returned by `bunx wrangler d1 create sf6-stats` before remote deploy.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "TRACKED_CFN_ID": "1155748759",
+    "PRIMARY_CHAR_ID": "ryu"
+  }
+  // Secrets (never commit):
+  //   bunx wrangler secret put INGEST_TOKEN
+  // Optional comma-separated Chrome extension IDs to restrict CORS:
+  //   "ALLOWED_EXTENSION_IDS": "<32-char-extension-id>"
+}

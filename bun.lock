@@ -53,6 +53,13 @@
         "vite": "^6.2.0",
       },
     },
+    "packages/worker": {
+      "name": "@sf6-stats/worker",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sf6-stats/shared": "workspace:*",
+      },
+    },
   },
   "packages": {
     "@babel/code-frame": ["@babel/code-frame@7.29.17", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.17", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-IdlVpcDeoDATtN2cfmnVk0A4XJKhu7SlpGuSaiOFdko09YC1MD07WokWUSEdw5R2o4o8VObX2LzViQW6VXnzkA=="],
@@ -218,6 +225,8 @@
     "@sf6-stats/shared": ["@sf6-stats/shared@workspace:packages/shared"],
 
     "@sf6-stats/web": ["@sf6-stats/web@workspace:packages/web"],
+
+    "@sf6-stats/worker": ["@sf6-stats/worker@workspace:packages/worker"],
 
     "@swc/helpers": ["@swc/helpers@0.5.24", "", {}, "sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg=="],
 
