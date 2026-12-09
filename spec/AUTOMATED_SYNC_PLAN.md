@@ -258,7 +258,7 @@ CREATE INDEX IF NOT EXISTS idx_rating_snapshots_lookup
 ```
 
 - **Idempotency & Domain Invariants**: `replay_id PRIMARY KEY` preserves `INSERT OR IGNORE` deduplication, `phase_id` isolates MR deltas across 3-month Phase resets, and `rating_snapshots` preserves the 6-part Elo tail-match MR settlement gate.
-- **Staying Under Cloudflare Workers' 10 ms CPU Limit**: On `POST /api/ingest`, the Worker queries **only** the affected `(my_cfn_id, my_char_id, phase_id)` stream from D1 (typically a few hundred rows, < 2 ms CPU), runs the pure TypeScript `computeMatchRatings()` logic (extracted from [`packages/cli/src/engine/ratings.ts`](../packages/cli/src/engine/ratings.ts) into `@sf6-stats/shared` in PR A), and commits new rows plus all updated `my_mr_after`/`mr_delta` and `my_lp_after`/`lp_delta` settlements atomically via `env.DB.batch([...])`.
+- **Staying Under Cloudflare Workers' 10 ms CPU Limit**: On `POST /api/ingest`, the Worker queries **only** the affected `(my_cfn_id, my_char_id, phase_id)` stream from D1 for MR (typically a few hundred rows, < 2 ms CPU) — plus the immediately preceding LP match across any `phase_id` boundary for that `(my_cfn_id, my_char_id)` when LP matches are ingested (since LP is cumulative across phases) — runs the pure TypeScript `computeMatchRatings()` logic (extracted from [`packages/cli/src/engine/ratings.ts`](../packages/cli/src/engine/ratings.ts) into `@sf6-stats/shared` in PR A), and commits new rows plus all updated `my_mr_after`/`mr_delta` and `my_lp_after`/`lp_delta` settlements atomically via `env.DB.batch([...])`.
 
 ### B. Worker HTTP API Contract (5 Endpoints)
 
