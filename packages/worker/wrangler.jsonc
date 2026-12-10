@@ -13,8 +13,7 @@
     {
       "binding": "DB",
       "database_name": "sf6-stats",
-      // Replace with the UUID returned by `bunx wrangler d1 create sf6-stats` before remote deploy.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "94082239-bcf1-45bb-bb5a-431bdd154eb3",
       "migrations_dir": "migrations"
     }
   ],
