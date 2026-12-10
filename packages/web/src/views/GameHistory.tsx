@@ -1,10 +1,6 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { MATCH_RESULT } from "@sf6-stats/shared";
-import {
-  computePaginationMeta,
-  computeSetGroupClass,
-  formatSetOutcomeBadge,
-} from "../analytics/gameHistoryView";
+import { computePaginationMeta } from "../analytics/gameHistoryView";
 import {
   formatCharacterName,
   formatExpectedMrDeltaTooltip,
@@ -14,8 +10,8 @@ import {
   formatUnixDateTime,
 } from "../analytics/math";
 import type {
-  GameHistoryPage,
   GameHistoryPageSize,
+  GameHistoryPagination,
   GameHistoryQueryOptions,
   GameHistoryResultFilter,
   GameHistoryRow,
@@ -26,13 +22,13 @@ import type {
 
 export interface GameHistoryProps {
   summary: GameHistorySummary | null;
-  pageData: GameHistoryPage;
+  rows: readonly GameHistoryRow[];
+  pagination: GameHistoryPagination | null;
   options: GameHistoryQueryOptions;
   searchInput: string;
   loading: boolean;
-  dbReady: boolean;
-  summaryLoaded: boolean;
-  hasDbError?: boolean;
+  initialLoaded: boolean;
+  hasError?: boolean;
   onSearchInputChange: (next: string) => void;
   onResultFilterChange: (next: GameHistoryResultFilter) => void;
   onRecurringOnlyChange: (next: boolean) => void;
@@ -68,7 +64,6 @@ const COLUMNS: ReadonlyArray<ColumnDef> = [
   { id: "oppMr", label: "Rival MR", align: "right", sortKey: "oppMr" },
   { id: "myMrAfter", label: "MR Transition", align: "right", sortKey: "myMrAfter" },
   { id: "mrDelta", label: "Δ MR", align: "right", sortKey: "mrDelta" },
-  { id: "set", label: "FT2 Set", align: "left" },
   { id: "replay", label: "Replay", align: "right" },
 ];
 
@@ -160,13 +155,13 @@ function formatResultBadge(result: GameHistoryRow["result"]): {
 
 export function GameHistory({
   summary,
-  pageData,
+  rows,
+  pagination: serverPagination,
   options,
   searchInput,
   loading,
-  dbReady,
-  summaryLoaded,
-  hasDbError = false,
+  initialLoaded,
+  hasError = false,
   onSearchInputChange,
   onResultFilterChange,
   onRecurringOnlyChange,
@@ -196,11 +191,16 @@ export function GameHistory({
     };
   }, []);
 
-  const totalMatches = summary?.totalMatches ?? pageData.rows.length;
+  const totalMatches = serverPagination?.totalMatches ?? summary?.totalMatches ?? rows.length;
+  const activePage = serverPagination?.page ?? options.page;
+  const activePageSize = serverPagination?.pageSize ?? options.pageSize;
+
   const pagination = useMemo(
-    () => computePaginationMeta(totalMatches, options.page, options.pageSize, pageData.rows.length),
-    [totalMatches, options.page, options.pageSize, pageData.rows.length],
+    () => computePaginationMeta(totalMatches, activePage, activePageSize, rows.length),
+    [totalMatches, activePage, activePageSize, rows.length],
   );
+
+  const controlsDisabled = !initialLoaded && !hasError;
 
   const handleSortClick = (key: GameHistorySortKey, label: string) => {
     const nextDirection: SortDirection =
@@ -214,7 +214,7 @@ export function GameHistory({
   };
 
   const handlePageSelect = (nextPage: number) => {
-    if (nextPage === pagination.currentPage || !dbReady || loading) {
+    if (nextPage === pagination.currentPage || loading) {
       return;
     }
     onPageChange(nextPage);
@@ -248,19 +248,12 @@ export function GameHistory({
   };
 
   const handlePinRival = (cfnId: number, name: string) => {
-    if (!dbReady) {
-      return;
-    }
     onSelectRival(cfnId);
     setStatusMessage(`Filtered history to rival ${name || `CFN ${cfnId}`}`);
   };
 
-  const showSessionDividers = options.sortKey === "playedAt";
   const pinnedRival = summary?.pinnedRival ?? null;
-
-  const isInitialLoading =
-    (!summaryLoaded && pageData.rows.length === 0) ||
-    (!dbReady && pageData.rows.length === 0 && !hasDbError);
+  const isInitialLoading = !initialLoaded && rows.length === 0 && !hasError;
 
   return (
     <section ref={panelRef} aria-label="Game History" className="panel">
@@ -268,8 +261,7 @@ export function GameHistory({
         <div>
           <h2>Game History</h2>
           <p className="panel-subtitle">
-            Chronological match log with MR/LP transitions, FT2 set brackets, and rival H2H
-            drill-down.
+            Chronological match log with MR/LP transitions and rival H2H drill-down.
             {summary && (
               <>
                 {" "}
@@ -300,7 +292,7 @@ export function GameHistory({
             <input
               id={searchInputId}
               type="search"
-              disabled={!dbReady}
+              disabled={controlsDisabled}
               placeholder="Rival, CFN ID, char, replay…"
               value={searchInput}
               onChange={(e) => onSearchInputChange(e.target.value)}
@@ -312,7 +304,7 @@ export function GameHistory({
               <button
                 key={rf.value}
                 type="button"
-                disabled={!dbReady}
+                disabled={controlsDisabled}
                 className={options.resultFilter === rf.value ? "active" : ""}
                 aria-pressed={options.resultFilter === rf.value}
                 onClick={() => onResultFilterChange(rf.value)}
@@ -326,7 +318,7 @@ export function GameHistory({
             <input
               id={recurringId}
               type="checkbox"
-              disabled={!dbReady}
+              disabled={controlsDisabled}
               checked={options.recurringOnly}
               onChange={(e) => onRecurringOnlyChange(e.target.checked)}
             />
@@ -337,7 +329,7 @@ export function GameHistory({
             <label htmlFor={pageSizeId}>Rows</label>
             <select
               id={pageSizeId}
-              disabled={!dbReady}
+              disabled={controlsDisabled}
               value={String(options.pageSize)}
               onChange={(e) => {
                 const next = Number(e.target.value);
@@ -412,7 +404,6 @@ export function GameHistory({
           <button
             type="button"
             className="btn-secondary"
-            disabled={!dbReady}
             onClick={() => {
               onClearRival();
               setStatusMessage("Cleared rival filter");
@@ -429,13 +420,12 @@ export function GameHistory({
 
       {isInitialLoading ? (
         <div className="empty-state">Loading match history…</div>
-      ) : pageData.rows.length === 0 ? (
+      ) : rows.length === 0 ? (
         <div className="empty-state">
           <p>No matches found for the current filters or search query.</p>
           <button
             type="button"
             className="btn-secondary"
-            disabled={!dbReady}
             onClick={() => {
               onResetAll();
               setStatusMessage("Reset game history filters");
@@ -474,7 +464,7 @@ export function GameHistory({
                             type="button"
                             className="sort-button"
                             aria-description="Sortable"
-                            disabled={!dbReady}
+                            disabled={loading}
                             onClick={() => handleSortClick(col.sortKey!, col.label)}
                           >
                             <span>{col.label}</span>
@@ -489,19 +479,8 @@ export function GameHistory({
                 </tr>
               </thead>
               <tbody>
-                {pageData.rows.map((row, index) => {
-                  const prevRow = index > 0 ? pageData.rows[index - 1] : undefined;
-                  const showSessionDivider =
-                    showSessionDividers &&
-                    row.sessionId.length > 0 &&
-                    (prevRow === undefined || prevRow.sessionId !== row.sessionId);
-                  const sessionMeta = showSessionDivider
-                    ? pageData.sessions[row.sessionId]
-                    : undefined;
-
-                  const setGroupClass = computeSetGroupClass(pageData.rows, index, options.sortKey);
+                {rows.map((row) => {
                   const resultBadge = formatResultBadge(row.result);
-                  const setBadge = formatSetOutcomeBadge(row.setOutcome);
                   const finishesSummary = formatRoundFinishesSummary(row.roundFinishes);
                   const oppDisplayName = row.oppLatestName || `CFN ${row.oppCfnId}`;
                   const nameChanged =
@@ -509,109 +488,79 @@ export function GameHistory({
                   const isCopied = copiedReplayId === row.replayId;
 
                   return (
-                    <Fragment key={row.replayId}>
-                      {showSessionDivider && sessionMeta && (
-                        <tr className="session-divider-row">
-                          <td colSpan={9}>
-                            <div className="session-divider-content tabular-nums">
-                              <span>Session · {formatUnixDateTime(sessionMeta.startedAt)}</span>
-                              <span>
-                                {sessionMeta.games} {sessionMeta.games === 1 ? "game" : "games"} ·{" "}
-                                {sessionMeta.wins}W–{sessionMeta.losses}L
-                                {sessionMeta.draws > 0 ? `–${sessionMeta.draws}D` : ""} ·{" "}
-                                <span
-                                  className={
-                                    sessionMeta.netMr > 0
-                                      ? "tone-win"
-                                      : sessionMeta.netMr < 0
-                                        ? "tone-loss"
-                                        : "tone-muted"
-                                  }
-                                >
-                                  {formatSigned(sessionMeta.netMr)} MR
-                                </span>
-                              </span>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                      <tr className={setGroupClass || undefined}>
-                        <td className="tabular-nums">
-                          <time dateTime={new Date(row.playedAt * 1000).toISOString()}>
-                            {formatUnixDateTime(row.playedAt)}
-                          </time>
-                        </td>
-                        <td className="tabular-nums" title={finishesSummary || undefined}>
-                          <span className={resultBadge.className}>{resultBadge.label}</span>{" "}
-                          <span>
-                            {row.roundsWon}–{row.roundsLost}
-                          </span>
-                          {row.mySide !== null && (
-                            <span className="sub-stat"> · {row.mySide}P</span>
-                          )}
-                        </td>
-                        <th scope="row" className="opp-cell">
-                          <div className="rival-cell-top">
-                            <button
-                              type="button"
-                              className="rival-link-btn"
-                              disabled={!dbReady}
-                              onClick={() => handlePinRival(row.oppCfnId, oppDisplayName)}
-                              title={`Filter history vs ${oppDisplayName}`}
-                            >
-                              {oppDisplayName}
-                            </button>
-                            {(nameChanged || row.oppAliasCount > 1) && (
-                              <span
-                                className="alias-badge"
-                                title={
-                                  nameChanged
-                                    ? `Played as ${row.oppNameSnapshot} (${row.oppAliasCount} names)`
-                                    : `${row.oppAliasCount} known names`
-                                }
-                              >
-                                {nameChanged ? `was ${row.oppNameSnapshot}` : `${row.oppAliasCount} names`}
-                              </span>
-                            )}
-                          </div>
-                          <div className="rival-cell-sub tabular-nums">
-                            <span className="cfn-sub">CFN {row.oppCfnId}</span>
-                            {row.oppLifeGames >= 2 && (
-                              <span className="h2h-badge">
-                                H2H {row.oppLifeWins}W–{row.oppLifeLosses}L
-                                {row.oppLifeDraws > 0 ? `–${row.oppLifeDraws}D` : ""}
-                              </span>
-                            )}
-                          </div>
-                        </th>
-                        <td>
-                          <span>
-                            {formatCharacterName(row.myCharId)} vs{" "}
-                            {formatCharacterName(row.oppCharId)}
-                          </span>{" "}
-                          <span className={`control-pill control-${row.oppControlType}`}>
-                            {row.oppControlType}
-                          </span>
-                        </td>
-                        <td className="num-col tabular-nums">{formatRivalRating(row)}</td>
-                        <td className="num-col tabular-nums">{formatMrTransitionCell(row)}</td>
-                        <td className="num-col tabular-nums">{formatMrDeltaCell(row)}</td>
-                        <td className="tabular-nums">
-                          <span className="sub-stat">G{row.gameInSet}</span>{" "}
-                          <span className={`set-badge ${setBadge.tone}`}>{setBadge.label}</span>
-                        </td>
-                        <td className="num-col">
+                    <tr key={row.replayId}>
+                      <td className="tabular-nums">
+                        <time dateTime={new Date(row.playedAt * 1000).toISOString()}>
+                          {formatUnixDateTime(row.playedAt)}
+                        </time>
+                      </td>
+                      <td className="tabular-nums" title={finishesSummary || undefined}>
+                        <span className={resultBadge.className}>{resultBadge.label}</span>{" "}
+                        <span>
+                          {row.roundsWon}–{row.roundsLost}
+                        </span>
+                        {row.mySide !== null && (
+                          <span className="sub-stat"> · {row.mySide}P</span>
+                        )}
+                      </td>
+                      <th scope="row" className="opp-cell">
+                        <div className="rival-cell-top">
                           <button
                             type="button"
-                            className="replay-copy-btn tabular-nums"
-                            onClick={() => void handleCopyReplay(row.replayId)}
-                            aria-label={`Copy replay ID ${row.replayId}`}
+                            className="rival-link-btn"
+                            onClick={() => handlePinRival(row.oppCfnId, oppDisplayName)}
+                            title={`Filter history vs ${oppDisplayName}`}
                           >
-                            {isCopied ? "Copied" : row.replayId}
+                            {oppDisplayName}
                           </button>
-                        </td>
-                      </tr>
-                    </Fragment>
+                          {(nameChanged || row.oppAliasCount > 1) && (
+                            <span
+                              className="alias-badge"
+                              title={
+                                nameChanged
+                                  ? `Played as ${row.oppNameSnapshot} (${row.oppAliasCount} names)`
+                                  : `${row.oppAliasCount} known names`
+                              }
+                            >
+                              {nameChanged
+                                ? `was ${row.oppNameSnapshot}`
+                                : `${row.oppAliasCount} names`}
+                            </span>
+                          )}
+                        </div>
+                        <div className="rival-cell-sub tabular-nums">
+                          <span className="cfn-sub">CFN {row.oppCfnId}</span>
+                          {row.oppLifeGames >= 2 && (
+                            <span className="h2h-badge">
+                              H2H {row.oppLifeWins}W–{row.oppLifeLosses}L
+                              {row.oppLifeDraws > 0 ? `–${row.oppLifeDraws}D` : ""}
+                            </span>
+                          )}
+                        </div>
+                      </th>
+                      <td>
+                        <span>
+                          {formatCharacterName(row.myCharId)} vs{" "}
+                          {formatCharacterName(row.oppCharId)}
+                        </span>{" "}
+                        <span className={`control-pill control-${row.oppControlType}`}>
+                          {row.oppControlType}
+                        </span>
+                      </td>
+                      <td className="num-col tabular-nums">{formatRivalRating(row)}</td>
+                      <td className="num-col tabular-nums">{formatMrTransitionCell(row)}</td>
+                      <td className="num-col tabular-nums">{formatMrDeltaCell(row)}</td>
+                      <td className="num-col">
+                        <button
+                          type="button"
+                          className="replay-copy-btn tabular-nums"
+                          onClick={() => void handleCopyReplay(row.replayId)}
+                          aria-label={`Copy replay ID ${row.replayId}`}
+                        >
+                          {isCopied ? "Copied" : row.replayId}
+                        </button>
+                      </td>
+                    </tr>
                   );
                 })}
               </tbody>
@@ -629,7 +578,7 @@ export function GameHistory({
               <button
                 type="button"
                 className="btn-secondary"
-                disabled={!dbReady || loading || !pagination.hasPrev}
+                disabled={loading || !pagination.hasPrev}
                 onClick={() => handlePageSelect(1)}
               >
                 First
@@ -637,7 +586,7 @@ export function GameHistory({
               <button
                 type="button"
                 className="btn-secondary"
-                disabled={!dbReady || loading || !pagination.hasPrev}
+                disabled={loading || !pagination.hasPrev}
                 onClick={() => handlePageSelect(pagination.currentPage - 1)}
               >
                 Prev
@@ -645,7 +594,7 @@ export function GameHistory({
               <button
                 type="button"
                 className="btn-secondary"
-                disabled={!dbReady || loading || !pagination.hasNext}
+                disabled={loading || !pagination.hasNext}
                 onClick={() => handlePageSelect(pagination.currentPage + 1)}
               >
                 Next
@@ -653,7 +602,7 @@ export function GameHistory({
               <button
                 type="button"
                 className="btn-secondary"
-                disabled={!dbReady || loading || !pagination.hasNext}
+                disabled={loading || !pagination.hasNext}
                 onClick={() => handlePageSelect(pagination.totalPages)}
               >
                 Last

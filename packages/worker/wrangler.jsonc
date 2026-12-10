@@ -3,14 +3,12 @@
   "name": "sf6-stats",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  // Workers Static Assets (`../web/dist`) is enabled in PR C once `@duckdb/duckdb-wasm`
-  // (34–39 MiB WASM bundles exceeding Cloudflare's 25 MiB per-file limit) is removed.
-  // "assets": {
-  //   "directory": "../web/dist",
-  //   "binding": "ASSETS",
-  //   "not_found_handling": "single-page-application",
-  //   "run_worker_first": ["/api/*"]
-  // },
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
   "d1_databases": [
     {
       "binding": "DB",

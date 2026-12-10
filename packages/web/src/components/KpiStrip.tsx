@@ -1,11 +1,11 @@
 import { getRankLabel } from "@sf6-stats/shared";
 import { formatPct, formatSigned, formatUnixDateTime, getNextMilestone } from "../analytics/math";
-import type { OverviewKpis, SummaryLatestProfileRating } from "../types";
+import type { LatestProfileRating, OverviewKpis } from "../types";
 
 export interface KpiStripProps {
   kpis: OverviewKpis | null;
   loading?: boolean;
-  latestProfileMr?: SummaryLatestProfileRating | null;
+  latestProfileMr?: LatestProfileRating | null;
 }
 
 export function KpiStrip({ kpis, loading = false, latestProfileMr = null }: KpiStripProps) {
@@ -26,6 +26,14 @@ export function KpiStrip({ kpis, loading = false, latestProfileMr = null }: KpiS
     latestProfileMr !== null &&
     !latestProfileMr.linkedToLatestMatch &&
     latestProfileMr.masterRating !== kpis?.currentMr;
+
+  const mrSpread =
+    kpis?.peakMr !== null &&
+    kpis?.peakMr !== undefined &&
+    kpis?.lowMr !== null &&
+    kpis?.lowMr !== undefined
+      ? kpis.peakMr - kpis.lowMr
+      : null;
 
   return (
     <section aria-label="Key Performance Indicators" className="kpi-grid">
@@ -58,12 +66,29 @@ export function KpiStrip({ kpis, loading = false, latestProfileMr = null }: KpiS
       </article>
 
       <article className="kpi-card">
-        <div className="kpi-label">Peak &amp; Net MR</div>
+        <div className="kpi-label">Net MR</div>
         <div className={`kpi-value tabular-nums ${netMrTone}`}>
           {kpis ? `${formatSigned(kpis.netMr)} MR` : loading ? "…" : "—"}
         </div>
         <div className="kpi-sub tabular-nums">
-          Peak {kpis?.peakMr ?? "—"} · Low {kpis?.lowMr ?? "—"}
+          {kpis?.startingMr !== null && kpis?.startingMr !== undefined
+            ? `Start ${kpis.startingMr} → ${kpis.currentMr ?? "—"}`
+            : "Phase net change"}
+        </div>
+      </article>
+
+      <article className="kpi-card">
+        <div className="kpi-label">Peak &amp; Low MR</div>
+        <div className="kpi-value tabular-nums">
+          {kpis?.peakMr !== null && kpis?.peakMr !== undefined
+            ? `${kpis.peakMr} MR`
+            : loading
+              ? "…"
+              : "—"}
+        </div>
+        <div className="kpi-sub tabular-nums">
+          Low {kpis?.lowMr ?? "—"}
+          {mrSpread !== null ? ` · Spread ${mrSpread} MR` : ""}
         </div>
       </article>
 
@@ -76,18 +101,6 @@ export function KpiStrip({ kpis, loading = false, latestProfileMr = null }: KpiS
           {kpis
             ? `${kpis.wins}W–${kpis.losses}L${kpis.draws > 0 ? `–${kpis.draws}D` : ""} (${kpis.matches} games)`
             : "Waiting for data"}
-        </div>
-      </article>
-
-      <article className="kpi-card">
-        <div className="kpi-label">FT2 Completed Sets</div>
-        <div className="kpi-value tabular-nums">
-          {kpis ? formatPct(kpis.setWinRatePct) : loading ? "…" : "—"}
-        </div>
-        <div className="kpi-sub tabular-nums">
-          {kpis
-            ? `${kpis.setsWon}W–${Math.max(0, kpis.completedSets - kpis.setsWon)}L (${kpis.completedSets} sets)`
-            : "Best-of-3 sets"}
         </div>
       </article>
     </section>
