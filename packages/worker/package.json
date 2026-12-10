@@ -1,0 +1,17 @@
+{
+  "name": "@sf6-stats/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bunx wrangler dev",
+    "deploy": "bunx wrangler deploy",
+    "migrate:local": "bunx wrangler d1 migrations apply sf6-stats --local",
+    "migrate:remote": "bunx wrangler d1 migrations apply sf6-stats --remote",
+    "backfill": "bun run src/scripts/backfill.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@sf6-stats/shared": "workspace:*"
+  }
+}

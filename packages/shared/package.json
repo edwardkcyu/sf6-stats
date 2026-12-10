@@ -5,8 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./phases": "./src/phases.ts",
     "./constants": "./src/constants.ts",
-    "./elo": "./src/elo.ts"
+    "./elo": "./src/elo.ts",
+    "./ratings": "./src/ratings.ts",
+    "./normalize": "./src/normalize.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

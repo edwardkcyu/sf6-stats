@@ -1,0 +1,174 @@
+import { NormalizationError } from "@sf6-stats/shared";
+import { evaluateCors, verifyBearerAuth } from "./auth";
+import { resolveWorkerConfig, type ExecutionContextLike, type WorkerEnv } from "./env";
+import { IngestValidationError, ingestIntoD1, readJsonBodyWithLimit } from "./ingest";
+import { loadPhases } from "./phases";
+import {
+  QueryParamError,
+  handleExportJsonl,
+  handleHealth,
+  handleHistory,
+  handleKnownReplays,
+  handleTrajectory,
+} from "./queries";
+
+const AUTH_API_PATHS = new Set(["/api/known-replays", "/api/ingest", "/api/export.jsonl"]);
+
+function jsonResponse(
+  body: unknown,
+  status: number,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+      ...extraHeaders,
+    },
+  });
+}
+
+function methodNotAllowed(allowed: string, corsHeaders: Record<string, string>): Response {
+  return jsonResponse({ error: "Method not allowed" }, 405, {
+    ...corsHeaders,
+    Allow: allowed,
+  });
+}
+
+/** Main Cloudflare Worker HTTP request handler (API routes + Static Assets fallback). */
+export async function handleWorkerRequest(
+  request: Request,
+  env: WorkerEnv,
+  _ctx?: ExecutionContextLike,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+  const method = request.method.toUpperCase();
+
+  if (!pathname.startsWith("/api/")) {
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
+    return jsonResponse({ error: "Not found" }, 404);
+  }
+
+  const isAuthEndpoint = AUTH_API_PATHS.has(pathname);
+  const cors = evaluateCors(request, env, isAuthEndpoint);
+  if (!cors.allowed) {
+    return jsonResponse({ error: "Origin not allowed" }, 403);
+  }
+
+  if (method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...cors.headers,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  const config = resolveWorkerConfig(env);
+
+  try {
+    if (pathname === "/api/health") {
+      if (method !== "GET") {
+        return methodNotAllowed("GET, OPTIONS", cors.headers);
+      }
+      const health = await handleHealth(env.DB, config);
+      return jsonResponse(health, 200, cors.headers);
+    }
+
+    if (pathname === "/api/trajectory") {
+      if (method !== "GET") {
+        return methodNotAllowed("GET, OPTIONS", cors.headers);
+      }
+      const trajectory = await handleTrajectory(env.DB, url, config);
+      return jsonResponse(trajectory, 200, cors.headers);
+    }
+
+    if (pathname === "/api/history") {
+      if (method !== "GET") {
+        return methodNotAllowed("GET, OPTIONS", cors.headers);
+      }
+      const history = await handleHistory(env.DB, url, config);
+      return jsonResponse(history, 200, cors.headers);
+    }
+
+    if (pathname === "/api/known-replays") {
+      if (method !== "GET") {
+        return methodNotAllowed("GET, OPTIONS", cors.headers);
+      }
+      const auth = verifyBearerAuth(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ error: auth.error }, auth.status, cors.headers);
+      }
+      const known = await handleKnownReplays(env.DB, url);
+      return jsonResponse(known, 200, cors.headers);
+    }
+
+    if (pathname === "/api/ingest") {
+      if (method !== "POST") {
+        return methodNotAllowed("POST, OPTIONS", cors.headers);
+      }
+      const auth = verifyBearerAuth(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ error: auth.error }, auth.status, cors.headers);
+      }
+
+      const bodyResult = await readJsonBodyWithLimit(request);
+      if (!bodyResult.ok) {
+        return jsonResponse({ error: bodyResult.error }, bodyResult.status, cors.headers);
+      }
+
+      const phases = await loadPhases(env.DB);
+      const result = await ingestIntoD1(env.DB, bodyResult.value, {
+        phases,
+        trackedCfnId: config.trackedCfnId,
+        primaryCharId: config.primaryCharId,
+      });
+      return jsonResponse(result, 200, cors.headers);
+    }
+
+    if (pathname === "/api/export.jsonl") {
+      if (method !== "GET") {
+        return methodNotAllowed("GET, OPTIONS", cors.headers);
+      }
+      const auth = verifyBearerAuth(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ error: auth.error }, auth.status, cors.headers);
+      }
+      const stream = handleExportJsonl(env.DB, url);
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+          ...cors.headers,
+        },
+      });
+    }
+
+    return jsonResponse({ error: "Not found" }, 404, cors.headers);
+  } catch (error) {
+    if (error instanceof QueryParamError) {
+      return jsonResponse({ error: error.message }, 400, cors.headers);
+    }
+    if (error instanceof IngestValidationError) {
+      return jsonResponse({ error: error.message, details: error.details }, 400, cors.headers);
+    }
+    if (error instanceof NormalizationError) {
+      return jsonResponse({ error: error.message, code: error.code }, 400, cors.headers);
+    }
+    console.error("Unhandled worker error:", error);
+    return jsonResponse({ error: "Internal server error" }, 500, cors.headers);
+  }
+}
+
+export default {
+  fetch: handleWorkerRequest,
+};
