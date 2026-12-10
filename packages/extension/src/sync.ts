@@ -395,20 +395,15 @@ export async function fetchBucklerPlaySnapshot(
   }
 }
 
-const MAX_BUCKLER_REDIRECTS = 2;
-
-async function fetchBucklerWithRedirectCheck(
+async function probeManualRedirectAsAuthError(
   url: string,
   acceptHeader: string,
   label: string,
-  options: { fetchImpl?: typeof fetch; timeoutMs?: number },
-): Promise<Response> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 15_000;
-  let currentUrl = url;
-
-  for (let hop = 0; hop <= MAX_BUCKLER_REDIRECTS; hop += 1) {
-    const res = await fetchImpl(currentUrl, {
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<BucklerAuthError | null> {
+  try {
+    const probe = await fetchImpl(url, {
       method: "GET",
       credentials: "include",
       redirect: "manual",
@@ -418,63 +413,111 @@ async function fetchBucklerWithRedirectCheck(
       signal: AbortSignal.timeout(timeoutMs),
     });
 
-    if (res.type === "opaqueredirect") {
-      throw new BucklerAuthError(
+    if (probe.type === "opaqueredirect") {
+      return new BucklerAuthError(
         `Buckler redirected while fetching ${label} (Capcom ID login session may have expired).`,
       );
     }
 
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get("location")?.trim() ?? "";
+    if (probe.status >= 300 && probe.status < 400) {
+      const location = probe.headers.get("location")?.trim() ?? "";
       if (!location) {
-        throw new BucklerAuthError(
-          `Buckler returned redirect HTTP ${res.status} without Location while fetching ${label}.`,
-          { statusCode: res.status },
+        return new BucklerAuthError(
+          `Buckler returned redirect HTTP ${probe.status} without Location while fetching ${label}.`,
+          { statusCode: probe.status },
         );
       }
-      let resolvedUrl: string;
+      let resolvedUrl = location;
       try {
-        resolvedUrl = new URL(location, currentUrl).toString();
+        resolvedUrl = new URL(location, url).toString();
       } catch {
-        throw new BucklerAuthError(
-          `Buckler returned invalid redirect Location (${location}) while fetching ${label}.`,
-          { statusCode: res.status, redirectedUrl: location },
-        );
+        // Keep raw location for error reporting.
       }
       if (isBucklerLoginRedirectUrl(resolvedUrl) || !isBucklerUrl(resolvedUrl)) {
-        throw new BucklerAuthError(
+        return new BucklerAuthError(
           `Buckler redirected to login (${resolvedUrl}) while fetching ${label}.`,
-          { statusCode: res.status, redirectedUrl: resolvedUrl },
+          { statusCode: probe.status, redirectedUrl: resolvedUrl },
         );
       }
-      currentUrl = resolvedUrl;
-      continue;
     }
+  } catch {
+    // Probe failed too — treat as genuine network failure, not auth expiry.
+  }
+  return null;
+}
 
-    if (res.status === 401 || res.status === 403) {
-      throw new BucklerAuthError(
-        `Buckler returned HTTP ${res.status} while fetching ${label} (Capcom ID login session may have expired).`,
-        { statusCode: res.status },
+async function fetchBucklerWithRedirectCheck(
+  url: string,
+  acceptHeader: string,
+  label: string,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number },
+): Promise<Response> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 15_000;
+
+  let res: Response;
+  try {
+    res = await fetchImpl(url, {
+      method: "GET",
+      credentials: "include",
+      redirect: "follow",
+      headers: {
+        Accept: acceptHeader,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      const authErr = await probeManualRedirectAsAuthError(
+        url,
+        acceptHeader,
+        label,
+        fetchImpl,
+        timeoutMs,
       );
+      if (authErr) {
+        throw authErr;
+      }
     }
-
-    if (res.url && isBucklerLoginRedirectUrl(res.url)) {
-      throw new BucklerAuthError(
-        `Buckler redirected to login (${res.url}) while fetching ${label}.`,
-        { redirectedUrl: res.url },
-      );
-    }
-
-    if (!res.ok) {
-      throw new Error(`Buckler returned HTTP ${res.status} while fetching ${label}`);
-    }
-
-    return res;
+    throw error;
   }
 
-  throw new BucklerAuthError(
-    `Buckler exceeded redirect limit while fetching ${label} (Capcom ID login session may have expired).`,
-  );
+  if (res.type === "opaqueredirect") {
+    throw new BucklerAuthError(
+      `Buckler redirected while fetching ${label} (Capcom ID login session may have expired).`,
+    );
+  }
+
+  if (res.status >= 300 && res.status < 400) {
+    const location = res.headers.get("location")?.trim() ?? "";
+    const resolvedUrl = location ? new URL(location, url).toString() : "";
+    if (!resolvedUrl || isBucklerLoginRedirectUrl(resolvedUrl) || !isBucklerUrl(resolvedUrl)) {
+      throw new BucklerAuthError(
+        `Buckler redirected to login (${resolvedUrl || "unknown"}) while fetching ${label}.`,
+        { statusCode: res.status, ...(resolvedUrl ? { redirectedUrl: resolvedUrl } : {}) },
+      );
+    }
+  }
+
+  if (res.status === 401 || res.status === 403) {
+    throw new BucklerAuthError(
+      `Buckler returned HTTP ${res.status} while fetching ${label} (Capcom ID login session may have expired).`,
+      { statusCode: res.status },
+    );
+  }
+
+  if (res.url && isBucklerLoginRedirectUrl(res.url)) {
+    throw new BucklerAuthError(
+      `Buckler redirected to login (${res.url}) while fetching ${label}.`,
+      { redirectedUrl: res.url },
+    );
+  }
+
+  if (!res.ok) {
+    throw new Error(`Buckler returned HTTP ${res.status} while fetching ${label}`);
+  }
+
+  return res;
 }
 
 /**

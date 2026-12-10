@@ -81,6 +81,7 @@ export const DEFAULT_AUTO_SYNC_STATE: AutoSyncState = {
   pendingAuthRetry: false,
   pendingDeliveryMode: null,
   pendingDeliveryRetry: false,
+  pendingAuthTrigger: null,
 };
 
 interface StoredTokenBinding {
@@ -471,6 +472,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
   async function runSync(
     deliveryMode: "auto" | "download",
     trigger: SyncTrigger = "popup",
+    prefetchedConfig?: { settings: ExtensionSettings; ingestToken: string },
   ): Promise<BackgroundResponse> {
     if (activeSyncLock) {
       return {
@@ -490,7 +492,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     }
 
     activeSyncLock = true;
-    const { settings, ingestToken } = await loadSettingsAndToken();
+    const { settings, ingestToken } = prefetchedConfig ?? (await loadSettingsAndToken());
     const startedAt = now();
 
     await saveProgress({
@@ -603,7 +605,8 @@ export function createExtensionController(deps: WorkerControllerDeps) {
       if (
         preDeliveryAuto.authRequired ||
         preDeliveryAuto.pendingAuthRetry ||
-        preDeliveryAuto.pendingDeliveryMode !== null
+        preDeliveryAuto.pendingDeliveryMode !== null ||
+        preDeliveryAuto.pendingAuthTrigger !== null
       ) {
         await saveAutoSyncState({
           ...preDeliveryAuto,
@@ -611,6 +614,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
           authRequiredAt: null,
           pendingAuthRetry: false,
           pendingDeliveryMode: null,
+          pendingAuthTrigger: null,
         });
         await clearAuthNotification();
       }
@@ -647,12 +651,14 @@ export function createExtensionController(deps: WorkerControllerDeps) {
         const prevAuto = await loadAutoSyncState();
         await saveAutoSyncState({
           ...prevAuto,
-          ...(deliveryMode === "auto" ? { lastSuccessSyncAt: completedAt } : {}),
+          ...(deliveryMode === "auto"
+            ? { lastSuccessSyncAt: startedAt, pendingDeliveryRetry: false }
+            : {}),
           authRequired: false,
           authRequiredAt: null,
           pendingAuthRetry: false,
           pendingDeliveryMode: null,
-          pendingDeliveryRetry: false,
+          pendingAuthTrigger: null,
         });
         await clearAuthNotification();
         await setBadge("0", "#64748b");
@@ -712,12 +718,13 @@ export function createExtensionController(deps: WorkerControllerDeps) {
           const prevAuto = await loadAutoSyncState();
           await saveAutoSyncState({
             ...prevAuto,
-            ...(delivery.delivery === "server" ? { lastSuccessSyncAt: completedAt } : {}),
+            ...(delivery.delivery === "server" ? { lastSuccessSyncAt: startedAt } : {}),
             authRequired: false,
             authRequiredAt: null,
             pendingAuthRetry: false,
             pendingDeliveryMode: null,
-            pendingDeliveryRetry: false,
+            pendingAuthTrigger: null,
+            ...(deliveryMode === "auto" ? { pendingDeliveryRetry: false } : {}),
           });
           await clearAuthNotification();
 
@@ -775,6 +782,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
           authRequiredAt: completedAt,
           pendingAuthRetry: true,
           pendingDeliveryMode: deliveryMode,
+          pendingAuthTrigger: trigger,
         });
         await setBadge("AUTH", "#d97706");
         if (
@@ -843,7 +851,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
       return { ran: false, reason: "server_unreachable" };
     }
 
-    const response = await runSync("auto", trigger);
+    const response = await runSync("auto", trigger, { settings, ingestToken });
     return { ran: true, response };
   }
 
@@ -908,7 +916,39 @@ export function createExtensionController(deps: WorkerControllerDeps) {
       const autoState = await loadAutoSyncState();
       const progress = await loadProgress();
       if (autoState.pendingAuthRetry && progress.state === "idle" && !activeSyncLock) {
-        return runSync(autoState.pendingDeliveryMode ?? "auto", "reauth");
+        const { settings, ingestToken } = await loadSettingsAndToken();
+        const resumeTrigger = autoState.pendingAuthTrigger ?? "reauth";
+        const resumeMode = autoState.pendingDeliveryMode ?? "auto";
+
+        if (resumeTrigger === "alarm" || resumeTrigger === "startup") {
+          if (!settings.autoSyncEnabled) {
+            await saveAutoSyncState({
+              ...autoState,
+              pendingAuthRetry: false,
+              pendingDeliveryMode: null,
+              pendingAuthTrigger: null,
+            });
+            return {
+              ok: true,
+              status: await buildStatusSnapshot(),
+            };
+          }
+          if (isRemoteHttpsServerUrl(settings.serverUrl) && ingestToken.length === 0) {
+            return {
+              ok: true,
+              status: await buildStatusSnapshot(),
+            };
+          }
+          const health = await fetchIngestServerHealth(settings.serverUrl, fetchImpl);
+          if (!health.reachable) {
+            return {
+              ok: true,
+              status: await buildStatusSnapshot(),
+            };
+          }
+        }
+
+        return runSync(resumeMode, resumeTrigger, { settings, ingestToken });
       }
       return {
         ok: true,
@@ -923,7 +963,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     message: unknown,
     sender: ChromeMessageSender,
   ): Promise<ExternalBackgroundResponse> {
-    const settings = await loadSettings();
+    const { settings, ingestToken } = await loadSettingsAndToken();
     if (!isAllowedExternalSender(sender, settings)) {
       return { ok: false, error: "Unauthorized origin" };
     }
@@ -947,7 +987,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     }
 
     if (req.type === "START_SYNC") {
-      const result = await runSync("auto", "external");
+      const result = await runSync("auto", "external", { settings, ingestToken });
       const externalStatus = result.status ? buildExternalStatus(result.status) : undefined;
       if (result.ok) {
         return {

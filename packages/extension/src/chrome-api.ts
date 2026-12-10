@@ -20,6 +20,7 @@ export interface AutoSyncState {
   pendingAuthRetry: boolean;
   pendingDeliveryMode?: "auto" | "download" | null;
   pendingDeliveryRetry?: boolean;
+  pendingAuthTrigger?: SyncTrigger | null;
 }
 
 /** Origin of a sync invocation for diagnostics and fallback policy. */

@@ -641,21 +641,64 @@ describe("MV3 service worker controller", () => {
     expect(finalStatus.lastSync?.trigger).toBe("command");
   });
 
-  test("classifies opaqueredirect and 302 login redirects as AUTH while keeping network TypeError as ERR", async () => {
-    // 1. opaqueredirect on HTML -> AUTH
-    const mockOpaque = createMockChromeApi();
-    const ctrlOpaque = createExtensionController({
-      api: mockOpaque.api,
+  test("follows benign same-origin Buckler redirects, probes TypeError cross-origin redirects as AUTH, and keeps network outages as ERR", async () => {
+    // 1. Benign same-origin redirect followed via redirect: "follow" -> succeeds
+    const mockFollow = createMockChromeApi();
+    const seenRedirects: Array<RequestRedirect | undefined> = [];
+    const ctrlFollow = createExtensionController({
+      api: mockFollow.api,
       now: () => 1_700_000_000_000,
       sleep: async () => undefined,
-      fetchImpl: (async () => ({ type: "opaqueredirect", status: 0 }) as unknown as Response) as unknown as typeof fetch,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("streetfighter.com")) {
+          seenRedirects.push(init?.redirect);
+        }
+        if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
+          const res = new Response(makeBattlelogHtml("b-follow", [makeRawMatch("R_F1", 100, 1600)], 1), {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+          Object.defineProperty(res, "url", {
+            value: "https://www.streetfighter.com/6/buckler/en/profile/1155748759/battlelog/rank/",
+          });
+          return res;
+        }
+        if (url.includes("/play.json")) {
+          return new Response(
+            JSON.stringify({ pageProps: { play: { character_league_infos: [] } } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ status: "ok", replayIds: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
     });
-    const opaqueRes = await ctrlOpaque.runSync("auto", "popup");
-    expect(opaqueRes.ok).toBe(false);
-    expect(opaqueRes.status?.autoSync.authRequired).toBe(true);
-    expect(mockOpaque.badgeHistory.some((b) => b.text === "AUTH")).toBe(true);
+    const followRes = await ctrlFollow.runSync("auto", "popup");
+    expect(followRes.ok).toBe(true);
+    expect(seenRedirects.every((r) => r === "follow")).toBe(true);
 
-    // 2. 302 Location: https://cid.capcom.com/login on /play.json -> AUTH
+    // 2. Cross-origin Capcom ID redirect: follow throws TypeError, manual probe returns opaqueredirect -> AUTH
+    const mockProbe = createMockChromeApi();
+    const ctrlProbe = createExtensionController({
+      api: mockProbe.api,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        if (init?.redirect === "manual") {
+          return { type: "opaqueredirect", status: 0 } as unknown as Response;
+        }
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch,
+    });
+    const probeRes = await ctrlProbe.runSync("auto", "popup");
+    expect(probeRes.ok).toBe(false);
+    expect(probeRes.status?.autoSync.authRequired).toBe(true);
+    expect(mockProbe.badgeHistory.some((b) => b.text === "AUTH")).toBe(true);
+
+    // 3. 302 Location: https://cid.capcom.com/login on /play.json -> AUTH
     const mockRedirect = createMockChromeApi();
     const ctrlRedirect = createExtensionController({
       api: mockRedirect.api,
@@ -686,7 +729,7 @@ describe("MV3 service worker controller", () => {
     expect(redirRes.status?.autoSync.authRequired).toBe(true);
     expect(mockRedirect.badgeHistory.some((b) => b.text === "AUTH")).toBe(true);
 
-    // 3. Network TypeError("Failed to fetch") -> ERR (not AUTH)
+    // 4. Genuine network outage: both follow and manual probe throw TypeError -> ERR (not AUTH)
     const mockNet = createMockChromeApi();
     const ctrlNet = createExtensionController({
       api: mockNet.api,
@@ -952,5 +995,137 @@ describe("MV3 service worker controller", () => {
     expect(dlResumed.status?.lastSync?.delivery).toBe("download");
     expect(mockDl.downloads).toHaveLength(1);
     expect(ingestPosts).toBe(0);
+  });
+
+  test("preserves pendingDeliveryRetry across explicit downloads, runs due check on exact 24h boundary, and respects autoSyncEnabled=false on re-auth", async () => {
+    // 1. Explicit download preserves pendingDeliveryRetry
+    const mock = createMockChromeApi();
+    let workerStatus = 503;
+    let clock = 1_700_000_000_000;
+    const controller = createExtensionController({
+      api: mock.api,
+      now: () => clock,
+      sleep: async () => undefined,
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
+          // Simulate 5-second sync duration
+          clock += 5_000;
+          return new Response(makeBattlelogHtml("b-exact", [makeRawMatch("R_EX", 100, 1600)], 1), {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        if (url.includes("/play.json")) {
+          return new Response(
+            JSON.stringify({ pageProps: { play: { character_league_infos: [] } } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/health")) {
+          return new Response(JSON.stringify({ status: "ok", knownMatchesCount: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("/known-replays")) {
+          return new Response(JSON.stringify({ replayIds: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("/ingest")) {
+          if (workerStatus !== 200) {
+            return new Response(JSON.stringify({ error: "Unavailable" }), {
+              status: workerStatus,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(JSON.stringify({ status: "ok", insertedCount: 1, totalMatches: 1 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+
+    await controller.handleInternalMessage({
+      type: "SAVE_SETTINGS",
+      settings: { serverUrl: "https://sf6-stats.edwardkcyu.workers.dev" },
+      ingestToken: "tok_exact",
+    });
+
+    // Auto sync fails with 503 -> sets pendingDeliveryRetry
+    await controller.runSync("auto", "popup");
+    // Explicit download succeeds -> must preserve pendingDeliveryRetry: true
+    const dlRes = await controller.runSync("download", "popup");
+    expect(dlRes.ok).toBe(true);
+    expect(dlRes.status?.autoSync.pendingDeliveryRetry).toBe(true);
+
+    // Worker recovers -> heartbeat retries and succeeds, recording startedAt as lastSuccessSyncAt
+    workerStatus = 200;
+    const tick0 = clock;
+    const retryRes = await controller.handleHeartbeatCheck("alarm");
+    expect(retryRes.ran).toBe(true);
+    expect(retryRes.response?.ok).toBe(true);
+    expect(retryRes.response?.status?.autoSync.pendingDeliveryRetry).toBe(false);
+    expect(retryRes.response?.status?.autoSync.lastSuccessSyncAt).toBe(tick0);
+
+    // Exactly 24h after tick0 -> due immediately on the 24th tick even though sync took 5s
+    clock = tick0 + 24 * 3_600_000;
+    const exactTickRes = await controller.handleHeartbeatCheck("alarm");
+    expect(exactTickRes.ran).toBe(true);
+
+    // 2. Disabling autoSyncEnabled after scheduled auth failure prevents BUCKLER_SESSION_READY from auto-running
+    const mockDis = createMockChromeApi();
+    let authed = false;
+    let bucklerHitsAfterDisable = 0;
+    const ctrlDis = createExtensionController({
+      api: mockDis.api,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("/health")) {
+          return new Response(JSON.stringify({ status: "ok", knownMatchesCount: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("streetfighter.com")) {
+          if (!authed) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          bucklerHitsAfterDisable += 1;
+          return new Response(makeBattlelogHtml("b-dis", [], 1), {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        return new Response(JSON.stringify({ replayIds: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+
+    const schedFail = await ctrlDis.handleHeartbeatCheck("alarm");
+    expect(schedFail.ran).toBe(true);
+    expect(schedFail.response?.status?.autoSync.authRequired).toBe(true);
+    expect(schedFail.response?.status?.autoSync.pendingAuthTrigger).toBe("alarm");
+
+    await ctrlDis.handleInternalMessage({
+      type: "SAVE_SETTINGS",
+      settings: { autoSyncEnabled: false },
+    });
+    authed = true;
+    const afterDisable = await ctrlDis.handleInternalMessage({
+      type: "BUCKLER_SESSION_READY",
+      pageUrl: "https://www.streetfighter.com/6/buckler/en/profile/1155748759/battlelog/rank",
+    });
+    expect(afterDisable.ok).toBe(true);
+    expect(bucklerHitsAfterDisable).toBe(0);
+    expect(afterDisable.status?.autoSync.pendingAuthRetry).toBe(false);
   });
 });
