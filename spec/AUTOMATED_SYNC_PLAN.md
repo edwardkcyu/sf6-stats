@@ -1,7 +1,7 @@
 # Automated Sync Architecture Research & Plan
 
 > **Spec Status**: 🚧 In Progress  
-> **Spec Progress**: 2 / 4 PRs merged (PR A, PR B complete) · Last updated: 2026-12-10  
+> **Spec Progress**: 3 / 4 PRs merged (PR A, PR B, PR C complete) · Last updated: 2026-12-10  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [PLAN.md](./PLAN.md), [PLAY_STATS_MR_PLAN.md](./PLAY_STATS_MR_PLAN.md), [GAME_HISTORY_PLAN.md](./GAME_HISTORY_PLAN.md)
 
 > **Target Profile**: CFN `1155748759` · Primary Character: `ryu` (`character_id: 1`)  
@@ -307,7 +307,7 @@ The following architectural decisions are locked in for implementation:
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PR A | Worker + D1 + Shared | `feat(worker): add Cloudflare Worker API, D1 schema/migrations, and backfill script` | ✅ Done | pr-a-worker-d1-api | Adds `packages/worker` (`wrangler.jsonc`, API-only until PR C removes DuckDB-WASM, `migrations/0001_init.sql`), reuses `@sf6-stats/shared` + `computeMatchRatings`, adds JSONL backfill script, and notes `workerd` runtime scope in `AGENTS.md`. |
 | PR B | Extension (MV3) | `feat(extension): add background alarms, direct Buckler fetch, and remote ingest` | ✅ Done | pr-b-extension-auto-sync | Adds remote HTTPS `serverUrl` + Bearer `INGEST_TOKEN`, direct SW fetch of `#__NEXT_DATA__` + `_next/data` + `/play.json`, 60-min `chrome.alarms` heartbeat, `chrome.notifications` auth-expiry alert + re-auth auto-resume, `Alt+Shift+S` command, and `externally_connectable` (with `SF6_WORKER_ORIGIN` build support). |
-| PR C | Web | `feat(web): switch to same-origin Worker API with Match History and Score Chart UI` | ⬜ Not Started | — | Prerequisite: tag `v1.0.0` on `main`. Removes `@duckdb/duckdb-wasm`, Parquet loader, and 7 unused views; wires `FilterBar`, `KpiStrip`, `MrTrajectory`, `GameHistory`, and "Sync Now" button to `/api/trajectory` + `/api/history`. |
+| PR C | Web | `feat(web): switch to same-origin Worker API with Match History and Score Chart UI` | ✅ Done | pr-c-web-worker-api | Removed `@duckdb/duckdb-wasm`, Parquet loader, and 7 unused views after `v1.0.0` tag; enabled `wrangler.jsonc` Workers Static Assets; added same-origin `/api/health`, `/api/trajectory`, and `/api/history` client, MR/LP score chart toggle, D1-aligned Match History table (omitting FT2 set column and session dividers), and header "Sync Now" + relative "Last synced" badge via `externally_connectable` (`VITE_EXTENSION_ID` / `localStorage` config). |
 | PR D | CI + CLI + Docs | `chore(deploy): add Workers deploy workflow, JSONL pull backup, and v2 docs` | ⬜ Not Started | — | Adds code-only GitHub Actions `wrangler deploy` workflow, optional `sf6 pull` backup from `/api/export.jsonl`, and updates `README.md` / `spec/README.md`. |
 
 ### Verification Commands

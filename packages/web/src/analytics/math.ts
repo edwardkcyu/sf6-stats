@@ -7,26 +7,13 @@ import {
 } from "@sf6-stats/shared";
 import type {
   DashboardFilters,
-  GameHistoryPage,
   GameHistoryRow,
-  GameHistorySessionMeta,
-  GameHistorySummary,
-  MatchupRow,
-  MatchupSortKey,
+  LatestProfileRating,
+  LpTrajectoryPoint,
+  LpTrajectoryWithEma,
   MrTrajectoryPoint,
   MrTrajectoryWithEma,
-  RivalRow,
-  RivalSortKey,
-  SortDirection,
-  StaminaBucket,
-  SummaryJson,
-  SummaryLatestProfileRating,
 } from "../types";
-
-const TEXT_COLLATOR = new Intl.Collator(undefined, {
-  numeric: true,
-  sensitivity: "base",
-});
 
 /**
  * Computes 25-match and 100-match Exponential Moving Averages (EMA) over chronological MR points.
@@ -71,6 +58,34 @@ export function computeEmaSeries(
 }
 
 /**
+ * Computes 25-match Exponential Moving Average (EMA) over chronological LP points.
+ * Isolates EMA state per `myCharId` (LP is cumulative across phases).
+ */
+export function computeLpEmaSeries(
+  points: readonly LpTrajectoryPoint[],
+  window = 25,
+): LpTrajectoryWithEma[] {
+  if (points.length === 0) {
+    return [];
+  }
+
+  const alpha = 2 / (window + 1);
+  const emaByChar = new Map<string, number>();
+
+  return points.map((point, index) => {
+    const existing = emaByChar.get(point.myCharId);
+    const ema = existing === undefined ? point.lp : point.lp * alpha + existing * (1 - alpha);
+    emaByChar.set(point.myCharId, ema);
+
+    return {
+      ...point,
+      matchIndex: index + 1,
+      ema25: Math.round(ema * 10) / 10,
+    };
+  });
+}
+
+/**
  * Computes clean 25-MR-step Y-axis bounds for the MR Trajectory chart.
  * Frames tightly around sub-1500 data by default so trends remain legible, or expands
  * to show all Master League milestone bands (`1500`–`1800`) when requested.
@@ -103,6 +118,30 @@ export function computeMrYAxisBounds(
   const max = Math.ceil(rawMax / 25) * 25;
 
   return min === max ? { min: min - 25, max: max + 25 } : { min, max };
+}
+
+/** Computes clean 500-LP-step Y-axis bounds for the LP Trajectory chart. */
+export function computeLpYAxisBounds(lpValues: readonly number[]): { min: number; max: number } {
+  if (lpValues.length === 0) {
+    return { min: 0, max: 25000 };
+  }
+
+  let dataMin = Infinity;
+  let dataMax = -Infinity;
+  for (const val of lpValues) {
+    if (Number.isFinite(val)) {
+      if (val < dataMin) dataMin = val;
+      if (val > dataMax) dataMax = val;
+    }
+  }
+
+  if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) {
+    return { min: 0, max: 25000 };
+  }
+
+  const min = Math.max(0, Math.floor((dataMin - 500) / 500) * 500);
+  const max = Math.ceil((dataMax + 500) / 500) * 500;
+  return min === max ? { min: Math.max(0, min - 500), max: max + 500 } : { min, max };
 }
 
 /** Next Master League milestone band above `currentMr`, or `null` if >= 1800 or unavailable. */
@@ -164,7 +203,7 @@ export function formatUnixDate(epochSec: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-/** Formats a Unix UTC timestamp (seconds) for chart tooltips. */
+/** Formats a Unix UTC timestamp (seconds) for chart tooltips and hover titles. */
 export function formatUnixDateTime(epochSec: number): string {
   const date = new Date(epochSec * 1000);
   return date.toLocaleString(undefined, {
@@ -176,90 +215,29 @@ export function formatUnixDateTime(epochSec: number): string {
   });
 }
 
-function getNumericSortValue(row: MatchupRow, key: MatchupSortKey): number | null {
-  switch (key) {
-    case "games":
-      return row.games;
-    case "winRatePct":
-      return row.winRatePct;
-    case "setWinRatePct":
-      return row.setWinRatePct;
-    case "netMr":
-      return row.netMr;
-    case "eloEdgePct":
-      return row.eloEdgePct;
-    default:
-      return null;
+const RELATIVE_TIME_FORMATTER = new Intl.RelativeTimeFormat(undefined, {
+  numeric: "auto",
+});
+
+/** Formats a millisecond timestamp as a human-readable relative age using `Intl.RelativeTimeFormat`. */
+export function formatRelativeTimeAgo(timestampMs: number | null, nowMs = Date.now()): string {
+  if (timestampMs === null || !Number.isFinite(timestampMs)) {
+    return "Never";
   }
-}
-
-/**
- * Stably sorts Matchup Matrix rows using `Intl.Collator` for text columns and numeric
- * comparison for metrics, always placing `null` values last regardless of sort direction.
- */
-export function sortMatchupRows(
-  rows: readonly MatchupRow[],
-  sortKey: MatchupSortKey,
-  direction: SortDirection,
-): MatchupRow[] {
-  const factor = direction === "ascending" ? 1 : -1;
-
-  return [...rows].sort((a, b) => {
-    if (sortKey === "oppCharId") {
-      const cmp = TEXT_COLLATOR.compare(
-        formatCharacterName(a.oppCharId),
-        formatCharacterName(b.oppCharId),
-      );
-      if (cmp !== 0) return cmp * factor;
-      return TEXT_COLLATOR.compare(a.oppControlType, b.oppControlType);
-    }
-
-    if (sortKey === "oppControlType") {
-      const cmp = TEXT_COLLATOR.compare(a.oppControlType, b.oppControlType);
-      if (cmp !== 0) return cmp * factor;
-      return TEXT_COLLATOR.compare(
-        formatCharacterName(a.oppCharId),
-        formatCharacterName(b.oppCharId),
-      );
-    }
-
-    const valA = getNumericSortValue(a, sortKey);
-    const valB = getNumericSortValue(b, sortKey);
-
-    if (valA === null && valB === null) {
-      return b.games - a.games;
-    }
-    if (valA === null) return 1;
-    if (valB === null) return -1;
-
-    if (valA !== valB) {
-      return (valA - valB) * factor;
-    }
-    return b.games - a.games;
-  });
-}
-
-/** Filters Matchup Matrix rows by character search query and minimum games played. */
-export function filterMatchupRows(
-  rows: readonly MatchupRow[],
-  searchQuery: string,
-  minGames: number,
-): MatchupRow[] {
-  const q = searchQuery.trim().toLowerCase();
-  return rows.filter((row) => {
-    if (row.games < minGames) {
-      return false;
-    }
-    if (q.length === 0) {
-      return true;
-    }
-    const displayName = formatCharacterName(row.oppCharId).toLowerCase();
-    return (
-      displayName.includes(q) ||
-      row.oppCharId.toLowerCase().includes(q) ||
-      row.oppControlType.toLowerCase().includes(q)
-    );
-  });
+  const diffMs = Math.max(0, nowMs - timestampMs);
+  if (diffMs < 45_000) {
+    return "just now";
+  }
+  if (diffMs < 3_600_000) {
+    return RELATIVE_TIME_FORMATTER.format(-Math.round(diffMs / 60_000), "minute");
+  }
+  if (diffMs < 86_400_000) {
+    return RELATIVE_TIME_FORMATTER.format(-Math.round(diffMs / 3_600_000), "hour");
+  }
+  if (diffMs < 30 * 86_400_000) {
+    return RELATIVE_TIME_FORMATTER.format(-Math.round(diffMs / 86_400_000), "day");
+  }
+  return formatUnixDate(Math.floor(timestampMs / 1000));
 }
 
 /** Escapes HTML special characters for safe interpolation inside ECharts HTML tooltips. */
@@ -272,160 +250,21 @@ export function escapeHtml(raw: string): string {
     .replaceAll("'", "&#39;");
 }
 
-/** Formats a signed floating-point number with explicit `+` for positive values. */
-export function formatSignedFloat(value: number | null, decimals = 1): string {
-  if (value === null || !Number.isFinite(value)) {
-    return "—";
-  }
-  const fixed = value.toFixed(decimals);
-  return value > 0 ? `+${fixed}` : fixed;
-}
-
 /**
- * Detects the first session match-index bucket (`11-20`, `21-30`, `31+`) where win rate
- * drops by at least `dropThresholdPct` percentage points compared to the opening `1-10` bucket.
- */
-export function detectFatigueCliff(
-  buckets: readonly StaminaBucket[],
-  minGames = 5,
-  dropThresholdPct = 5,
-): {
-  bucketLabel: string;
-  dropPct: number;
-  baselineWinRatePct: number;
-  bucketWinRatePct: number;
-} | null {
-  const baseline = buckets.find((b) => b.key === "1-10");
-  if (
-    !baseline ||
-    baseline.games < minGames ||
-    baseline.winRatePct === null
-  ) {
-    return null;
-  }
-
-  for (const bucket of buckets) {
-    if (bucket.key === "1-10" || bucket.games < minGames || bucket.winRatePct === null) {
-      continue;
-    }
-    const dropPct = Math.round((baseline.winRatePct - bucket.winRatePct) * 10) / 10;
-    if (dropPct >= dropThresholdPct) {
-      return {
-        bucketLabel: bucket.label,
-        dropPct,
-        baselineWinRatePct: baseline.winRatePct,
-        bucketWinRatePct: bucket.winRatePct,
-      };
-    }
-  }
-  return null;
-}
-
-function getRivalNumericSortValue(row: RivalRow, key: RivalSortKey): number | null {
-  switch (key) {
-    case "games":
-      return row.games;
-    case "winRatePct":
-      return row.winRatePct;
-    case "netMr":
-      return row.netMr;
-    case "lifeGames":
-      return row.lifeGames;
-    case "lifeNetMr":
-      return row.lifeNetMr;
-    case "lastSeenAt":
-      return row.lastSeenAt;
-    default:
-      return null;
-  }
-}
-
-/**
- * Stably sorts Regional Rival rows using `Intl.Collator` for text columns and numeric
- * comparison for metrics, always placing `null` values last regardless of sort direction.
- */
-export function sortRivalRows(
-  rows: readonly RivalRow[],
-  sortKey: RivalSortKey,
-  direction: SortDirection,
-): RivalRow[] {
-  const factor = direction === "ascending" ? 1 : -1;
-
-  return [...rows].sort((a, b) => {
-    if (sortKey === "latestName") {
-      const cmp = TEXT_COLLATOR.compare(a.latestName, b.latestName);
-      if (cmp !== 0) return cmp * factor;
-      return b.games - a.games;
-    }
-
-    if (sortKey === "primaryCharId") {
-      const cmp = TEXT_COLLATOR.compare(
-        formatCharacterName(a.primaryCharId),
-        formatCharacterName(b.primaryCharId),
-      );
-      if (cmp !== 0) return cmp * factor;
-      const ctrlCmp = TEXT_COLLATOR.compare(a.primaryControlType, b.primaryControlType);
-      if (ctrlCmp !== 0) return ctrlCmp * factor;
-      return b.games - a.games;
-    }
-
-    const valA = getRivalNumericSortValue(a, sortKey);
-    const valB = getRivalNumericSortValue(b, sortKey);
-
-    if (valA === null && valB === null) {
-      return b.games - a.games;
-    }
-    if (valA === null) return 1;
-    if (valB === null) return -1;
-
-    if (valA !== valB) {
-      return (valA - valB) * factor;
-    }
-    return b.games - a.games;
-  });
-}
-
-/** Filters Regional Rival rows by fighter name, CFN ID, character, or control type, and min games. */
-export function filterRivalRows(
-  rows: readonly RivalRow[],
-  searchQuery: string,
-  minGames: number,
-): RivalRow[] {
-  const q = searchQuery.trim().toLowerCase();
-  return rows.filter((row) => {
-    if (row.games < minGames) {
-      return false;
-    }
-    if (q.length === 0) {
-      return true;
-    }
-    const charName = formatCharacterName(row.primaryCharId).toLowerCase();
-    return (
-      row.latestName.toLowerCase().includes(q) ||
-      String(row.cfnId).includes(q) ||
-      charName.includes(q) ||
-      row.primaryCharId.toLowerCase().includes(q) ||
-      row.primaryControlType.toLowerCase().includes(q)
-    );
-  });
-}
-
-/**
- * Returns `summary.latestProfileMr` only when it is unlinked from the latest exported match
+ * Returns `latestProfileMr` only when it is unlinked from the latest exported match
  * and matches the active dashboard filters.
  */
 export function selectUnlinkedProfileMr(
-  summary: Pick<SummaryJson, "latestProfileMr"> | null | undefined,
+  latestProfileMr: LatestProfileRating | null | undefined,
   filters: DashboardFilters,
-): SummaryLatestProfileRating | null {
-  const snap = summary?.latestProfileMr;
-  if (!snap || snap.linkedToLatestMatch) {
+): LatestProfileRating | null {
+  if (!latestProfileMr || latestProfileMr.linkedToLatestMatch) {
     return null;
   }
-  if (filters.charId !== "all" && filters.charId !== snap.charId) {
+  if (filters.charId !== "all" && filters.charId !== latestProfileMr.charId) {
     return null;
   }
-  if (filters.phaseId !== "all" && filters.phaseId !== snap.phaseId) {
+  if (filters.phaseId !== "all" && filters.phaseId !== latestProfileMr.phaseId) {
     return null;
   }
   if (
@@ -436,7 +275,7 @@ export function selectUnlinkedProfileMr(
   ) {
     return null;
   }
-  return snap;
+  return latestProfileMr;
 }
 
 /** Formats serialized `round_finishes` JSON tokens (e.g. `["W:KO","W:SA3"]`) into `"W:KO · W:SA3"`. */
@@ -481,88 +320,4 @@ export function formatExpectedMrDeltaTooltip(
   const expected = estimatedMrDelta(match.myMrBefore, match.oppMr, match.result);
   const winProbPct = Math.round(expectedWinRate(match.myMrBefore, match.oppMr) * 1000) / 10;
   return `Expected: ${formatSigned(expected)} MR (${winProbPct.toFixed(1)}% win prob)`;
-}
-
-/**
- * Hydrates initial Game History summary + first-page rows from `summary.json` (`recentMatches`)
- * before DuckDB-WASM finishes initializing `matches.parquet`.
- */
-export function gameHistoryFromSummary(
-  summary: SummaryJson,
-): { summary: GameHistorySummary; page: GameHistoryPage } | null {
-  if (!Array.isArray(summary.recentMatches)) {
-    return null;
-  }
-
-  const rows: GameHistoryRow[] = [];
-  const sessions: Record<string, GameHistorySessionMeta> = {};
-
-  for (const m of summary.recentMatches) {
-    rows.push({
-      replayId: m.replayId,
-      playedAt: m.playedAt,
-      phaseId: m.phaseId,
-      phaseName: m.phaseName,
-      patchVersion: m.patchVersion,
-      sessionId: m.sessionId,
-      setId: m.setId,
-      gameInSet: m.gameInSet,
-      setOutcome: m.setOutcome,
-      myCharId: m.myCharId,
-      mySide: m.mySide,
-      result: m.result,
-      roundsWon: m.roundsWon,
-      roundsLost: m.roundsLost,
-      roundFinishes: m.roundFinishes,
-      ratingType: m.ratingType,
-      myMrBefore: m.myMrBefore,
-      myMrAfter: m.myMrAfter,
-      mrDelta: m.mrDelta,
-      myLpBefore: m.myLpBefore,
-      myLpAfter: m.myLpAfter,
-      lpDelta: m.lpDelta,
-      oppCfnId: m.oppCfnId,
-      oppNameSnapshot: m.oppNameSnapshot,
-      oppLatestName: m.oppLatestName,
-      oppCharId: m.oppCharId,
-      oppControlType: m.oppControlType,
-      oppMr: m.oppMr,
-      oppLp: m.oppLp,
-      oppLifeGames: m.oppLifeGames,
-      oppLifeWins: m.oppLifeWins,
-      oppLifeLosses: m.oppLifeLosses,
-      oppLifeDraws: m.oppLifeDraws,
-      oppLifeNetMr: m.oppLifeNetMr,
-      oppAliasCount: m.oppAliasCount,
-    });
-
-    if (m.sessionId.length > 0 && !Object.hasOwn(sessions, m.sessionId)) {
-      sessions[m.sessionId] = {
-        sessionId: m.sessionId,
-        startedAt: m.sessionStartedAt,
-        endedAt: m.sessionEndedAt,
-        games: m.sessionGames,
-        wins: m.sessionWins,
-        losses: m.sessionLosses,
-        draws: m.sessionDraws,
-        netMr: m.sessionNetMr,
-      };
-    }
-  }
-
-  const active = summary.activePhase;
-  return {
-    summary: {
-      totalMatches: active ? active.matchesPlayed : summary.totals.matches,
-      wins: active ? active.wins : summary.totals.wins,
-      losses: active ? active.losses : summary.totals.losses,
-      draws: active ? active.draws : summary.totals.draws,
-      netMr: active?.netMr ?? 0,
-      pinnedRival: null,
-    },
-    page: {
-      rows,
-      sessions,
-    },
-  };
 }

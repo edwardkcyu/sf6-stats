@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as echarts from "echarts/core";
-import { BarChart, LineChart } from "echarts/charts";
+import { LineChart } from "echarts/charts";
 import {
   DataZoomComponent,
   GridComponent,
@@ -14,7 +14,6 @@ import type { EChartsCoreOption } from "echarts/core";
 
 echarts.use([
   LineChart,
-  BarChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,

@@ -1,28 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import {
   computeEmaSeries,
+  computeLpEmaSeries,
+  computeLpYAxisBounds,
   computeMrYAxisBounds,
-  detectFatigueCliff,
   escapeHtml,
-  filterMatchupRows,
-  filterRivalRows,
   formatExpectedMrDeltaTooltip,
+  formatRelativeTimeAgo,
   formatRoundFinishesSummary,
-  formatSignedFloat,
-  gameHistoryFromSummary,
   getNextMilestone,
   selectUnlinkedProfileMr,
-  sortMatchupRows,
-  sortRivalRows,
 } from "../src/analytics/math";
-import type {
-  DashboardFilters,
-  MatchupRow,
-  MrTrajectoryPoint,
-  RivalRow,
-  StaminaBucket,
-  SummaryJson,
-} from "../src/types";
+import type { DashboardFilters, LpTrajectoryPoint, MrTrajectoryPoint } from "../src/types";
 
 function makeMrPoint(overrides: Partial<MrTrajectoryPoint>): MrTrajectoryPoint {
   return {
@@ -39,27 +28,25 @@ function makeMrPoint(overrides: Partial<MrTrajectoryPoint>): MrTrajectoryPoint {
     oppCharId: "ken",
     oppControlType: "classic",
     oppMr: 1500,
-    setOutcome: "WIN",
     ...overrides,
   };
 }
 
-function makeMatchupRow(overrides: Partial<MatchupRow>): MatchupRow {
+function makeLpPoint(overrides: Partial<LpTrajectoryPoint>): LpTrajectoryPoint {
   return {
+    replayId: "L1",
+    playedAt: 1795591272,
+    phaseId: 14,
+    phaseName: "Phase 14",
+    patchVersion: "4.02",
+    myCharId: "ryu",
+    lp: 20000,
+    lpBefore: 19950,
+    lpDelta: 50,
+    result: 1,
     oppCharId: "ken",
     oppControlType: "classic",
-    games: 10,
-    wins: 5,
-    losses: 5,
-    draws: 0,
-    winRatePct: 50,
-    completedSets: 4,
-    setsWon: 2,
-    setsLost: 2,
-    setWinRatePct: 50,
-    netMr: 0,
-    eloEdgePct: 0,
-    eloSamples: 10,
+    oppLp: 20000,
     ...overrides,
   };
 }
@@ -80,21 +67,16 @@ describe("computeEmaSeries", () => {
     const result = computeEmaSeries(points, 25, 100);
     expect(result).toHaveLength(4);
 
-    // Phase 13 point 1 initializes both EMAs to 1500
     expect(result[0]!.ema25).toBe(1500);
     expect(result[0]!.ema100).toBe(1500);
     expect(result[0]!.matchIndex).toBe(1);
 
-    // Phase 13 point 2: alpha25 = 2/26 = 1/13 => 1500 + 26*(1/13) = 1502
     expect(result[1]!.ema25).toBe(1502);
-    // alpha100 = 2/101 => 1500 + 26*(2/101) = 1500.5148... -> 1500.5
     expect(result[1]!.ema100).toBe(1500.5);
 
-    // Phase 14 point 1 resets cleanly to 1480 instead of blending Phase 13
     expect(result[2]!.ema25).toBe(1480);
     expect(result[2]!.ema100).toBe(1480);
 
-    // Phase 14 point 2: 1480 + 26*(1/13) = 1482
     expect(result[3]!.ema25).toBe(1482);
   });
 
@@ -108,6 +90,29 @@ describe("computeEmaSeries", () => {
     expect(result[0]!.ema25).toBe(1600);
     expect(result[1]!.ema25).toBe(1200);
     expect(result[2]!.ema25).toBe(1602);
+  });
+});
+
+describe("computeLpEmaSeries & computeLpYAxisBounds", () => {
+  test("computes 25-match LP EMA isolated per character", () => {
+    expect(computeLpEmaSeries([])).toEqual([]);
+
+    const points: LpTrajectoryPoint[] = [
+      makeLpPoint({ replayId: "L1", myCharId: "ryu", lp: 20000 }),
+      makeLpPoint({ replayId: "L2", myCharId: "ken", lp: 10000 }),
+      makeLpPoint({ replayId: "L3", myCharId: "ryu", lp: 20130 }),
+    ];
+    const result = computeLpEmaSeries(points, 25);
+    expect(result[0]!.ema25).toBe(20000);
+    expect(result[1]!.ema25).toBe(10000);
+    // alpha = 2/26 = 1/13 => 20000 + 130*(1/13) = 20010
+    expect(result[2]!.ema25).toBe(20010);
+  });
+
+  test("frames LP Y-axis bounds in 500-LP steps with zero floor", () => {
+    expect(computeLpYAxisBounds([])).toEqual({ min: 0, max: 25000 });
+    expect(computeLpYAxisBounds([200, 400])).toEqual({ min: 0, max: 1000 });
+    expect(computeLpYAxisBounds([19200, 20300])).toEqual({ min: 18500, max: 21000 });
   });
 });
 
@@ -150,172 +155,28 @@ describe("getNextMilestone", () => {
   });
 });
 
-describe("sortMatchupRows & filterMatchupRows", () => {
-  const rows: MatchupRow[] = [
-    makeMatchupRow({ oppCharId: "ken", oppControlType: "classic", games: 11, netMr: -49, eloEdgePct: -27.6 }),
-    makeMatchupRow({ oppCharId: "akuma", oppControlType: "classic", games: 9, netMr: 59, eloEdgePct: 41.8 }),
-    makeMatchupRow({ oppCharId: "cammy", oppControlType: "classic", games: 3, netMr: 0, eloEdgePct: null }),
-    makeMatchupRow({ oppCharId: "jamie", oppControlType: "modern", games: 17, netMr: 5, eloEdgePct: 1.5 }),
-  ];
-
-  test("sorts text columns via display name and keeps null numeric values last", () => {
-    const byName = sortMatchupRows(rows, "oppCharId", "ascending");
-    expect(byName.map((r) => r.oppCharId)).toEqual(["akuma", "cammy", "jamie", "ken"]);
-
-    const byEdgeAsc = sortMatchupRows(rows, "eloEdgePct", "ascending");
-    expect(byEdgeAsc.map((r) => r.oppCharId)).toEqual(["ken", "jamie", "akuma", "cammy"]);
-
-    const byEdgeDesc = sortMatchupRows(rows, "eloEdgePct", "descending");
-    expect(byEdgeDesc.map((r) => r.oppCharId)).toEqual(["akuma", "jamie", "ken", "cammy"]);
-  });
-
-  test("filters by search query and minimum games", () => {
-    expect(filterMatchupRows(rows, "modern", 1).map((r) => r.oppCharId)).toEqual(["jamie"]);
-    expect(filterMatchupRows(rows, "", 10).map((r) => r.oppCharId)).toEqual(["ken", "jamie"]);
-    expect(filterMatchupRows(rows, "Aku", 5).map((r) => r.oppCharId)).toEqual(["akuma"]);
-  });
-});
-
-describe("PR #11 analytics helpers (escapeHtml, fatigue cliff, rivals sort/filter)", () => {
-  test("escapes HTML special characters and formats signed floats", () => {
+describe("escapeHtml & formatRelativeTimeAgo", () => {
+  test("escapes HTML special characters", () => {
     expect(escapeHtml(`<script>"a"&'b'</script>`)).toBe(
       "&lt;script&gt;&quot;a&quot;&amp;&#39;b&#39;&lt;/script&gt;",
     );
-    expect(formatSignedFloat(null)).toBe("—");
-    expect(formatSignedFloat(2.45, 1)).toBe("+2.5");
-    expect(formatSignedFloat(-1.2, 1)).toBe("-1.2");
   });
 
-  test("detects fatigue cliff only when both baseline and target buckets meet minGames", () => {
-    const buckets: StaminaBucket[] = [
-      {
-        key: "1-10",
-        label: "Games 1–10",
-        games: 20,
-        wins: 11,
-        losses: 9,
-        draws: 0,
-        winRatePct: 55,
-        sessionsReached: 2,
-        netMr: 16,
-        avgMrDelta: 0.8,
-      },
-      {
-        key: "11-20",
-        label: "Games 11–20",
-        games: 15,
-        wins: 8,
-        losses: 7,
-        draws: 0,
-        winRatePct: 53.3,
-        sessionsReached: 2,
-        netMr: 6,
-        avgMrDelta: 0.4,
-      },
-      {
-        key: "21-30",
-        label: "Games 21–30",
-        games: 10,
-        wins: 4,
-        losses: 6,
-        draws: 0,
-        winRatePct: 40,
-        sessionsReached: 1,
-        netMr: -16,
-        avgMrDelta: -1.6,
-      },
-      {
-        key: "31+",
-        label: "Games 31+",
-        games: 2,
-        wins: 0,
-        losses: 2,
-        draws: 0,
-        winRatePct: 0,
-        sessionsReached: 1,
-        netMr: -16,
-        avgMrDelta: -8,
-      },
-    ];
-
-    expect(detectFatigueCliff(buckets, 5, 5)).toEqual({
-      bucketLabel: "Games 21–30",
-      dropPct: 15,
-      baselineWinRatePct: 55,
-      bucketWinRatePct: 40,
-    });
-    expect(detectFatigueCliff(buckets, 5, 20)).toBeNull();
+  test("formats relative sync ages cleanly", () => {
+    const now = 1_796_000_000_000;
+    expect(formatRelativeTimeAgo(null, now)).toBe("Never");
+    expect(formatRelativeTimeAgo(Number.NaN, now)).toBe("Never");
+    expect(formatRelativeTimeAgo(now - 10_000, now)).toBe("just now");
+    expect(formatRelativeTimeAgo(now + 5_000, now)).toBe("just now");
+    expect(formatRelativeTimeAgo(now - 5 * 60_000, now)).toContain("5");
+    expect(formatRelativeTimeAgo(now - 3 * 3_600_000, now)).toContain("3");
+    expect(formatRelativeTimeAgo(now - 2 * 86_400_000, now)).toContain("2");
+    expect(formatRelativeTimeAgo(now - 45 * 86_400_000, now)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
+});
 
-  test("sorts and filters Regional Rival rows by name, CFN ID, and character", () => {
-    const rivals: RivalRow[] = [
-      {
-        cfnId: 1002,
-        latestName: "Zeta",
-        aliasCount: 1,
-        primaryCharId: "ken",
-        primaryControlType: "classic",
-        games: 8,
-        wins: 5,
-        losses: 3,
-        draws: 0,
-        winRatePct: 62.5,
-        completedSets: 3,
-        setsWon: 2,
-        setsLost: 1,
-        setWinRatePct: 66.7,
-        netMr: 14,
-        lastOppMr: 1510,
-        firstSeenAt: 1795500000,
-        lastSeenAt: 1796000000,
-        lifeGames: 12,
-        lifeWins: 7,
-        lifeLosses: 5,
-        lifeDraws: 0,
-        lifeWinRatePct: 58.3,
-        lifeNetMr: 20,
-      },
-      {
-        cfnId: 1001,
-        latestName: "Alpha",
-        aliasCount: 2,
-        primaryCharId: "akuma",
-        primaryControlType: "modern",
-        games: 4,
-        wins: 1,
-        losses: 3,
-        draws: 0,
-        winRatePct: 25,
-        completedSets: 2,
-        setsWon: 0,
-        setsLost: 2,
-        setWinRatePct: 0,
-        netMr: -18,
-        lastOppMr: 1540,
-        firstSeenAt: 1795400000,
-        lastSeenAt: 1796100000,
-        lifeGames: 4,
-        lifeWins: 1,
-        lifeLosses: 3,
-        lifeDraws: 0,
-        lifeWinRatePct: 25,
-        lifeNetMr: -18,
-      },
-    ];
-
-    expect(sortRivalRows(rivals, "latestName", "ascending").map((r) => r.cfnId)).toEqual([
-      1001,
-      1002,
-    ]);
-    expect(sortRivalRows(rivals, "netMr", "descending").map((r) => r.cfnId)).toEqual([
-      1002,
-      1001,
-    ]);
-    expect(filterRivalRows(rivals, "1001", 1).map((r) => r.latestName)).toEqual(["Alpha"]);
-    expect(filterRivalRows(rivals, "ken", 5).map((r) => r.latestName)).toEqual(["Zeta"]);
-  });
-
-  test("selectUnlinkedProfileMr respects linked state and active dashboard filters", () => {
+describe("selectUnlinkedProfileMr", () => {
+  test("respects linked state and active dashboard filters", () => {
     const baseFilters: DashboardFilters = {
       charId: "ryu",
       phaseId: 14,
@@ -336,32 +197,18 @@ describe("PR #11 analytics helpers (escapeHtml, fatigue cliff, rivals sort/filte
       linkedToLatestMatch: false,
     };
 
-    expect(selectUnlinkedProfileMr({ latestProfileMr: unlinkedSnap }, baseFilters)).toEqual(
-      unlinkedSnap,
-    );
+    expect(selectUnlinkedProfileMr(unlinkedSnap, baseFilters)).toEqual(unlinkedSnap);
     expect(
-      selectUnlinkedProfileMr(
-        { latestProfileMr: { ...unlinkedSnap, linkedToLatestMatch: true } },
-        baseFilters,
-      ),
+      selectUnlinkedProfileMr({ ...unlinkedSnap, linkedToLatestMatch: true }, baseFilters),
     ).toBeNull();
     expect(
-      selectUnlinkedProfileMr(
-        { latestProfileMr: unlinkedSnap },
-        { ...baseFilters, charId: "ken" },
-      ),
+      selectUnlinkedProfileMr(unlinkedSnap, { ...baseFilters, charId: "ken" }),
     ).toBeNull();
     expect(
-      selectUnlinkedProfileMr(
-        { latestProfileMr: unlinkedSnap },
-        { ...baseFilters, phaseId: 13 },
-      ),
+      selectUnlinkedProfileMr(unlinkedSnap, { ...baseFilters, phaseId: 13 }),
     ).toBeNull();
     expect(
-      selectUnlinkedProfileMr(
-        { latestProfileMr: unlinkedSnap },
-        { ...baseFilters, oppControlType: "modern" },
-      ),
+      selectUnlinkedProfileMr(unlinkedSnap, { ...baseFilters, oppControlType: "modern" }),
     ).toBeNull();
   });
 });
@@ -420,157 +267,5 @@ describe("Game History analytics helpers", () => {
         result: 1,
       }),
     ).toBeNull();
-  });
-
-  test("gameHistoryFromSummary hydrates rows and deduplicates sessions", () => {
-    const baseSummary: SummaryJson = {
-      v: 1,
-      generatedAt: "2026-12-08T00:00:00.000Z",
-      player: { cfnId: 1155748759, mainChar: "ryu" },
-      totals: {
-        matches: 10,
-        wins: 6,
-        losses: 4,
-        draws: 0,
-        winRatePct: 60,
-        sets: 5,
-        sessions: 2,
-        uniqueOpponents: 4,
-        firstMatchAt: 1796000000,
-        lastMatchAt: 1796002000,
-      },
-      activePhase: {
-        phaseId: 14,
-        season: 4,
-        name: "Phase 14",
-        patchVersion: "4.02",
-        startsAt: 1795000000,
-        endsAt: null,
-        matchesPlayed: 4,
-        wins: 3,
-        losses: 1,
-        draws: 0,
-        winRatePct: 75,
-        startingMr: 1500,
-        currentMr: 1516,
-        peakMr: 1516,
-        lowMr: 1492,
-        netMr: 16,
-      },
-      activePhaseScope: { charId: "ryu", phaseId: 14 },
-      phases: [],
-      characters: [],
-      topMatchups: [],
-    };
-
-    expect(gameHistoryFromSummary(baseSummary)).toBeNull();
-    expect(gameHistoryFromSummary({ ...baseSummary, recentMatches: [] })?.page.rows).toEqual([]);
-
-    const hydrated = gameHistoryFromSummary({
-      ...baseSummary,
-      recentMatches: [
-        {
-          replayId: "R2",
-          playedAt: 1796002000,
-          phaseId: 14,
-          phaseName: "Phase 14",
-          patchVersion: "4.02",
-          sessionId: "sess_1",
-          setId: "set_1",
-          gameInSet: 2,
-          setOutcome: "WIN",
-          myCharId: "ryu",
-          mySide: 1,
-          result: 1,
-          roundsWon: 2,
-          roundsLost: 0,
-          roundFinishes: '["W:KO","W:SA3"]',
-          ratingType: "MR",
-          myMrBefore: 1508,
-          myMrAfter: 1516,
-          mrDelta: 8,
-          myLpBefore: 30000,
-          myLpAfter: 30250,
-          lpDelta: 250,
-          oppCfnId: 9001,
-          oppNameSnapshot: "RivalA",
-          oppLatestName: "RivalA",
-          oppCharId: "ken",
-          oppControlType: "classic",
-          oppMr: 1500,
-          oppLp: 40000,
-          oppLifeGames: 2,
-          oppLifeWins: 2,
-          oppLifeLosses: 0,
-          oppLifeDraws: 0,
-          oppLifeNetMr: 16,
-          oppAliasCount: 1,
-          sessionStartedAt: 1796001000,
-          sessionEndedAt: 1796002000,
-          sessionGames: 2,
-          sessionWins: 2,
-          sessionLosses: 0,
-          sessionDraws: 0,
-          sessionNetMr: 16,
-        },
-        {
-          replayId: "R1",
-          playedAt: 1796001000,
-          phaseId: 14,
-          phaseName: "Phase 14",
-          patchVersion: "4.02",
-          sessionId: "sess_1",
-          setId: "set_1",
-          gameInSet: 1,
-          setOutcome: "WIN",
-          myCharId: "ryu",
-          mySide: 1,
-          result: 1,
-          roundsWon: 2,
-          roundsLost: 1,
-          roundFinishes: '["L:KO","W:KO","W:KO"]',
-          ratingType: "MR",
-          myMrBefore: 1500,
-          myMrAfter: 1508,
-          mrDelta: 8,
-          myLpBefore: 29750,
-          myLpAfter: 30000,
-          lpDelta: 250,
-          oppCfnId: 9001,
-          oppNameSnapshot: "RivalA",
-          oppLatestName: "RivalA",
-          oppCharId: "ken",
-          oppControlType: "classic",
-          oppMr: 1500,
-          oppLp: 40000,
-          oppLifeGames: 2,
-          oppLifeWins: 2,
-          oppLifeLosses: 0,
-          oppLifeDraws: 0,
-          oppLifeNetMr: 16,
-          oppAliasCount: 1,
-          sessionStartedAt: 1796001000,
-          sessionEndedAt: 1796002000,
-          sessionGames: 2,
-          sessionWins: 2,
-          sessionLosses: 0,
-          sessionDraws: 0,
-          sessionNetMr: 16,
-        },
-      ],
-    });
-
-    expect(hydrated).not.toBeNull();
-    expect(hydrated!.summary).toEqual({
-      totalMatches: 4,
-      wins: 3,
-      losses: 1,
-      draws: 0,
-      netMr: 16,
-      pinnedRival: null,
-    });
-    expect(hydrated!.page.rows).toHaveLength(2);
-    expect(Object.keys(hydrated!.page.sessions)).toEqual(["sess_1"]);
-    expect(hydrated!.page.sessions.sess_1!.netMr).toBe(16);
   });
 });

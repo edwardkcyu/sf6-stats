@@ -3,32 +3,41 @@ import { MASTER_MR_BANDS, MATCH_RESULT } from "@sf6-stats/shared";
 import type { EChartsCoreOption } from "echarts/core";
 import {
   computeEmaSeries,
+  computeLpEmaSeries,
+  computeLpYAxisBounds,
   computeMrYAxisBounds,
+  escapeHtml,
   formatCharacterName,
   formatSigned,
   formatUnixDate,
   formatUnixDateTime,
 } from "../analytics/math";
 import { EChart, usePrefersDarkMode } from "../components/EChart";
-import type { MrTrajectoryPoint } from "../types";
+import type { LpTrajectoryPoint, MrTrajectoryPoint } from "../types";
 
 export interface MrTrajectoryProps {
   points: readonly MrTrajectoryPoint[];
+  lpPoints: readonly LpTrajectoryPoint[];
   loading: boolean;
-  dbReady: boolean;
+  initialLoaded: boolean;
 }
 
 type XAxisMode = "match" | "date";
+type ChartMetric = "mr" | "lp";
 
 function buildSegmentedValues(
-  series: ReadonlyArray<{ phaseId: number; myCharId: string }>,
+  series: ReadonlyArray<{ phaseId?: number; myCharId: string }>,
   pick: (idx: number) => number,
+  splitOnPhase: boolean,
 ): Array<number | null> {
   const out: Array<number | null> = [];
   for (let i = 0; i < series.length; i += 1) {
     const curr = series[i]!;
     const prev = i > 0 ? series[i - 1]! : null;
-    if (prev && (curr.phaseId !== prev.phaseId || curr.myCharId !== prev.myCharId)) {
+    if (
+      prev &&
+      (curr.myCharId !== prev.myCharId || (splitOnPhase && curr.phaseId !== prev.phaseId))
+    ) {
       out.push(null);
     }
     out.push(pick(i));
@@ -36,44 +45,62 @@ function buildSegmentedValues(
   return out;
 }
 
-export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
+export function MrTrajectory({ points, lpPoints, loading, initialLoaded }: MrTrajectoryProps) {
   const [xAxisMode, setXAxisMode] = useState<XAxisMode>("match");
+  const [metricChoice, setMetricChoice] = useState<ChartMetric>("mr");
   const [showAllMasterBands, setShowAllMasterBands] = useState(false);
   const bandCheckboxId = useId();
   const isDark = usePrefersDarkMode();
 
-  const enriched = useMemo(() => computeEmaSeries(points, 25, 100), [points]);
+  const hasMr = points.length > 0;
+  const hasLp = lpPoints.length > 0;
+  const activeMetric: ChartMetric =
+    metricChoice === "lp" && hasLp ? "lp" : !hasMr && hasLp ? "lp" : "mr";
+
+  const enrichedMr = useMemo(() => computeEmaSeries(points, 25, 100), [points]);
+  const enrichedLp = useMemo(() => computeLpEmaSeries(lpPoints, 25), [lpPoints]);
 
   const peakMr = useMemo(() => {
     let peak = -Infinity;
-    for (const p of enriched) {
+    for (const p of enrichedMr) {
       if (p.mr > peak) peak = p.mr;
     }
     return Number.isFinite(peak) ? peak : null;
-  }, [enriched]);
+  }, [enrichedMr]);
 
-  const yBounds = useMemo(
+  const peakLp = useMemo(() => {
+    let peak = -Infinity;
+    for (const p of enrichedLp) {
+      if (p.lp > peak) peak = p.lp;
+    }
+    return Number.isFinite(peak) ? peak : null;
+  }, [enrichedLp]);
+
+  const mrYBounds = useMemo(
     () =>
       computeMrYAxisBounds(
-        enriched.map((p) => p.mr),
+        enrichedMr.map((p) => p.mr),
         showAllMasterBands,
       ),
-    [enriched, showAllMasterBands],
+    [enrichedMr, showAllMasterBands],
   );
 
-  const option = useMemo<EChartsCoreOption>(() => {
+  const lpYBounds = useMemo(
+    () => computeLpYAxisBounds(enrichedLp.map((p) => p.lp)),
+    [enrichedLp],
+  );
+
+  const mrOption = useMemo<EChartsCoreOption>(() => {
     const textColor = isDark ? "#cbd5e1" : "#334155";
     const splitLineColor = isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(15, 23, 42, 0.08)";
     const tooltipBg = isDark ? "#0f172a" : "#ffffff";
     const tooltipBorder = isDark ? "#334155" : "#cbd5e1";
 
-    // Build parallel display arrays inserting a null gap at phase or character boundaries so
-    // lines never draw misleading bridges across 3-month MR resets or independent character ratings.
     const xLabels: string[] = [];
-    const pointMeta: Array<(typeof enriched)[number] | null> = [];
-    for (let i = 0; i < enriched.length; i += 1) {
-      const pt = enriched[i]!;
-      const prev = i > 0 ? enriched[i - 1]! : null;
+    const pointMeta: Array<(typeof enrichedMr)[number] | null> = [];
+    for (let i = 0; i < enrichedMr.length; i += 1) {
+      const pt = enrichedMr[i]!;
+      const prev = i > 0 ? enrichedMr[i - 1]! : null;
       if (prev && (pt.phaseId !== prev.phaseId || pt.myCharId !== prev.myCharId)) {
         xLabels.push(pt.phaseId !== prev.phaseId ? "Phase Reset" : "Character Switch");
         pointMeta.push(null);
@@ -82,9 +109,9 @@ export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
       pointMeta.push(pt);
     }
 
-    const mrValues = buildSegmentedValues(enriched, (i) => enriched[i]!.mr);
-    const ema25Values = buildSegmentedValues(enriched, (i) => enriched[i]!.ema25);
-    const ema100Values = buildSegmentedValues(enriched, (i) => enriched[i]!.ema100);
+    const mrValues = buildSegmentedValues(enrichedMr, (i) => enrichedMr[i]!.mr, true);
+    const ema25Values = buildSegmentedValues(enrichedMr, (i) => enrichedMr[i]!.ema25, true);
+    const ema100Values = buildSegmentedValues(enrichedMr, (i) => enrichedMr[i]!.ema100, true);
 
     const milestoneLines: Array<{
       yAxis: number;
@@ -127,10 +154,10 @@ export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
       });
     }
 
-    const useSlider = enriched.length > 40;
+    const useSlider = enrichedMr.length > 40;
 
     return {
-      animation: enriched.length <= 500,
+      animation: enrichedMr.length <= 500,
       grid: {
         top: 44,
         right: 24,
@@ -156,11 +183,14 @@ export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
               : pt.result === MATCH_RESULT.LOSS
                 ? "LOSS"
                 : "DRAW";
-          const oppLabel = `${formatCharacterName(pt.oppCharId)} (${pt.oppControlType})`;
+          const myChar = escapeHtml(formatCharacterName(pt.myCharId));
+          const phaseName = escapeHtml(pt.phaseName);
+          const patchVersion = escapeHtml(pt.patchVersion);
+          const oppLabel = `${escapeHtml(formatCharacterName(pt.oppCharId))} (${escapeHtml(pt.oppControlType)})`;
           return [
-            `<strong>Match #${pt.matchIndex}</strong> · ${formatUnixDateTime(pt.playedAt)}`,
-            `${formatCharacterName(pt.myCharId)} · ${pt.phaseName} (Patch ${pt.patchVersion})`,
-            `MR: <strong>${pt.mr}</strong> (${formatSigned(pt.mrDelta)}) · ${resLabel}`,
+            `<strong>Match #${pt.matchIndex}</strong> · ${escapeHtml(formatUnixDateTime(pt.playedAt))}`,
+            `${myChar} · ${phaseName} (Patch ${patchVersion})`,
+            `MR: <strong>${pt.mr}</strong> (${escapeHtml(formatSigned(pt.mrDelta))}) · ${resLabel}`,
             `vs ${oppLabel}${pt.oppMr !== null ? ` · ${pt.oppMr} MR` : ""}`,
             `25-EMA: ${pt.ema25.toFixed(1)} · 100-EMA: ${pt.ema100.toFixed(1)}`,
           ].join("<br/>");
@@ -179,8 +209,8 @@ export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
       },
       yAxis: {
         type: "value",
-        min: yBounds.min,
-        max: yBounds.max,
+        min: mrYBounds.min,
+        max: mrYBounds.max,
         axisLabel: { color: textColor },
         splitLine: { lineStyle: { color: splitLineColor } },
       },
@@ -195,7 +225,7 @@ export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
           name: "Match MR",
           type: "line",
           data: mrValues,
-          showSymbol: enriched.length <= 60,
+          showSymbol: enrichedMr.length <= 60,
           symbolSize: 5,
           connectNulls: false,
           lineStyle: { width: 2, color: "#3b82f6" },
@@ -235,20 +265,176 @@ export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
         },
       ],
     };
-  }, [enriched, isDark, peakMr, xAxisMode, yBounds]);
+  }, [enrichedMr, isDark, mrYBounds, peakMr, xAxisMode]);
+
+  const lpOption = useMemo<EChartsCoreOption>(() => {
+    const textColor = isDark ? "#cbd5e1" : "#334155";
+    const splitLineColor = isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(15, 23, 42, 0.08)";
+    const tooltipBg = isDark ? "#0f172a" : "#ffffff";
+    const tooltipBorder = isDark ? "#334155" : "#cbd5e1";
+
+    const xLabels: string[] = [];
+    const pointMeta: Array<(typeof enrichedLp)[number] | null> = [];
+    for (let i = 0; i < enrichedLp.length; i += 1) {
+      const pt = enrichedLp[i]!;
+      const prev = i > 0 ? enrichedLp[i - 1]! : null;
+      if (prev && pt.myCharId !== prev.myCharId) {
+        xLabels.push("Character Switch");
+        pointMeta.push(null);
+      }
+      xLabels.push(xAxisMode === "match" ? `#${pt.matchIndex}` : formatUnixDate(pt.playedAt));
+      pointMeta.push(pt);
+    }
+
+    const lpValues = buildSegmentedValues(enrichedLp, (i) => enrichedLp[i]!.lp, false);
+    const ema25Values = buildSegmentedValues(enrichedLp, (i) => enrichedLp[i]!.ema25, false);
+    const useSlider = enrichedLp.length > 40;
+
+    return {
+      animation: enrichedLp.length <= 500,
+      grid: {
+        top: 44,
+        right: 24,
+        bottom: useSlider ? 68 : 36,
+        left: 64,
+      },
+      tooltip: {
+        trigger: "axis",
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: textColor, fontSize: 12 },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [];
+          const first = list[0] as { dataIndex?: number } | undefined;
+          const idx = first?.dataIndex ?? -1;
+          const pt = idx >= 0 ? pointMeta[idx] : null;
+          if (!pt) {
+            return "Character switch";
+          }
+          const resLabel =
+            pt.result === MATCH_RESULT.WIN
+              ? "WIN"
+              : pt.result === MATCH_RESULT.LOSS
+                ? "LOSS"
+                : "DRAW";
+          const myChar = escapeHtml(formatCharacterName(pt.myCharId));
+          const phaseName = escapeHtml(pt.phaseName);
+          const patchVersion = escapeHtml(pt.patchVersion);
+          const oppLabel = `${escapeHtml(formatCharacterName(pt.oppCharId))} (${escapeHtml(pt.oppControlType)})`;
+          return [
+            `<strong>Match #${pt.matchIndex}</strong> · ${escapeHtml(formatUnixDateTime(pt.playedAt))}`,
+            `${myChar} · ${phaseName} (Patch ${patchVersion})`,
+            `LP: <strong>${pt.lp.toLocaleString()}</strong> (${escapeHtml(formatSigned(pt.lpDelta))}) · ${resLabel}`,
+            `vs ${oppLabel}${pt.oppLp !== null ? ` · ${pt.oppLp.toLocaleString()} LP` : ""}`,
+            `25-EMA: ${pt.ema25.toLocaleString(undefined, { maximumFractionDigits: 1 })}`,
+          ].join("<br/>");
+        },
+      },
+      legend: {
+        top: 4,
+        textStyle: { color: textColor },
+        data: ["Match LP", "25-Match EMA"],
+      },
+      xAxis: {
+        type: "category",
+        data: xLabels,
+        axisLabel: { color: textColor },
+        axisLine: { lineStyle: { color: splitLineColor } },
+      },
+      yAxis: {
+        type: "value",
+        min: lpYBounds.min,
+        max: lpYBounds.max,
+        axisLabel: { color: textColor },
+        splitLine: { lineStyle: { color: splitLineColor } },
+      },
+      dataZoom: useSlider
+        ? [
+            { type: "inside", start: 0, end: 100 },
+            { type: "slider", height: 22, bottom: 10, start: 0, end: 100 },
+          ]
+        : [{ type: "inside", start: 0, end: 100 }],
+      series: [
+        {
+          name: "Match LP",
+          type: "line",
+          data: lpValues,
+          showSymbol: enrichedLp.length <= 60,
+          symbolSize: 5,
+          connectNulls: false,
+          lineStyle: { width: 2, color: "#8b5cf6" },
+          itemStyle: { color: "#8b5cf6" },
+          ...(peakLp !== null
+            ? {
+                markLine: {
+                  silent: true,
+                  symbol: "none",
+                  data: [
+                    {
+                      yAxis: peakLp,
+                      name: "Peak LP",
+                      lineStyle: { color: "#22c55e", type: "dotted", width: 1.5 },
+                      label: {
+                        formatter: `Peak ${peakLp.toLocaleString()}`,
+                        color: "#22c55e",
+                        position: "insideEndTop",
+                      },
+                    },
+                  ],
+                },
+              }
+            : {}),
+        },
+        {
+          name: "25-Match EMA",
+          type: "line",
+          data: ema25Values,
+          showSymbol: false,
+          connectNulls: false,
+          smooth: 0.2,
+          lineStyle: { width: 2, color: "#f97316" },
+          itemStyle: { color: "#f97316" },
+        },
+      ],
+    };
+  }, [enrichedLp, isDark, lpYBounds, peakLp, xAxisMode]);
+
+  const activeCount = activeMetric === "mr" ? enrichedMr.length : enrichedLp.length;
 
   return (
-    <section aria-label="Phase MR Trajectory" className="panel">
+    <section aria-label="MR and LP Score Trajectory" className="panel">
       <div className="panel-header">
         <div>
-          <h2>Phase MR Trajectory &amp; Milestone Bands</h2>
+          <h2>MR / LP Score Trajectory</h2>
           <p className="panel-subtitle">
-            Chronological Master Rate with intra-phase 25-match &amp; 100-match EMAs and Master
-            League tiers.
+            {activeMetric === "mr"
+              ? "Chronological Master Rate with intra-phase 25-match & 100-match EMAs and Master League tiers."
+              : "Chronological League Points (LP) with 25-match EMA."}
           </p>
         </div>
 
         <div className="panel-controls">
+          {hasMr && hasLp && (
+            <div className="segmented-buttons" role="group" aria-label="Chart Metric">
+              <button
+                type="button"
+                className={activeMetric === "mr" ? "active" : ""}
+                aria-pressed={activeMetric === "mr"}
+                onClick={() => setMetricChoice("mr")}
+              >
+                MR
+              </button>
+              <button
+                type="button"
+                className={activeMetric === "lp" ? "active" : ""}
+                aria-pressed={activeMetric === "lp"}
+                onClick={() => setMetricChoice("lp")}
+              >
+                LP
+              </button>
+            </div>
+          )}
+
           <div className="segmented-buttons" role="group" aria-label="X-Axis Scale">
             <button
               type="button"
@@ -268,30 +454,32 @@ export function MrTrajectory({ points, loading, dbReady }: MrTrajectoryProps) {
             </button>
           </div>
 
-          <label htmlFor={bandCheckboxId} className="checkbox-inline">
-            <input
-              id={bandCheckboxId}
-              type="checkbox"
-              checked={showAllMasterBands}
-              onChange={(e) => setShowAllMasterBands(e.target.checked)}
-            />
-            <span>Show 1500–1800 bands</span>
-          </label>
+          {activeMetric === "mr" && (
+            <label htmlFor={bandCheckboxId} className="checkbox-inline">
+              <input
+                id={bandCheckboxId}
+                type="checkbox"
+                checked={showAllMasterBands}
+                onChange={(e) => setShowAllMasterBands(e.target.checked)}
+              />
+              <span>Show 1500–1800 bands</span>
+            </label>
+          )}
         </div>
       </div>
 
-      {!dbReady && loading ? (
-        <div className="empty-state">Loading DuckDB-WASM trajectory from matches.parquet…</div>
-      ) : enriched.length === 0 ? (
+      {!initialLoaded && loading ? (
+        <div className="empty-state">Loading score trajectory from Worker API…</div>
+      ) : activeCount === 0 ? (
         <div className="empty-state">
-          No Master Rate (MR) matches found for the current filters. Try clearing filters or
-          exporting ranked matches via <code>bun run sf6 export</code>.
+          No Master Rate (MR) or League Point (LP) matches found for the current filters. Try
+          clearing filters or syncing matches via the Chrome extension.
         </div>
       ) : (
         <EChart
-          option={option}
+          option={activeMetric === "mr" ? mrOption : lpOption}
           height={390}
-          ariaLabel={`Phase MR trajectory chart across ${enriched.length} matches`}
+          ariaLabel={`${activeMetric.toUpperCase()} score trajectory chart across ${activeCount} matches`}
         />
       )}
     </section>
