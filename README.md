@@ -28,10 +28,11 @@ bun run sf6 --help
    ```bash
    bunx wrangler@4 d1 create sf6-stats
    ```
-   Replace the placeholder `database_id` (`00000000-0000-0000-0000-000000000000`) in [`packages/worker/wrangler.jsonc`](./packages/worker/wrangler.jsonc) with the returned UUID, then apply remote migrations and set the ingest secret:
+   Replace the placeholder `database_id` (`00000000-0000-0000-0000-000000000000`) in [`packages/worker/wrangler.jsonc`](./packages/worker/wrangler.jsonc) with the returned UUID, then apply remote migrations, set the ingest secret, and deploy the Worker:
    ```bash
    bun run --cwd packages/worker migrate:remote
-   bunx wrangler@4 secret put INGEST_TOKEN --cwd packages/worker
+   bunx wrangler@4 secret put INGEST_TOKEN --config packages/worker/wrangler.jsonc
+   bun run build:web && bun run --cwd packages/worker deploy
    ```
 2. **Backfill Existing Archives (Optional)**:
    ```bash

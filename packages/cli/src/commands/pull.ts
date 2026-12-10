@@ -1,3 +1,4 @@
+import { appendFile, mkdir } from "node:fs/promises";
 import {
   ArchiveMatchSchema,
   RatingSnapshotSchema,
@@ -7,11 +8,10 @@ import {
 import {
   DEFAULT_ARCHIVE_DIR,
   appendMatchesToArchive,
-  appendRatingSnapshots,
+  getRatingSnapshotsPath,
   listArchiveFiles,
   readArchiveReplayIds,
   readRatingSnapshots,
-  streamArchiveDirectory,
 } from "../db";
 import { rebuildDatabase, type RebuildResult } from "./rebuild";
 
@@ -204,12 +204,6 @@ async function fetchExportNdjson<T>(options: {
   return records;
 }
 
-function formatSnapshotStreamKey(
-  snapshot: Pick<RatingSnapshot, "my_cfn_id" | "phase_id" | "my_char_id">,
-): string {
-  return `${snapshot.my_cfn_id}:${snapshot.phase_id}:${snapshot.my_char_id}`;
-}
-
 function formatSnapshotExactKey(snapshot: RatingSnapshot): string {
   return [
     snapshot.captured_at,
@@ -222,43 +216,68 @@ function formatSnapshotExactKey(snapshot: RatingSnapshot): string {
   ].join("|");
 }
 
-function hasSameRatingValues(a: RatingSnapshot, b: RatingSnapshot): boolean {
-  return (
-    a.master_rating === b.master_rating &&
-    a.league_point === b.league_point &&
-    a.league_rank === b.league_rank
-  );
+async function selectNewSnapshotsExact(
+  archiveDir: string,
+  snapshots: readonly RatingSnapshot[],
+): Promise<{ toAppend: RatingSnapshot[]; skippedCount: number }> {
+  const validated = snapshots.map((snapshot) => RatingSnapshotSchema.parse(snapshot));
+  if (validated.length === 0) {
+    return { toAppend: [], skippedCount: 0 };
+  }
+
+  const existingSnapshots = await readRatingSnapshots(archiveDir);
+  const exactKeys = new Set<string>(existingSnapshots.map(formatSnapshotExactKey));
+  const sortedIncoming = [...validated].sort((a, b) => a.captured_at - b.captured_at);
+  const toAppend: RatingSnapshot[] = [];
+  let skippedCount = 0;
+
+  for (const item of sortedIncoming) {
+    const exactKey = formatSnapshotExactKey(item);
+    if (exactKeys.has(exactKey)) {
+      skippedCount += 1;
+      continue;
+    }
+    exactKeys.add(exactKey);
+    toAppend.push(item);
+  }
+
+  return { toAppend, skippedCount };
 }
 
-async function computeLatestMatchAtByStream(
+async function appendExactRatingSnapshots(
   archiveDir: string,
-  pulledMatches: readonly ArchiveMatch[],
-): Promise<Map<string, number>> {
-  const latestByStream = new Map<string, number>();
+  snapshots: readonly RatingSnapshot[],
+): Promise<{ appendedCount: number; skippedCount: number; filePath: string | null }> {
+  const { toAppend, skippedCount } = await selectNewSnapshotsExact(archiveDir, snapshots);
+  if (toAppend.length === 0) {
+    return { appendedCount: 0, skippedCount, filePath: null };
+  }
 
-  const recordMatch = (m: ArchiveMatch): void => {
-    const key = `${m.my_cfn_id}:${m.phase_id}:${m.my_char_id}`;
-    const prev = latestByStream.get(key);
-    if (prev === undefined || m.played_at > prev) {
-      latestByStream.set(key, m.played_at);
+  await mkdir(archiveDir, { recursive: true });
+  const targetPath = getRatingSnapshotsPath(archiveDir);
+  let prefix = "";
+  const existingFile = Bun.file(targetPath);
+  if ((await existingFile.exists()) && existingFile.size > 0) {
+    const lastByte = await existingFile.slice(existingFile.size - 1, existingFile.size).text();
+    if (lastByte !== "\n") {
+      prefix = "\n";
     }
+  }
+
+  const payload = `${prefix}${toAppend.map((item) => JSON.stringify(item)).join("\n")}\n`;
+  await appendFile(targetPath, payload, "utf8");
+
+  return {
+    appendedCount: toAppend.length,
+    skippedCount,
+    filePath: targetPath,
   };
-
-  for await (const existing of streamArchiveDirectory(archiveDir)) {
-    recordMatch(existing);
-  }
-  for (const match of pulledMatches) {
-    recordMatch(match);
-  }
-
-  return latestByStream;
 }
 
 async function simulateDryRunCounts(options: {
   archiveDir: string;
   matches: readonly ArchiveMatch[];
   snapshots: readonly RatingSnapshot[];
-  latestMatchAtByStream: ReadonlyMap<string, number>;
 }): Promise<{
   matchesAppended: number;
   matchesSkipped: number;
@@ -284,53 +303,13 @@ async function simulateDryRunCounts(options: {
     matchesAppended += 1;
   }
 
-  const existingSnapshots = await readRatingSnapshots(options.archiveDir);
-  const exactKeys = new Set<string>();
-  const latestByStream = new Map<string, RatingSnapshot>();
-
-  for (const item of existingSnapshots) {
-    exactKeys.add(formatSnapshotExactKey(item));
-    const streamKey = formatSnapshotStreamKey(item);
-    const prev = latestByStream.get(streamKey);
-    if (prev === undefined || item.captured_at >= prev.captured_at) {
-      latestByStream.set(streamKey, item);
-    }
-  }
-
-  const sortedIncoming = [...options.snapshots].sort((a, b) => a.captured_at - b.captured_at);
-  let snapshotsAppended = 0;
-  let snapshotsSkipped = 0;
-
-  for (const item of sortedIncoming) {
-    const exactKey = formatSnapshotExactKey(item);
-    if (exactKeys.has(exactKey)) {
-      snapshotsSkipped += 1;
-      continue;
-    }
-
-    const streamKey = formatSnapshotStreamKey(item);
-    const prev = latestByStream.get(streamKey);
-    const latestMatchAt = options.latestMatchAtByStream.get(streamKey);
-    const hadNewMatchAfterPrev =
-      prev !== undefined && latestMatchAt !== undefined && latestMatchAt > prev.captured_at;
-
-    if (prev !== undefined && hasSameRatingValues(prev, item) && !hadNewMatchAfterPrev) {
-      snapshotsSkipped += 1;
-      continue;
-    }
-
-    exactKeys.add(exactKey);
-    if (prev === undefined || item.captured_at >= prev.captured_at) {
-      latestByStream.set(streamKey, item);
-    }
-    snapshotsAppended += 1;
-  }
+  const snapshotSelection = await selectNewSnapshotsExact(options.archiveDir, options.snapshots);
 
   return {
     matchesAppended,
     matchesSkipped,
-    snapshotsAppended,
-    snapshotsSkipped,
+    snapshotsAppended: snapshotSelection.toAppend.length,
+    snapshotsSkipped: snapshotSelection.skippedCount,
   };
 }
 
@@ -372,17 +351,11 @@ export async function pullFromWorker(options: PullOptions): Promise<PullResult> 
       })
     : [];
 
-  const latestMatchAtByStream =
-    snapshots.length > 0
-      ? await computeLatestMatchAtByStream(archiveDir, matches)
-      : new Map<string, number>();
-
   if (dryRun) {
     const counts = await simulateDryRunCounts({
       archiveDir,
       matches,
       snapshots,
-      latestMatchAtByStream,
     });
     return {
       baseUrl,
@@ -402,8 +375,8 @@ export async function pullFromWorker(options: PullOptions): Promise<PullResult> 
 
   const matchWrite = await appendMatchesToArchive(matches, { archiveDir });
   const snapshotWrite = includeSnapshots
-    ? await appendRatingSnapshots(snapshots, { archiveDir, latestMatchAtByStream })
-    : { appendedCount: 0, skippedCount: 0, filePath: null, appendedSnapshots: [] };
+    ? await appendExactRatingSnapshots(archiveDir, snapshots)
+    : { appendedCount: 0, skippedCount: 0, filePath: null };
 
   let rebuildResult: RebuildResult | null = null;
   if (rebuild) {

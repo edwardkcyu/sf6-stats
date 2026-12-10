@@ -307,6 +307,61 @@ describe("pullFromWorker", () => {
 
     expect(readdirSync(archiveDir)).toEqual([]);
   });
+
+  test("preserves older historical snapshots with matching rating values when newer snapshot exists locally", async () => {
+    const archiveDir = createTempDir("sf6-pull-history-snap-");
+    const newerSnap = makeRatingSnapshot({ captured_at: 1793491300, master_rating: 1500 });
+    const olderSnap = makeRatingSnapshot({ captured_at: 1793491100, master_rating: 1500 });
+    const midSnap = makeRatingSnapshot({ captured_at: 1793491200, master_rating: 1510 });
+
+    const fetchOnlyNewer: FetchLike = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("type=matches")) {
+        return makeChunkedNdjsonResponse([]);
+      }
+      return makeChunkedNdjsonResponse([`${JSON.stringify(newerSnap)}\n`]);
+    };
+
+    const seed = await pullFromWorker({
+      url: "https://sf6-stats.example.workers.dev",
+      token: "tok",
+      archiveDir,
+      fetchImpl: fetchOnlyNewer,
+    });
+    expect(seed.snapshotsAppended).toBe(1);
+
+    const fetchAllThree: FetchLike = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("type=matches")) {
+        return makeChunkedNdjsonResponse([]);
+      }
+      return makeChunkedNdjsonResponse([
+        `${JSON.stringify(olderSnap)}\n${JSON.stringify(midSnap)}\n${JSON.stringify(newerSnap)}\n`,
+      ]);
+    };
+
+    const dry = await pullFromWorker({
+      url: "https://sf6-stats.example.workers.dev",
+      token: "tok",
+      archiveDir,
+      dryRun: true,
+      fetchImpl: fetchAllThree,
+    });
+    expect(dry.snapshotsAppended).toBe(2);
+    expect(dry.snapshotsSkipped).toBe(1);
+
+    const applied = await pullFromWorker({
+      url: "https://sf6-stats.example.workers.dev",
+      token: "tok",
+      archiveDir,
+      fetchImpl: fetchAllThree,
+    });
+    expect(applied.snapshotsAppended).toBe(2);
+    expect(applied.snapshotsSkipped).toBe(1);
+
+    const persisted = await readRatingSnapshots(archiveDir);
+    expect(persisted.map((s) => s.captured_at)).toEqual([1793491300, 1793491100, 1793491200]);
+  });
 });
 
 describe("sf6 pull CLI & deploy workflow", () => {
