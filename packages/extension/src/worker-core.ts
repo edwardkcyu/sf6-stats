@@ -23,7 +23,6 @@ import {
   DEFAULT_LOCALE,
   DEFAULT_MAX_PAGES,
   DEFAULT_SERVER_URL,
-  buildBattlelogPageUrl,
   isAllowedServerUrl,
   isBucklerUrl,
   isLoopbackServerUrl,
@@ -53,15 +52,16 @@ export const PROGRESS_STORAGE_KEY = "sf6_sync_progress";
 
 export const DAILY_HEARTBEAT_ALARM = "sf6-daily-heartbeat";
 export const HEARTBEAT_PERIOD_MINUTES = 60;
-export const AUTH_NOTIFICATION_ID = "sf6-buckler-auth-expired";
 export const SYNC_COMMAND_NAME = "sync-now";
+
+export const DEFAULT_ACTION_TITLE = "SF6 Stats — Sync Buckler Ranked Matches";
+export const AUTH_EXPIRED_BADGE_TEXT = "AUTH";
+export const AUTH_EXPIRED_BADGE_COLOR = "#d97706";
+export const AUTH_EXPIRED_BADGE_TEXT_COLOR = "#ffffff";
+export const AUTH_EXPIRED_ACTION_TITLE = "SF6 Stats — Buckler session expired (click to sign in)";
 
 const STALE_LOCK_MS = 120_000;
 const DEFAULT_AUTO_SYNC_INTERVAL_HOURS = 24;
-
-// Embedded 1x1 PNG data URL so chrome.notifications.create() never references a missing file.
-export const NOTIFICATION_ICON_DATA_URL =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   cfnId: DEFAULT_CFN_ID,
@@ -435,30 +435,26 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     };
   }
 
-  async function setBadge(text: string, color: string): Promise<void> {
+  async function setBadge(
+    text: string,
+    color: string,
+    title: string = DEFAULT_ACTION_TITLE,
+  ): Promise<void> {
     await api.action.setBadgeBackgroundColor({ color });
+    await api.action.setBadgeTextColor?.({ color: AUTH_EXPIRED_BADGE_TEXT_COLOR });
     await api.action.setBadgeText({ text });
+    await api.action.setTitle?.({ title });
   }
 
-  async function clearAuthNotification(): Promise<void> {
-    if (!api.notifications) {
-      return;
+  async function syncAuthBadgeState(autoStateOverride?: AutoSyncState): Promise<void> {
+    const autoState = autoStateOverride ?? (await loadAutoSyncState());
+    if (autoState.authRequired) {
+      await setBadge(
+        AUTH_EXPIRED_BADGE_TEXT,
+        AUTH_EXPIRED_BADGE_COLOR,
+        AUTH_EXPIRED_ACTION_TITLE,
+      );
     }
-    await api.notifications.clear(AUTH_NOTIFICATION_ID);
-  }
-
-  async function notifyAuthExpired(): Promise<void> {
-    if (!api.notifications) {
-      return;
-    }
-    await api.notifications.create(AUTH_NOTIFICATION_ID, {
-      type: "basic",
-      iconUrl: NOTIFICATION_ICON_DATA_URL,
-      title: "SF6 Stats — Buckler Session Expired",
-      message: "Click to open Buckler's Boot Camp and sign in; sync will resume automatically.",
-      buttons: [{ title: "Log in to Buckler" }],
-      requireInteraction: true,
-    });
   }
 
   async function downloadJsonInServiceWorker(filename: string, jsonText: string): Promise<void> {
@@ -618,7 +614,6 @@ export function createExtensionController(deps: WorkerControllerDeps) {
           pendingDeliveryMode: null,
           pendingAuthTrigger: null,
         });
-        await clearAuthNotification();
       }
 
       const batch = buildCaptureBatch({
@@ -662,7 +657,6 @@ export function createExtensionController(deps: WorkerControllerDeps) {
           pendingDeliveryMode: null,
           pendingAuthTrigger: null,
         });
-        await clearAuthNotification();
         await setBadge("0", "#64748b");
         outcome = { ok: true };
       } else {
@@ -728,7 +722,6 @@ export function createExtensionController(deps: WorkerControllerDeps) {
             pendingAuthTrigger: null,
             ...(deliveryMode === "auto" ? { pendingDeliveryRetry: false } : {}),
           });
-          await clearAuthNotification();
 
           if (batch.matches.length > 0) {
             const countText = String(delivery.ingestResponse?.insertedCount ?? batch.matches.length);
@@ -786,15 +779,11 @@ export function createExtensionController(deps: WorkerControllerDeps) {
           pendingDeliveryMode: deliveryMode,
           pendingAuthTrigger: trigger,
         });
-        await setBadge("AUTH", "#d97706");
-        if (
-          !(
-            prevAuto.authRequired &&
-            (trigger === "alarm" || trigger === "startup" || trigger === "reauth")
-          )
-        ) {
-          await notifyAuthExpired();
-        }
+        await setBadge(
+          AUTH_EXPIRED_BADGE_TEXT,
+          AUTH_EXPIRED_BADGE_COLOR,
+          AUTH_EXPIRED_ACTION_TITLE,
+        );
       } else {
         await setBadge("ERR", "#dc2626");
       }
@@ -834,6 +823,9 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     });
 
     if (!shouldRunScheduledSync(currentMs, state, settings)) {
+      if (state.authRequired) {
+        await syncAuthBadgeState(state);
+      }
       return {
         ran: false,
         reason: state.authRequired
@@ -855,18 +847,6 @@ export function createExtensionController(deps: WorkerControllerDeps) {
 
     const response = await runSync("auto", trigger, { settings, ingestToken });
     return { ran: true, response };
-  }
-
-  async function handleNotificationAction(notificationId: string): Promise<void> {
-    if (notificationId !== AUTH_NOTIFICATION_ID) {
-      return;
-    }
-    const settings = await loadSettings();
-    await api.tabs.create({
-      url: buildBattlelogPageUrl(settings.cfnId, settings.locale),
-      active: true,
-    });
-    await clearAuthNotification();
   }
 
   async function handleInternalMessage(message: unknown): Promise<BackgroundResponse> {
@@ -1017,10 +997,12 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     }
     await saveProgress({ ...IDLE_PROGRESS });
     await ensureDailyHeartbeatAlarm();
+    await syncAuthBadgeState();
   }
 
   async function handleStartup(): Promise<void> {
     await ensureDailyHeartbeatAlarm();
+    await syncAuthBadgeState();
     await handleHeartbeatCheck("startup");
   }
 
@@ -1047,14 +1029,6 @@ export function createExtensionController(deps: WorkerControllerDeps) {
 
     api.alarms?.onAlarm.addListener((alarm) => {
       void handleAlarm(alarm);
-    });
-
-    api.notifications?.onClicked.addListener((notificationId) => {
-      void handleNotificationAction(notificationId);
-    });
-
-    api.notifications?.onButtonClicked?.addListener((notificationId) => {
-      void handleNotificationAction(notificationId);
     });
 
     api.commands?.onCommand.addListener((command) => {
@@ -1107,7 +1081,6 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     runSync,
     handleInternalMessage,
     handleExternalMessage,
-    handleNotificationAction,
     handleInstalled,
     handleStartup,
     handleAlarm,

@@ -848,7 +848,8 @@ describe("Extension Bun.build() bundle", () => {
     };
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.icons).toBeUndefined();
-    expect(manifest.permissions).toEqual(["tabs", "storage", "downloads", "alarms", "notifications"]);
+    expect(manifest.permissions).toEqual(["tabs", "storage", "downloads", "alarms"]);
+    expect(manifest.permissions).not.toContain("notifications");
     expect(manifest.host_permissions).toContain("https://www.streetfighter.com/6/buckler/*");
     expect(manifest.host_permissions).toContain("https://*.workers.dev/*");
     expect(manifest.host_permissions).not.toContain("<all_urls>");

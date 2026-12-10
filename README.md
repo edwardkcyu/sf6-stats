@@ -17,7 +17,7 @@ bun run sf6 --help
 
 ## Architecture (v2)
 
-1. **Chrome MV3 Extension (`packages/extension`)**: Uses Chrome's authenticated Buckler's Boot Camp session (`credentials: "include"` + `host_permissions`, no open Buckler tab required) with a 60-minute `chrome.alarms` heartbeat for daily catch-up syncs, `chrome.notifications` alerts on session expiry, `Alt+Shift+S` shortcut, and `externally_connectable` support for the dashboard's **Sync Now** button.
+1. **Chrome MV3 Extension (`packages/extension`)**: Uses Chrome's authenticated Buckler's Boot Camp session (`credentials: "include"` + `host_permissions`, no open Buckler tab required) with a 60-minute `chrome.alarms` heartbeat for daily catch-up syncs, an `AUTH` icon badge overlay on session expiry, `Alt+Shift+S` shortcut, and `externally_connectable` support for the dashboard's **Sync Now** button.
 2. **Cloudflare Worker + D1 (`packages/worker`)**: Same-origin deployment via `packages/worker/wrangler.jsonc` serving `packages/web/dist` at `/` (Workers Static Assets) and `/api/*` (`health`, `known-replays`, `ingest`, `trajectory`, `history`, `export.jsonl`) backed by Cloudflare D1 (`$0/month` free tier, no credit card required).
 3. **Web Dashboard (`packages/web`)**: Lean React + ECharts SPA displaying **Match History** (paginated, search/rival filter, H2H stats) and the **MR/LP Score Chart** with a header **Sync Now** button and relative sync status.
 4. **Local CLI & Portable Backups (`packages/cli`)**: `bun run sf6 pull` streams portable NDJSON backups from `/api/export.jsonl` into `data/archive/phase_XX.jsonl` and `rating_snapshots.jsonl`, with optional `--rebuild` into local `bun:sqlite`.

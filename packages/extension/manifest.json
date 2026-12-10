@@ -7,8 +7,7 @@
     "tabs",
     "storage",
     "downloads",
-    "alarms",
-    "notifications"
+    "alarms"
   ],
   "host_permissions": [
     "https://www.streetfighter.com/6/buckler/*",

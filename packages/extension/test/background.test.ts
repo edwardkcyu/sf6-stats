@@ -3,13 +3,16 @@ import type {
   ChromeAlarmInfo,
   ChromeApi,
   ChromeMessageSender,
-  ChromeNotificationOptions,
   ChromeStorageArea,
   ChromeTabInfo,
 } from "../src/chrome-api";
 import {
-  AUTH_NOTIFICATION_ID,
+  AUTH_EXPIRED_ACTION_TITLE,
+  AUTH_EXPIRED_BADGE_COLOR,
+  AUTH_EXPIRED_BADGE_TEXT,
+  AUTH_EXPIRED_BADGE_TEXT_COLOR,
   DAILY_HEARTBEAT_ALARM,
+  DEFAULT_ACTION_TITLE,
   SYNC_COMMAND_NAME,
   createExtensionController,
 } from "../src/worker-core";
@@ -56,15 +59,24 @@ function createMockChromeApi() {
   const local = createMemoryStorageArea();
   const session = createMemoryStorageArea();
   const alarms = new Map<string, ChromeAlarmInfo>();
-  const notifications = new Map<string, ChromeNotificationOptions>();
   const createdTabs: Array<{ url: string; active?: boolean }> = [];
   const downloads: Array<{ url: string; filename?: string }> = [];
-  const badgeHistory: Array<{ text?: string; color?: string }> = [];
+  const badgeHistory: Array<{
+    text?: string;
+    color?: string;
+    textColor?: string;
+    title?: string;
+  }> = [];
+  const actionState = {
+    badgeText: "",
+    badgeColor: "",
+    badgeTextColor: "",
+    title: DEFAULT_ACTION_TITLE,
+  };
 
   const installedListeners: Array<(details: { reason: string }) => void> = [];
   const startupListeners: Array<() => void> = [];
   const alarmListeners: Array<(alarm: ChromeAlarmInfo) => void> = [];
-  const notificationClickListeners: Array<(id: string) => void> = [];
   const commandListeners: Array<(command: string, tab?: ChromeTabInfo) => void> = [];
 
   const api: ChromeApi = {
@@ -107,10 +119,20 @@ function createMockChromeApi() {
     },
     action: {
       setBadgeText: async ({ text }) => {
+        actionState.badgeText = text;
         badgeHistory.push({ text });
       },
       setBadgeBackgroundColor: async ({ color }) => {
+        actionState.badgeColor = color;
         badgeHistory.push({ color });
+      },
+      setBadgeTextColor: async ({ color }) => {
+        actionState.badgeTextColor = color;
+        badgeHistory.push({ textColor: color });
+      },
+      setTitle: async ({ title }) => {
+        actionState.title = title;
+        badgeHistory.push({ title });
       },
     },
     alarms: {
@@ -127,19 +149,6 @@ function createMockChromeApi() {
         addListener: (cb) => alarmListeners.push(cb),
       },
     },
-    notifications: {
-      create: async (id, options) => {
-        notifications.set(id, options);
-        return id;
-      },
-      clear: async (id) => notifications.delete(id),
-      onClicked: {
-        addListener: (cb) => notificationClickListeners.push(cb),
-      },
-      onButtonClicked: {
-        addListener: () => undefined,
-      },
-    },
     commands: {
       onCommand: {
         addListener: (cb) => commandListeners.push(cb),
@@ -152,14 +161,13 @@ function createMockChromeApi() {
     local,
     session,
     alarms,
-    notifications,
     createdTabs,
     downloads,
     badgeHistory,
+    actionState,
     installedListeners,
     startupListeners,
     alarmListeners,
-    notificationClickListeners,
     commandListeners,
   };
 }
@@ -345,7 +353,7 @@ describe("MV3 service worker controller", () => {
     expect(mock.badgeHistory.some((b) => b.text === "1")).toBe(true);
   });
 
-  test("detects Buckler session expiry (401, login redirect, missing __NEXT_DATA__, non-JSON), alerts, and auto-resumes on reauth", async () => {
+  test("detects Buckler session expiry (401, login redirect, missing __NEXT_DATA__, non-JSON), overlays AUTH icon badge, restores across restarts, and auto-resumes on reauth", async () => {
     const scenarios = [
       {
         name: "HTTP 401",
@@ -407,20 +415,14 @@ describe("MV3 service worker controller", () => {
       expect(res.ok, scenario.name).toBe(false);
       expect(res.status?.autoSync.authRequired, scenario.name).toBe(true);
       expect(res.status?.autoSync.pendingAuthRetry, scenario.name).toBe(true);
-      expect(mock.badgeHistory.some((b) => b.text === "AUTH"), scenario.name).toBe(true);
-
-      const notif = mock.notifications.get(AUTH_NOTIFICATION_ID);
-      expect(notif, scenario.name).toBeDefined();
-      expect(notif?.iconUrl.startsWith("data:image/png;base64,")).toBe(true);
-
-      // Clicking notification opens Buckler Battlelog tab
-      await controller.handleNotificationAction(AUTH_NOTIFICATION_ID);
-      expect(mock.createdTabs).toHaveLength(1);
-      expect(mock.createdTabs[0]!.url).toContain("/6/buckler/en/profile/1155748759/battlelog/rank");
-      expect(mock.notifications.has(AUTH_NOTIFICATION_ID)).toBe(false);
+      expect(mock.actionState.badgeText, scenario.name).toBe(AUTH_EXPIRED_BADGE_TEXT);
+      expect(mock.actionState.badgeColor, scenario.name).toBe(AUTH_EXPIRED_BADGE_COLOR);
+      expect(mock.actionState.badgeTextColor, scenario.name).toBe(AUTH_EXPIRED_BADGE_TEXT_COLOR);
+      expect(mock.actionState.title, scenario.name).toBe(AUTH_EXPIRED_ACTION_TITLE);
+      expect(mock.createdTabs).toHaveLength(0);
     }
 
-    // Re-auth resume when content script sends BUCKLER_SESSION_READY
+    // Re-auth resume when content script sends BUCKLER_SESSION_READY + badge persistence across restart/update/alarm
     const mock = createMockChromeApi();
     let recovered = false;
     const controller = createExtensionController({
@@ -460,6 +462,33 @@ describe("MV3 service worker controller", () => {
     const expired = await controller.runSync("auto", "alarm");
     expect(expired.ok).toBe(false);
     expect(expired.status?.autoSync.pendingAuthRetry).toBe(true);
+    expect(mock.actionState.badgeText).toBe(AUTH_EXPIRED_BADGE_TEXT);
+    expect(mock.actionState.title).toBe(AUTH_EXPIRED_ACTION_TITLE);
+
+    // Simulate browser restart clearing ephemeral action badge/title while local storage persists
+    const resetActionState = () => {
+      mock.actionState.badgeText = "";
+      mock.actionState.badgeColor = "";
+      mock.actionState.badgeTextColor = "";
+      mock.actionState.title = DEFAULT_ACTION_TITLE;
+    };
+
+    resetActionState();
+    await controller.handleStartup();
+    expect(mock.actionState.badgeText).toBe(AUTH_EXPIRED_BADGE_TEXT);
+    expect(mock.actionState.title).toBe(AUTH_EXPIRED_ACTION_TITLE);
+
+    resetActionState();
+    const alarmSkip = await controller.handleHeartbeatCheck("alarm");
+    expect(alarmSkip.ran).toBe(false);
+    expect(alarmSkip.reason).toBe("auth_required");
+    expect(mock.actionState.badgeText).toBe(AUTH_EXPIRED_BADGE_TEXT);
+    expect(mock.actionState.title).toBe(AUTH_EXPIRED_ACTION_TITLE);
+
+    resetActionState();
+    await controller.handleInstalled({ reason: "update" });
+    expect(mock.actionState.badgeText).toBe(AUTH_EXPIRED_BADGE_TEXT);
+    expect(mock.actionState.title).toBe(AUTH_EXPIRED_ACTION_TITLE);
 
     recovered = true;
     const resumed = await controller.handleInternalMessage({
@@ -469,6 +498,8 @@ describe("MV3 service worker controller", () => {
     expect(resumed.ok).toBe(true);
     expect(resumed.status?.autoSync.authRequired).toBe(false);
     expect(resumed.status?.autoSync.pendingAuthRetry).toBe(false);
+    expect(mock.actionState.badgeText).toBe("0");
+    expect(mock.actionState.title).toBe(DEFAULT_ACTION_TITLE);
   });
 
   test("manages 60-min heartbeat alarm, skips when recent/unconfigured/unreachable, and never downloads on alarm failure", async () => {
