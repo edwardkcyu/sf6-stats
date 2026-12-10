@@ -32,6 +32,7 @@ import {
   parseBucklerProfileUrl,
 } from "./parser";
 import {
+  BucklerAuthError,
   buildCaptureBatch,
   deliverCaptureBatch,
   fetchBucklerBattlelogContext,
@@ -553,7 +554,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
 
       // If /play.json failed with BucklerAuthError, bubble it so auth expiry handling triggers.
       if (!playResult.ok && playResult.error && /session may have expired|HTTP 40[13]|redirected to login/i.test(playResult.error)) {
-        throw new Error(playResult.error);
+        throw new BucklerAuthError(playResult.error);
       }
 
       const batch = buildCaptureBatch({
