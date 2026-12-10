@@ -159,7 +159,7 @@ export function SyncHeader({
         setExtStatus(snapshot);
         if (!snapshot.authRequired && !snapshot.syncing) {
           setAuthRequired(false);
-          if (snapshot.lastSync?.ok) {
+          if (snapshot.lastSync) {
             applyCompletedSync(snapshot.lastSync);
           }
         }
