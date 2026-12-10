@@ -4,6 +4,7 @@ import { runBench100kCommand } from "./bench/seed100k";
 import { runExportCommand } from "./commands/export";
 import { runExportSheetsCommand } from "./commands/export-sheets";
 import { runLogCommand } from "./commands/log";
+import { runPullCommand } from "./commands/pull";
 import { runRebuildCommand } from "./commands/rebuild";
 import { runRecapCommand } from "./commands/recap";
 import { runRivalsCommand } from "./commands/rivals";
@@ -35,6 +36,7 @@ function formatHelp(player: PlayerConfig): string {
     "  bun run sf6 export       Export sanitized matches.parquet and summary.json to data/export/",
     "  bun run sf6 export:sheets Export < 1,000-row summary CSVs or push to Google Sheets API",
     "  bun run sf6 sync         Ingest inbox, export Parquet/summary.json, and optionally --push via PR",
+    "  bun run sf6 pull         Pull portable JSONL backups from Cloudflare Worker into data/archive/",
     "  bun run sf6 rebuild      Rebuild sf6_stats.db from data/archive/*.jsonl",
     "  bun run sf6 bench:100k   Run 100,000-match synthetic rebuild & query benchmark",
     "  bun run sf6 --version    Print CLI version and configured CFN profile",
@@ -76,6 +78,10 @@ export async function runCli(args: readonly string[]): Promise<number> {
 
   if (cmd === "sync") {
     return runSyncCommand(args.slice(1));
+  }
+
+  if (cmd === "pull") {
+    return runPullCommand(args.slice(1));
   }
 
   if (cmd === "rebuild") {
