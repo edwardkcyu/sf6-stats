@@ -1,0 +1,999 @@
+import { DEFAULT_CFN_ID } from "@sf6-stats/shared/constants";
+import type {
+  ActiveTabStatus,
+  AutoSyncState,
+  BackgroundRequest,
+  BackgroundResponse,
+  ChromeApi,
+  ChromeMessageSender,
+  ChromeTabInfo,
+  ExtensionSettings,
+  ExtensionStatusSnapshot,
+  ExternalBackgroundRequest,
+  ExternalBackgroundResponse,
+  ExternalStatusSnapshot,
+  SyncProgressState,
+  SyncSummaryRecord,
+  SyncTrigger,
+} from "./chrome-api";
+import {
+  DEFAULT_DELAY_MS,
+  DEFAULT_JITTER_MS,
+  DEFAULT_KNOWN_REPLAYS_LIMIT,
+  DEFAULT_LOCALE,
+  DEFAULT_MAX_PAGES,
+  DEFAULT_SERVER_URL,
+  buildBattlelogPageUrl,
+  isAllowedServerUrl,
+  isBucklerUrl,
+  isLoopbackServerUrl,
+  isRemoteHttpsServerUrl,
+  normalizeServerUrl,
+  parseBucklerProfileUrl,
+} from "./parser";
+import {
+  buildCaptureBatch,
+  deliverCaptureBatch,
+  fetchBucklerBattlelogContext,
+  fetchBucklerJsonDirect,
+  fetchBucklerPlaySnapshot,
+  fetchIngestServerHealth,
+  fetchKnownReplayIds,
+  hasDeliverableCaptureData,
+  isBucklerAuthError,
+  paginateBucklerBattlelog,
+} from "./sync";
+
+export const SETTINGS_STORAGE_KEY = "sf6_settings";
+export const TOKEN_STORAGE_KEY = "sf6_ingest_token";
+export const LAST_SYNC_STORAGE_KEY = "sf6_last_sync";
+export const AUTO_SYNC_STORAGE_KEY = "sf6_auto_sync_state";
+export const PROGRESS_STORAGE_KEY = "sf6_sync_progress";
+
+export const DAILY_HEARTBEAT_ALARM = "sf6-daily-heartbeat";
+export const HEARTBEAT_PERIOD_MINUTES = 60;
+export const AUTH_NOTIFICATION_ID = "sf6-buckler-auth-expired";
+export const SYNC_COMMAND_NAME = "sync-now";
+
+const STALE_LOCK_MS = 120_000;
+const DEFAULT_AUTO_SYNC_INTERVAL_HOURS = 24;
+
+// Embedded 1x1 PNG data URL so chrome.notifications.create() never references a missing file.
+export const NOTIFICATION_ICON_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+export const DEFAULT_SETTINGS: ExtensionSettings = {
+  cfnId: DEFAULT_CFN_ID,
+  locale: DEFAULT_LOCALE,
+  serverUrl: DEFAULT_SERVER_URL,
+  maxPages: DEFAULT_MAX_PAGES,
+  delayMs: DEFAULT_DELAY_MS,
+  autoSyncEnabled: true,
+  autoSyncIntervalHours: DEFAULT_AUTO_SYNC_INTERVAL_HOURS,
+};
+
+export const DEFAULT_AUTO_SYNC_STATE: AutoSyncState = {
+  lastSuccessSyncAt: null,
+  lastHeartbeatAt: null,
+  authRequired: false,
+  authRequiredAt: null,
+  pendingAuthRetry: false,
+};
+
+export const IDLE_PROGRESS: SyncProgressState = {
+  state: "idle",
+  startedAt: null,
+  updatedAt: null,
+  currentPage: 0,
+  maxPages: DEFAULT_MAX_PAGES,
+  collectedCount: 0,
+  message: "Ready",
+};
+
+export interface WorkerControllerDeps {
+  api: ChromeApi;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
+}
+
+/** Validates and merges partial user settings onto `base`. */
+export function sanitizeSettings(
+  raw: Partial<ExtensionSettings> | undefined,
+  base: ExtensionSettings,
+): ExtensionSettings {
+  const next: ExtensionSettings = { ...base };
+
+  if (raw?.cfnId !== undefined) {
+    const parsed = Number(raw.cfnId);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      throw new Error("CFN ID must be a positive integer");
+    }
+    next.cfnId = parsed;
+  }
+
+  if (raw?.locale !== undefined) {
+    const trimmed = raw.locale.trim().toLowerCase();
+    if (!/^[a-z]{2,5}(-[a-z0-9]{2,4})?$/.test(trimmed)) {
+      throw new Error("Locale must be a valid Buckler locale code (e.g. en, ja)");
+    }
+    next.locale = trimmed;
+  }
+
+  if (raw?.serverUrl !== undefined) {
+    if (!isAllowedServerUrl(raw.serverUrl)) {
+      throw new Error(
+        "Ingest server URL must use https://... or local loopback http://127.0.0.1 / localhost",
+      );
+    }
+    next.serverUrl = normalizeServerUrl(raw.serverUrl);
+  }
+
+  if (raw?.maxPages !== undefined) {
+    const parsed = Number(raw.maxPages);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) {
+      throw new Error("Max pages must be an integer between 1 and 10");
+    }
+    next.maxPages = parsed;
+  }
+
+  if (raw?.delayMs !== undefined) {
+    const parsed = Number(raw.delayMs);
+    if (!Number.isInteger(parsed) || parsed < DEFAULT_DELAY_MS || parsed > 15000) {
+      throw new Error(`Page delay must be an integer between ${DEFAULT_DELAY_MS} and 15000 ms`);
+    }
+    next.delayMs = parsed;
+  }
+
+  if (raw?.autoSyncEnabled !== undefined) {
+    next.autoSyncEnabled = Boolean(raw.autoSyncEnabled);
+  }
+
+  if (raw?.autoSyncIntervalHours !== undefined) {
+    const parsed = Number(raw.autoSyncIntervalHours);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 168) {
+      throw new Error("Auto-sync interval must be an integer between 1 and 168 hours");
+    }
+    next.autoSyncIntervalHours = parsed;
+  }
+
+  return next;
+}
+
+/** Pure predicate determining whether a scheduled heartbeat should trigger a sync now. */
+export function shouldRunScheduledSync(
+  nowMs: number,
+  state: AutoSyncState,
+  settings: ExtensionSettings,
+): boolean {
+  if (!settings.autoSyncEnabled || state.authRequired) {
+    return false;
+  }
+  if (state.lastSuccessSyncAt === null) {
+    return true;
+  }
+  const intervalMs = settings.autoSyncIntervalHours * 3_600_000;
+  return nowMs - state.lastSuccessSyncAt >= intervalMs;
+}
+
+/** Checks whether an external message sender origin is authorized to control sync. */
+export function isAllowedExternalSender(
+  sender: ChromeMessageSender,
+  settings: ExtensionSettings,
+): boolean {
+  const rawOrigin = sender.origin ?? sender.url;
+  if (!rawOrigin) {
+    return false;
+  }
+  let senderOrigin: string;
+  let senderHostname: string;
+  let senderProtocol: string;
+  try {
+    const parsed = new URL(rawOrigin);
+    senderOrigin = parsed.origin;
+    senderHostname = parsed.hostname.toLowerCase();
+    senderProtocol = parsed.protocol;
+  } catch {
+    return false;
+  }
+
+  if (
+    senderProtocol === "http:" &&
+    (senderHostname === "localhost" || senderHostname === "127.0.0.1")
+  ) {
+    return true;
+  }
+
+  try {
+    const configuredOrigin = new URL(normalizeServerUrl(settings.serverUrl)).origin;
+    if (senderOrigin === configuredOrigin) {
+      return true;
+    }
+  } catch {
+    // Ignore invalid serverUrl
+  }
+
+  return false;
+}
+
+function buildExternalStatus(status: ExtensionStatusSnapshot): ExternalStatusSnapshot {
+  return {
+    syncing: status.progress.state === "syncing",
+    progress: status.progress,
+    lastSync: status.lastSync
+      ? {
+          completedAt: status.lastSync.completedAt,
+          ok: status.lastSync.ok,
+          collectedCount: status.lastSync.collectedCount,
+          ...(status.lastSync.insertedCount !== undefined
+            ? { insertedCount: status.lastSync.insertedCount }
+            : {}),
+          ...(status.lastSync.duplicateCount !== undefined
+            ? { duplicateCount: status.lastSync.duplicateCount }
+            : {}),
+          ...(status.lastSync.totalMatches !== undefined
+            ? { totalMatches: status.lastSync.totalMatches }
+            : {}),
+          ...(status.lastSync.error !== undefined ? { error: status.lastSync.error } : {}),
+        }
+      : null,
+    authRequired: status.autoSync.authRequired,
+    lastSuccessSyncAt: status.autoSync.lastSuccessSyncAt,
+  };
+}
+
+/** Creates the stateful MV3 service-worker controller with injectable Chrome/fetch/clock deps. */
+export function createExtensionController(deps: WorkerControllerDeps) {
+  const { api } = deps;
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const now = deps.now ?? (() => Date.now());
+  let activeSyncLock = false;
+
+  async function loadSettings(): Promise<ExtensionSettings> {
+    const stored = await api.storage.local.get(SETTINGS_STORAGE_KEY);
+    const raw = stored[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined;
+    try {
+      return sanitizeSettings(raw, DEFAULT_SETTINGS);
+    } catch {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  async function loadIngestToken(): Promise<string> {
+    const stored = await api.storage.local.get(TOKEN_STORAGE_KEY);
+    const raw = stored[TOKEN_STORAGE_KEY];
+    return typeof raw === "string" ? raw.trim() : "";
+  }
+
+  async function loadProgress(): Promise<SyncProgressState> {
+    const stored = await api.storage.session.get(PROGRESS_STORAGE_KEY);
+    const raw = stored[PROGRESS_STORAGE_KEY] as SyncProgressState | undefined;
+    if (!raw) {
+      return { ...IDLE_PROGRESS };
+    }
+    if (
+      raw.state === "syncing" &&
+      raw.updatedAt !== null &&
+      now() - raw.updatedAt > STALE_LOCK_MS
+    ) {
+      const reset: SyncProgressState = { ...IDLE_PROGRESS };
+      await api.storage.session.set({ [PROGRESS_STORAGE_KEY]: reset });
+      return reset;
+    }
+    return raw;
+  }
+
+  async function saveProgress(progress: SyncProgressState): Promise<void> {
+    await api.storage.session.set({ [PROGRESS_STORAGE_KEY]: progress });
+  }
+
+  async function loadLastSync(): Promise<SyncSummaryRecord | null> {
+    const stored = await api.storage.local.get(LAST_SYNC_STORAGE_KEY);
+    return (stored[LAST_SYNC_STORAGE_KEY] as SyncSummaryRecord | undefined) ?? null;
+  }
+
+  async function loadAutoSyncState(): Promise<AutoSyncState> {
+    const stored = await api.storage.local.get(AUTO_SYNC_STORAGE_KEY);
+    const raw = stored[AUTO_SYNC_STORAGE_KEY] as Partial<AutoSyncState> | undefined;
+    return {
+      ...DEFAULT_AUTO_SYNC_STATE,
+      ...(raw ?? {}),
+    };
+  }
+
+  async function saveAutoSyncState(state: AutoSyncState): Promise<void> {
+    await api.storage.local.set({ [AUTO_SYNC_STORAGE_KEY]: state });
+  }
+
+  async function findBucklerTab(
+    settings: ExtensionSettings,
+  ): Promise<{ tab: ChromeTabInfo | null; status: ActiveTabStatus }> {
+    const [activeTab] = await api.tabs.query({ active: true, currentWindow: true });
+    const evaluateTab = (tab: ChromeTabInfo | undefined): ActiveTabStatus => {
+      const url = tab?.url ?? null;
+      if (!url || !isBucklerUrl(url)) {
+        return {
+          id: tab?.id ?? null,
+          url,
+          onBuckler: false,
+          onTargetBattlelog: false,
+        };
+      }
+      const parsed = parseBucklerProfileUrl(url);
+      return {
+        id: tab?.id ?? null,
+        url,
+        onBuckler: true,
+        onTargetBattlelog: Boolean(
+          parsed && parsed.isBattlelogRank && parsed.cfnId === settings.cfnId,
+        ),
+        onTargetPlay: Boolean(parsed && parsed.isPlayPage && parsed.cfnId === settings.cfnId),
+      };
+    };
+
+    const activeStatus = evaluateTab(activeTab);
+    if (activeStatus.onBuckler && activeTab?.id !== undefined) {
+      return { tab: activeTab, status: activeStatus };
+    }
+
+    const bucklerTabs = await api.tabs.query({
+      url: ["https://www.streetfighter.com/6/buckler/*"],
+    });
+    const preferred =
+      bucklerTabs.find((t) => {
+        const evaluated = evaluateTab(t);
+        return evaluated.onTargetBattlelog || evaluated.onTargetPlay;
+      }) ??
+      bucklerTabs[0] ??
+      null;
+    if (preferred && preferred.id !== undefined) {
+      return { tab: preferred, status: evaluateTab(preferred) };
+    }
+
+    return { tab: null, status: activeStatus };
+  }
+
+  async function ensureDailyHeartbeatAlarm(settingsOverride?: ExtensionSettings): Promise<void> {
+    if (!api.alarms) {
+      return;
+    }
+    const settings = settingsOverride ?? (await loadSettings());
+    if (!settings.autoSyncEnabled) {
+      await api.alarms.clear(DAILY_HEARTBEAT_ALARM);
+      return;
+    }
+    const existing = await api.alarms.get(DAILY_HEARTBEAT_ALARM);
+    if (!existing) {
+      await api.alarms.create(DAILY_HEARTBEAT_ALARM, {
+        periodInMinutes: HEARTBEAT_PERIOD_MINUTES,
+      });
+    }
+  }
+
+  async function buildStatusSnapshot(): Promise<ExtensionStatusSnapshot> {
+    const settings = await loadSettings();
+    const [token, progress, lastSync, autoSync, alarm, tabResult, server] = await Promise.all([
+      loadIngestToken(),
+      loadProgress(),
+      loadLastSync(),
+      loadAutoSyncState(),
+      api.alarms ? api.alarms.get(DAILY_HEARTBEAT_ALARM) : Promise.resolve(undefined),
+      findBucklerTab(settings),
+      fetchIngestServerHealth(settings.serverUrl, fetchImpl),
+    ]);
+
+    return {
+      settings,
+      hasIngestToken: token.length > 0,
+      progress,
+      lastSync,
+      autoSync,
+      nextAlarmAt: alarm?.scheduledTime ?? null,
+      activeTab: tabResult.status,
+      server,
+    };
+  }
+
+  async function setBadge(text: string, color: string): Promise<void> {
+    await api.action.setBadgeBackgroundColor({ color });
+    await api.action.setBadgeText({ text });
+  }
+
+  async function clearAuthNotification(): Promise<void> {
+    if (!api.notifications) {
+      return;
+    }
+    await api.notifications.clear(AUTH_NOTIFICATION_ID);
+  }
+
+  async function notifyAuthExpired(): Promise<void> {
+    if (!api.notifications) {
+      return;
+    }
+    await api.notifications.create(AUTH_NOTIFICATION_ID, {
+      type: "basic",
+      iconUrl: NOTIFICATION_ICON_DATA_URL,
+      title: "SF6 Stats — Buckler Session Expired",
+      message: "Click to open Buckler's Boot Camp and sign in; sync will resume automatically.",
+      buttons: [{ title: "Log in to Buckler" }],
+      requireInteraction: true,
+    });
+  }
+
+  async function downloadJsonInServiceWorker(filename: string, jsonText: string): Promise<void> {
+    const dataUrl = `data:application/json;charset=utf-8,${encodeURIComponent(jsonText)}`;
+    await api.downloads.download({
+      url: dataUrl,
+      filename,
+      saveAs: false,
+      conflictAction: "uniquify",
+    });
+  }
+
+  async function runSync(
+    deliveryMode: "auto" | "download",
+    trigger: SyncTrigger = "popup",
+  ): Promise<BackgroundResponse> {
+    if (activeSyncLock) {
+      return {
+        ok: false,
+        error: "A Buckler sync is already in progress.",
+        status: await buildStatusSnapshot(),
+      };
+    }
+
+    const currentProgress = await loadProgress();
+    if (currentProgress.state === "syncing") {
+      return {
+        ok: false,
+        error: "A Buckler sync is already in progress.",
+        status: await buildStatusSnapshot(),
+      };
+    }
+
+    activeSyncLock = true;
+    const settings = await loadSettings();
+    const ingestToken = await loadIngestToken();
+    const startedAt = now();
+
+    await saveProgress({
+      state: "syncing",
+      startedAt,
+      updatedAt: startedAt,
+      currentPage: 0,
+      maxPages: settings.maxPages,
+      collectedCount: 0,
+      message: "Fetching Buckler battlelog...",
+    });
+    await setBadge("...", "#2563eb");
+
+    try {
+      const { pageUrl, context } = await fetchBucklerBattlelogContext({
+        cfnId: settings.cfnId,
+        locale: settings.locale,
+        fetchImpl,
+      });
+
+      const parsedUrl = parseBucklerProfileUrl(pageUrl);
+      const activeLocale = parsedUrl?.locale ?? context.locale ?? settings.locale;
+
+      const knownReplayIds =
+        deliveryMode === "auto"
+          ? await fetchKnownReplayIds(settings.serverUrl, DEFAULT_KNOWN_REPLAYS_LIMIT, {
+              fetchImpl,
+              ingestToken,
+            })
+          : new Set<string>();
+
+      const initialPage1 =
+        context.initialReplayList && context.initialReplayList.length > 0
+          ? {
+              matches: context.initialReplayList,
+              totalPages: context.totalPages,
+            }
+          : null;
+
+      const pagination = await paginateBucklerBattlelog({
+        buildId: context.buildId,
+        cfnId: settings.cfnId,
+        locale: activeLocale,
+        maxPages: settings.maxPages,
+        baseDelayMs: Math.max(DEFAULT_DELAY_MS, settings.delayMs),
+        jitterMs: DEFAULT_JITTER_MS,
+        knownReplayIds,
+        initialPage1,
+        sleep: deps.sleep,
+        random: deps.random,
+        fetchPage: (dataUrl) =>
+          fetchBucklerJsonDirect(dataUrl, {
+            label: "battlelog page",
+            fetchImpl,
+          }),
+        onProgress: async (p) => {
+          await saveProgress({
+            state: "syncing",
+            startedAt,
+            updatedAt: now(),
+            currentPage: p.page,
+            maxPages: p.maxPages,
+            collectedCount: p.collectedCount,
+            message: `Fetched page ${p.page}/${p.maxPages} (${p.collectedCount} new matches)`,
+          });
+        },
+      });
+
+      const playResult = await fetchBucklerPlaySnapshot({
+        buildId: context.buildId,
+        cfnId: settings.cfnId,
+        locale: activeLocale,
+        shouldDelay: true,
+        baseDelayMs: Math.max(DEFAULT_DELAY_MS, settings.delayMs),
+        jitterMs: DEFAULT_JITTER_MS,
+        sleep: deps.sleep,
+        random: deps.random,
+        now: () => new Date(now()),
+        fetchPlay: (dataUrl) =>
+          fetchBucklerJsonDirect(dataUrl, {
+            label: "play data",
+            fetchImpl,
+          }),
+        onProgress: async (message) => {
+          await saveProgress({
+            state: "syncing",
+            startedAt,
+            updatedAt: now(),
+            currentPage: pagination.pagesProcessed,
+            maxPages: settings.maxPages,
+            collectedCount: pagination.matches.length,
+            message,
+          });
+        },
+      });
+
+      // If /play.json failed with BucklerAuthError, bubble it so auth expiry handling triggers.
+      if (!playResult.ok && playResult.error && /session may have expired|HTTP 40[13]|redirected to login/i.test(playResult.error)) {
+        throw new Error(playResult.error);
+      }
+
+      const batch = buildCaptureBatch({
+        cfnId: settings.cfnId,
+        locale: activeLocale,
+        pagination,
+        profileCurrentMr: playResult.favoriteMr ?? context.profileCurrentMr,
+        playSnapshot: playResult.playSnapshot,
+        now: new Date(now()),
+      });
+
+      const playSnapshotChars = playResult.playSnapshot?.characters.length ?? 0;
+
+      if (!hasDeliverableCaptureData(batch)) {
+        const completedAt = now();
+        const summary: SyncSummaryRecord = {
+          completedAt,
+          ok: true,
+          delivery: "none",
+          pagesFetched: pagination.pagesFetched,
+          pagesProcessed: pagination.pagesProcessed,
+          collectedCount: 0,
+          earlyExitHit: pagination.earlyExitHit,
+          stopReason: pagination.stopReason,
+          playSnapshotChars,
+          ...(playResult.error ? { playSnapshotError: playResult.error } : {}),
+          calibration: batch.calibration,
+          trigger,
+        };
+        await api.storage.local.set({ [LAST_SYNC_STORAGE_KEY]: summary });
+
+        const prevAuto = await loadAutoSyncState();
+        await saveAutoSyncState({
+          ...prevAuto,
+          ...(deliveryMode === "auto" ? { lastSuccessSyncAt: completedAt } : {}),
+          authRequired: false,
+          authRequiredAt: null,
+          pendingAuthRetry: false,
+        });
+        await clearAuthNotification();
+        await setBadge("0", "#64748b");
+        return {
+          ok: true,
+          status: await buildStatusSnapshot(),
+        };
+      }
+
+      const allowDownloadFallback =
+        trigger !== "alarm" &&
+        trigger !== "startup" &&
+        isLoopbackServerUrl(settings.serverUrl);
+
+      const delivery = await deliverCaptureBatch(batch, {
+        mode: deliveryMode,
+        serverUrl: settings.serverUrl,
+        ingestToken,
+        allowDownloadFallback,
+        fetchImpl,
+        now: new Date(now()),
+        downloadBatch: async (filename, jsonText) => {
+          await downloadJsonInServiceWorker(filename, jsonText);
+        },
+      });
+
+      const snapshotsInserted = delivery.ingestResponse?.snapshotsInserted ?? 0;
+      const snapshotsArchived = delivery.ingestResponse?.snapshotsArchived ?? 0;
+      const tailSettledCount =
+        delivery.ingestResponse?.tailSettlements?.filter((t) => t.status === "settled").length ?? 0;
+      const completedAt = now();
+
+      const summary: SyncSummaryRecord = {
+        completedAt,
+        ok: delivery.ok,
+        delivery: delivery.delivery,
+        pagesFetched: pagination.pagesFetched,
+        pagesProcessed: pagination.pagesProcessed,
+        collectedCount: batch.matches.length,
+        earlyExitHit: pagination.earlyExitHit,
+        stopReason: pagination.stopReason,
+        insertedCount: delivery.ingestResponse?.insertedCount,
+        duplicateCount: delivery.ingestResponse?.duplicateCount,
+        archivedCount: delivery.ingestResponse?.archivedCount,
+        totalMatches: delivery.ingestResponse?.totalMatches,
+        playSnapshotChars,
+        ...(playResult.error ? { playSnapshotError: playResult.error } : {}),
+        snapshotsInserted,
+        snapshotsArchived,
+        tailSettledCount,
+        filename: delivery.filename,
+        calibration: batch.calibration,
+        trigger,
+        error: delivery.error,
+      };
+
+      await api.storage.local.set({ [LAST_SYNC_STORAGE_KEY]: summary });
+
+      if (delivery.ok) {
+        const prevAuto = await loadAutoSyncState();
+        await saveAutoSyncState({
+          ...prevAuto,
+          ...(delivery.delivery === "server" ? { lastSuccessSyncAt: completedAt } : {}),
+          authRequired: false,
+          authRequiredAt: null,
+          pendingAuthRetry: false,
+        });
+        await clearAuthNotification();
+
+        if (batch.matches.length > 0) {
+          const countText = String(delivery.ingestResponse?.insertedCount ?? batch.matches.length);
+          await setBadge(countText, "#16a34a");
+        } else if (
+          delivery.delivery === "download" ||
+          snapshotsArchived > 0 ||
+          snapshotsInserted > 0 ||
+          tailSettledCount > 0
+        ) {
+          await setBadge("MR", "#16a34a");
+        } else {
+          await setBadge("0", "#64748b");
+        }
+      } else {
+        await setBadge("ERR", "#dc2626");
+      }
+
+      const status = await buildStatusSnapshot();
+      if (delivery.ok) {
+        return {
+          ok: true,
+          status,
+        };
+      }
+
+      return {
+        ok: false,
+        error: delivery.error ?? "Delivery failed",
+        status,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const authExpired = isBucklerAuthError(error);
+      const completedAt = now();
+
+      const failureSummary: SyncSummaryRecord = {
+        completedAt,
+        ok: false,
+        delivery: "none",
+        pagesFetched: 0,
+        pagesProcessed: 0,
+        collectedCount: 0,
+        earlyExitHit: false,
+        stopReason: "empty_page",
+        trigger,
+        authRequired: authExpired,
+        error: message,
+      };
+      await api.storage.local.set({ [LAST_SYNC_STORAGE_KEY]: failureSummary });
+
+      if (authExpired) {
+        const prevAuto = await loadAutoSyncState();
+        await saveAutoSyncState({
+          ...prevAuto,
+          authRequired: true,
+          authRequiredAt: completedAt,
+          pendingAuthRetry: true,
+        });
+        await setBadge("AUTH", "#d97706");
+        if (!(prevAuto.authRequired && (trigger === "alarm" || trigger === "startup"))) {
+          await notifyAuthExpired();
+        }
+      } else {
+        await setBadge("ERR", "#dc2626");
+      }
+
+      return {
+        ok: false,
+        error: message,
+        status: await buildStatusSnapshot(),
+      };
+    } finally {
+      activeSyncLock = false;
+      await saveProgress({ ...IDLE_PROGRESS });
+    }
+  }
+
+  async function handleHeartbeatCheck(
+    trigger: "alarm" | "startup",
+  ): Promise<{ ran: boolean; reason?: string; response?: BackgroundResponse }> {
+    const settings = await loadSettings();
+    await ensureDailyHeartbeatAlarm(settings);
+
+    const state = await loadAutoSyncState();
+    const currentMs = now();
+    await saveAutoSyncState({
+      ...state,
+      lastHeartbeatAt: currentMs,
+    });
+
+    if (!shouldRunScheduledSync(currentMs, state, settings)) {
+      return {
+        ran: false,
+        reason: state.authRequired
+          ? "auth_required"
+          : !settings.autoSyncEnabled
+            ? "disabled"
+            : "not_due",
+      };
+    }
+
+    const token = await loadIngestToken();
+    if (isRemoteHttpsServerUrl(settings.serverUrl) && token.length === 0) {
+      return { ran: false, reason: "missing_ingest_token" };
+    }
+
+    const health = await fetchIngestServerHealth(settings.serverUrl, fetchImpl);
+    if (!health.reachable) {
+      return { ran: false, reason: "server_unreachable" };
+    }
+
+    const response = await runSync("auto", trigger);
+    return { ran: true, response };
+  }
+
+  async function handleNotificationAction(notificationId: string): Promise<void> {
+    if (notificationId !== AUTH_NOTIFICATION_ID) {
+      return;
+    }
+    const settings = await loadSettings();
+    await api.tabs.create({
+      url: buildBattlelogPageUrl(settings.cfnId, settings.locale),
+      active: true,
+    });
+    await clearAuthNotification();
+  }
+
+  async function handleInternalMessage(message: unknown): Promise<BackgroundResponse> {
+    const req = message as BackgroundRequest | undefined;
+    if (!req || !req.type) {
+      return { ok: false, error: "Unsupported request" };
+    }
+
+    if (req.type === "GET_STATUS") {
+      return {
+        ok: true,
+        status: await buildStatusSnapshot(),
+      };
+    }
+
+    if (req.type === "SAVE_SETTINGS") {
+      const current = await loadSettings();
+      const updated = sanitizeSettings(req.settings, current);
+      await api.storage.local.set({ [SETTINGS_STORAGE_KEY]: updated });
+
+      if (req.clearIngestToken) {
+        await api.storage.local.remove(TOKEN_STORAGE_KEY);
+      } else if (typeof req.ingestToken === "string" && req.ingestToken.trim().length > 0) {
+        await api.storage.local.set({ [TOKEN_STORAGE_KEY]: req.ingestToken.trim() });
+      }
+
+      await ensureDailyHeartbeatAlarm(updated);
+      return {
+        ok: true,
+        status: await buildStatusSnapshot(),
+      };
+    }
+
+    if (req.type === "START_SYNC") {
+      return runSync(req.deliveryMode ?? "auto", "popup");
+    }
+
+    if (req.type === "BUCKLER_SESSION_READY") {
+      const autoState = await loadAutoSyncState();
+      const progress = await loadProgress();
+      if (autoState.pendingAuthRetry && progress.state === "idle") {
+        await saveAutoSyncState({
+          ...autoState,
+          pendingAuthRetry: false,
+        });
+        await clearAuthNotification();
+        return runSync("auto", "reauth");
+      }
+      return {
+        ok: true,
+        status: await buildStatusSnapshot(),
+      };
+    }
+
+    return { ok: false, error: "Unsupported request type" };
+  }
+
+  async function handleExternalMessage(
+    message: unknown,
+    sender: ChromeMessageSender,
+  ): Promise<ExternalBackgroundResponse> {
+    const settings = await loadSettings();
+    if (!isAllowedExternalSender(sender, settings)) {
+      return { ok: false, error: "Unauthorized origin" };
+    }
+
+    const req = message as ExternalBackgroundRequest | undefined;
+    if (!req || !req.type) {
+      return { ok: false, error: "Unsupported external request" };
+    }
+
+    if (req.type === "PING") {
+      const version = api.runtime.getManifest?.()?.version ?? "0.2.0";
+      return { ok: true, version };
+    }
+
+    if (req.type === "GET_STATUS") {
+      const status = await buildStatusSnapshot();
+      return {
+        ok: true,
+        status: buildExternalStatus(status),
+      };
+    }
+
+    if (req.type === "START_SYNC") {
+      const result = await runSync("auto", "external");
+      const externalStatus = result.status ? buildExternalStatus(result.status) : undefined;
+      if (result.ok) {
+        return {
+          ok: true,
+          ...(externalStatus ? { status: externalStatus } : {}),
+        };
+      }
+      return {
+        ok: false,
+        error: result.error,
+        authRequired: externalStatus?.authRequired ?? false,
+        ...(externalStatus ? { status: externalStatus } : {}),
+      };
+    }
+
+    return { ok: false, error: "Unsupported external request type" };
+  }
+
+  async function handleInstalled(details: { reason: string }): Promise<void> {
+    if (details.reason === "install") {
+      const existing = await api.storage.local.get(SETTINGS_STORAGE_KEY);
+      if (!existing[SETTINGS_STORAGE_KEY]) {
+        await api.storage.local.set({ [SETTINGS_STORAGE_KEY]: DEFAULT_SETTINGS });
+      }
+    }
+    await saveProgress({ ...IDLE_PROGRESS });
+    await ensureDailyHeartbeatAlarm();
+  }
+
+  async function handleStartup(): Promise<void> {
+    await ensureDailyHeartbeatAlarm();
+    await handleHeartbeatCheck("startup");
+  }
+
+  async function handleAlarm(alarm: { name: string }): Promise<void> {
+    if (alarm.name === DAILY_HEARTBEAT_ALARM) {
+      await handleHeartbeatCheck("alarm");
+    }
+  }
+
+  async function handleCommand(command: string): Promise<void> {
+    if (command === SYNC_COMMAND_NAME) {
+      await runSync("auto", "command");
+    }
+  }
+
+  function registerListeners(): void {
+    api.runtime.onInstalled.addListener((details) => {
+      void handleInstalled(details);
+    });
+
+    api.runtime.onStartup?.addListener(() => {
+      void handleStartup();
+    });
+
+    api.alarms?.onAlarm.addListener((alarm) => {
+      void handleAlarm(alarm);
+    });
+
+    api.notifications?.onClicked.addListener((notificationId) => {
+      void handleNotificationAction(notificationId);
+    });
+
+    api.notifications?.onButtonClicked?.addListener((notificationId) => {
+      void handleNotificationAction(notificationId);
+    });
+
+    api.commands?.onCommand.addListener((command) => {
+      void handleCommand(command);
+    });
+
+    api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      const req = message as { type?: string } | undefined;
+      if (!req || !req.type) {
+        return;
+      }
+      void (async () => {
+        try {
+          const response = await handleInternalMessage(req);
+          sendResponse(response);
+        } catch (error) {
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          } satisfies BackgroundResponse);
+        }
+      })();
+      return true;
+    });
+
+    api.runtime.onMessageExternal?.addListener((message, sender, sendResponse) => {
+      const req = message as { type?: string } | undefined;
+      if (!req || !req.type) {
+        return;
+      }
+      void (async () => {
+        try {
+          const response = await handleExternalMessage(req, sender);
+          sendResponse(response);
+        } catch (error) {
+          sendResponse({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          } satisfies ExternalBackgroundResponse);
+        }
+      })();
+      return true;
+    });
+  }
+
+  return {
+    ensureDailyHeartbeatAlarm,
+    buildStatusSnapshot,
+    handleHeartbeatCheck,
+    runSync,
+    handleInternalMessage,
+    handleExternalMessage,
+    handleNotificationAction,
+    handleInstalled,
+    handleStartup,
+    handleAlarm,
+    handleCommand,
+    registerListeners,
+  };
+}

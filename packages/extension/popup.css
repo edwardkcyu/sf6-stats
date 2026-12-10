@@ -72,6 +72,11 @@ body {
   color: #86efac;
 }
 
+.pill-warn {
+  border-color: var(--warn);
+  color: #fcd34d;
+}
+
 .pill-err {
   border-color: var(--err);
   color: #fca5a5;
@@ -217,4 +222,19 @@ body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+  align-items: end;
+}
+
+.checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.checkbox-field input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--primary);
 }
