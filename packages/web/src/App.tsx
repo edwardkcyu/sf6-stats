@@ -32,7 +32,7 @@ import { GameHistory } from "./views/GameHistory";
 import { MrTrajectory } from "./views/MrTrajectory";
 
 const INITIAL_FILTER_QUERY: ApiFilterQuery = {
-  charId: DEFAULT_MAIN_CHAR,
+  charId: "",
   phaseId: null,
   patchVersion: "all",
   oppControlType: "all",
@@ -91,7 +91,9 @@ export function App() {
   }
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [apiError, setApiError] = useState<string | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [trajectoryError, setTrajectoryError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
 
   const [filterQuery, setFilterQuery] = useState<ApiFilterQuery>(INITIAL_FILTER_QUERY);
@@ -154,13 +156,14 @@ export function App() {
     fetchHealth({ signal: controller.signal })
       .then((res) => {
         setHealth(res);
+        setHealthError(null);
         if (res.mainChar) {
           setDefaultCharId(res.mainChar);
         }
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setApiError(err instanceof Error ? err.message : String(err));
+        setHealthError(err instanceof Error ? err.message : String(err));
       });
     return () => {
       controller.abort();
@@ -174,14 +177,17 @@ export function App() {
       .then((res) => {
         setTrajectoryData(res);
         setFilterOptions(res.filterOptions);
+        if (filterQuery.charId === "" && res.scope.charId) {
+          setDefaultCharId(res.scope.charId);
+        }
         if (filterQuery.phaseId === null) {
           setDefaultPhaseId(res.scope.phaseId);
         }
-        setApiError(null);
+        setTrajectoryError(null);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setApiError(err instanceof Error ? err.message : String(err));
+        setTrajectoryError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -232,11 +238,11 @@ export function App() {
     fetchHistory(filterQuery, historyQueryOptions, { signal: controller.signal })
       .then((res) => {
         setHistoryData(res);
-        setApiError(null);
+        setHistoryError(null);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setApiError(err instanceof Error ? err.message : String(err));
+        setHistoryError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -249,19 +255,21 @@ export function App() {
     };
   }, [filterQuery, historyQueryOptions, refreshNonce]);
 
+  const resolvedCharId =
+    filterQuery.charId || trajectoryData?.scope.charId || defaultCharId;
   const resolvedPhaseId =
     filterQuery.phaseId ?? trajectoryData?.scope.phaseId ?? defaultPhaseId;
 
   const uiFilters: DashboardFilters = useMemo(
     () => ({
-      charId: filterQuery.charId,
+      charId: resolvedCharId,
       phaseId: resolvedPhaseId,
       patchVersion: filterQuery.patchVersion,
       oppControlType: filterQuery.oppControlType,
       dateFrom: filterQuery.dateFrom,
       dateTo: filterQuery.dateTo,
     }),
-    [filterQuery, resolvedPhaseId],
+    [filterQuery, resolvedCharId, resolvedPhaseId],
   );
 
   const defaultFilters: DashboardFilters = useMemo(
@@ -284,6 +292,7 @@ export function App() {
   const handleResetFilters = () => {
     setFilterQuery({
       ...defaultFilters,
+      charId: "",
       phaseId: null,
     });
     setHistoryOptions((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
@@ -319,11 +328,13 @@ export function App() {
     }));
     setFilterQuery({
       ...defaultFilters,
+      charId: "",
       phaseId: null,
     });
     syncBrowserUrl(null, "push");
   };
 
+  const apiError = healthError ?? trajectoryError ?? historyError;
   const playerCfn = health?.cfnId ?? DEFAULT_CFN_ID;
   const mainChar = health?.mainChar ?? DEFAULT_MAIN_CHAR;
   const activeCharLabel =
@@ -386,7 +397,7 @@ export function App() {
           searchInput={historySearchInput}
           loading={historyLoading}
           initialLoaded={historyLoaded}
-          hasError={apiError !== null}
+          hasError={historyError !== null}
           onSearchInputChange={setHistorySearchInput}
           onResultFilterChange={(resultFilter) =>
             setHistoryOptions((prev) => ({ ...prev, resultFilter, page: 1 }))

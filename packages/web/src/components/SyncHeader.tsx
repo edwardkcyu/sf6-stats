@@ -1,9 +1,10 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import {
   formatCharacterName,
   formatRelativeTimeAgo,
   formatUnixDateTime,
 } from "../analytics/math";
+import { resolveApiBaseUrl } from "../api/client";
 import {
   clearSavedExtensionId,
   getExtensionStatus,
@@ -12,6 +13,7 @@ import {
   resolveExtensionId,
   saveExtensionId,
   triggerExtensionSync,
+  type ExternalLastSync,
   type ExternalStatusSnapshot,
 } from "../api/extensionBridge";
 import type { HealthResponse } from "../types";
@@ -24,6 +26,37 @@ export interface SyncHeaderProps {
   apiError: string | null;
   loading: boolean;
   onSyncComplete: () => void;
+}
+
+function isCliLoopbackOrigin(origin: string | undefined): boolean {
+  if (!origin) {
+    return false;
+  }
+  return origin === "http://127.0.0.1:47654" || origin === "http://localhost:47654";
+}
+
+function isExpectedWorkerOriginMatch(extServerOrigin: string | undefined): boolean {
+  if (!extServerOrigin) {
+    return true;
+  }
+  const configuredApiBase = resolveApiBaseUrl();
+  if (configuredApiBase.length > 0) {
+    try {
+      return new URL(configuredApiBase).origin === extServerOrigin;
+    } catch {
+      return true;
+    }
+  }
+  if (typeof window === "undefined") {
+    return true;
+  }
+  const pageOrigin = window.location.origin;
+  if (pageOrigin.startsWith("https://")) {
+    return extServerOrigin === pageOrigin;
+  }
+  // In local Vite dev (`localhost:5173`), `/api` proxies to Wrangler (`127.0.0.1:8787`),
+  // whereas `:47654` is the legacy CLI listener.
+  return !isCliLoopbackOrigin(extServerOrigin);
 }
 
 export function SyncHeader({
@@ -53,6 +86,40 @@ export function SyncHeader({
   const messagingAvailable = isChromeExtensionMessagingAvailable();
   const bucklerLoginUrl = `https://www.streetfighter.com/6/buckler/en/profile/${cfnId}/battlelog/rank`;
 
+  const applyCompletedSync = useCallback(
+    (lastSync: ExternalLastSync | null | undefined, fallbackError?: string) => {
+      if (lastSync?.delivery === "download") {
+        const msg =
+          "Captured matches were saved as a JSON backup (not ingested into Worker).";
+        setNoticeText(msg);
+        setLiveStatusMessage(msg);
+        return;
+      }
+
+      if (lastSync?.ok) {
+        setAuthRequired(false);
+        setNowMs(Date.now());
+        const inserted = lastSync.insertedCount;
+        const collected = lastSync.collectedCount ?? 0;
+        const msg =
+          inserted !== undefined && inserted > 0
+            ? `Synced ${inserted} new ${inserted === 1 ? "match" : "matches"}.`
+            : collected > 0
+              ? `Sync complete (${collected} checked, all up to date).`
+              : "Already up to date.";
+        setNoticeText(msg);
+        setLiveStatusMessage(msg);
+        onSyncComplete();
+        return;
+      }
+
+      const errMsg = lastSync?.error ?? fallbackError ?? "Sync failed.";
+      setNoticeText(errMsg);
+      setLiveStatusMessage(errMsg);
+    },
+    [onSyncComplete],
+  );
+
   useEffect(() => {
     const timer = setInterval(() => {
       setNowMs(Date.now());
@@ -78,11 +145,39 @@ export function SyncHeader({
     };
   }, [extensionId, messagingAvailable]);
 
+  // Observe post-login auto-resume in the extension while an authRequired alert is visible.
+  useEffect(() => {
+    if (!authRequired || !messagingAvailable || !extensionId) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setInterval(() => {
+      void getExtensionStatus(extensionId).then((snapshot) => {
+        if (cancelled || !snapshot) {
+          return;
+        }
+        setExtStatus(snapshot);
+        if (!snapshot.authRequired && !snapshot.syncing) {
+          setAuthRequired(false);
+          if (snapshot.lastSync?.ok) {
+            applyCompletedSync(snapshot.lastSync);
+          }
+        }
+      });
+    }, 3_000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [applyCompletedSync, authRequired, extensionId, messagingAvailable]);
+
   const healthSyncMs =
     health?.lastSyncedAt !== null && health?.lastSyncedAt !== undefined
       ? health.lastSyncedAt * 1000
       : null;
-  const extSyncMs = extStatus?.lastSuccessSyncAt ?? null;
+  const extTargetMatches = isExpectedWorkerOriginMatch(extStatus?.serverOrigin);
+  const extSyncMs = extTargetMatches ? (extStatus?.lastSuccessSyncAt ?? null) : null;
   const effectiveLastSyncedMs =
     healthSyncMs !== null && extSyncMs !== null
       ? Math.max(healthSyncMs, extSyncMs)
@@ -123,6 +218,18 @@ export function SyncHeader({
       return;
     }
 
+    const preflightStatus = await getExtensionStatus(extensionId);
+    if (preflightStatus) {
+      setExtStatus(preflightStatus);
+      setAuthRequired(preflightStatus.authRequired);
+      if (!isExpectedWorkerOriginMatch(preflightStatus.serverOrigin)) {
+        const msg = `Extension is configured for ${preflightStatus.serverOrigin}, not this Worker dashboard. Update the extension's Ingest Server URL in popup Settings.`;
+        setNoticeText(msg);
+        setLiveStatusMessage(msg);
+        return;
+      }
+    }
+
     setSyncing(true);
     setProgressText("Starting Buckler sync…");
 
@@ -143,26 +250,39 @@ export function SyncHeader({
         setAuthRequired(result.status.authRequired);
       }
 
+      if (result.timedOut) {
+        // Long backfills can exceed the initial reply timeout; keep observing until idle.
+        for (let attempt = 0; attempt < 60; attempt += 1) {
+          const snapshot = await getExtensionStatus(extensionId);
+          if (!snapshot) {
+            break;
+          }
+          setExtStatus(snapshot);
+          if (snapshot.syncing) {
+            if (snapshot.progress.message) {
+              setProgressText(snapshot.progress.message);
+            }
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          if (snapshot.authRequired) {
+            setAuthRequired(true);
+            return;
+          }
+          applyCompletedSync(snapshot.lastSync);
+          return;
+        }
+        const timeoutMsg = "Sync is taking longer than expected; check the extension popup.";
+        setNoticeText(timeoutMsg);
+        setLiveStatusMessage(timeoutMsg);
+        return;
+      }
+
       if (result.ok) {
-        setAuthRequired(false);
-        setProgressText(null);
-        setNowMs(Date.now());
-        const inserted = result.status?.lastSync?.insertedCount;
-        const collected = result.status?.lastSync?.collectedCount ?? 0;
-        const msg =
-          inserted !== undefined && inserted > 0
-            ? `Synced ${inserted} new ${inserted === 1 ? "match" : "matches"}.`
-            : collected > 0
-              ? `Sync complete (${collected} checked, all up to date).`
-              : "Already up to date.";
-        setNoticeText(msg);
-        setLiveStatusMessage(msg);
-        onSyncComplete();
+        applyCompletedSync(result.status?.lastSync);
       } else if (result.authRequired || result.status?.authRequired) {
         setAuthRequired(true);
-        setProgressText(null);
       } else {
-        setProgressText(null);
         const errMsg = result.error ?? "Could not reach the SF6 Stats Chrome extension.";
         setNoticeText(errMsg);
         setLiveStatusMessage(errMsg);
@@ -187,13 +307,16 @@ export function SyncHeader({
       setIdError("Extension ID must be 32 lowercase letters (a–p) from chrome://extensions.");
       return;
     }
-    const saved = saveExtensionId(trimmed);
-    setExtensionId(saved);
-    setIdInput(saved);
+    const { id, persisted } = saveExtensionId(trimmed);
+    setExtensionId(id);
+    setIdInput(id);
     setIdError(null);
     setShowConfigForm(false);
-    setNoticeText("Extension ID saved. Click Sync Now to run a capture.");
-    setLiveStatusMessage("Extension ID saved.");
+    const msg = persisted
+      ? "Extension ID saved. Click Sync Now to run a capture."
+      : "Extension ID set for this session only (browser storage is unavailable, so it will not survive a reload).";
+    setNoticeText(msg);
+    setLiveStatusMessage(msg);
   };
 
   const handleClearExtensionId = () => {

@@ -1,8 +1,8 @@
 name: Deploy GitHub Pages
 
+# Disabled automatic main-branch deploys in PR C: the v2 web app calls same-origin
+# /api/* routes served by Cloudflare Workers Static Assets (deploy workflow added in PR D).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

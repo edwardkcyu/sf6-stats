@@ -102,6 +102,7 @@ export interface ExternalStatusSnapshot {
   lastSync: {
     completedAt: number;
     ok: boolean;
+    delivery?: "server" | "download" | "none";
     collectedCount: number;
     insertedCount?: number;
     duplicateCount?: number;
@@ -110,6 +111,7 @@ export interface ExternalStatusSnapshot {
   } | null;
   authRequired: boolean;
   lastSuccessSyncAt: number | null;
+  serverOrigin?: string;
 }
 
 /** Messages sent from the popup or content script to the MV3 service worker. */

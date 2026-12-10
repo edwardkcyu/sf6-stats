@@ -17,6 +17,7 @@ export interface ExternalSyncProgress {
 export interface ExternalLastSync {
   completedAt: number;
   ok: boolean;
+  delivery?: "server" | "download" | "none";
   collectedCount: number;
   insertedCount?: number;
   duplicateCount?: number;
@@ -31,6 +32,7 @@ export interface ExternalStatusSnapshot {
   lastSync: ExternalLastSync | null;
   authRequired: boolean;
   lastSuccessSyncAt: number | null;
+  serverOrigin?: string;
 }
 
 export type ExternalBackgroundRequest =
@@ -43,6 +45,7 @@ export interface ExternalBackgroundResponse {
   version?: string;
   status?: ExternalStatusSnapshot;
   authRequired?: boolean;
+  timedOut?: boolean;
   error?: string;
 }
 
@@ -111,24 +114,35 @@ export function resolveExtensionId(options?: {
   return null;
 }
 
-/** Validates and persists an Extension ID into `localStorage`. */
+/** Validates and persists an Extension ID into `localStorage`, returning whether storage succeeded. */
 export function saveExtensionId(
   rawId: string,
   storage?: Pick<Storage, "setItem">,
-): string {
+): { id: string; persisted: boolean } {
   const normalized = rawId.trim().toLowerCase();
   if (!isValidExtensionId(normalized)) {
     throw new Error("Extension ID must be 32 lowercase letters (a–p) from chrome://extensions.");
   }
   const targetStorage = storage ?? getLocalStorage();
-  targetStorage?.setItem(EXTENSION_ID_STORAGE_KEY, normalized);
-  return normalized;
+  if (!targetStorage) {
+    return { id: normalized, persisted: false };
+  }
+  try {
+    targetStorage.setItem(EXTENSION_ID_STORAGE_KEY, normalized);
+    return { id: normalized, persisted: true };
+  } catch {
+    return { id: normalized, persisted: false };
+  }
 }
 
 /** Removes any saved Extension ID from `localStorage`. */
 export function clearSavedExtensionId(storage?: Pick<Storage, "removeItem">): void {
   const targetStorage = storage ?? getLocalStorage();
-  targetStorage?.removeItem(EXTENSION_ID_STORAGE_KEY);
+  try {
+    targetStorage?.removeItem(EXTENSION_ID_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
 }
 
 /** Returns true when running in a Chromium browser with `chrome.runtime.sendMessage`. */
@@ -161,6 +175,7 @@ export function sendExternalMessage(
       settled = true;
       resolve({
         ok: false,
+        timedOut: true,
         error: "Extension did not respond in time.",
       });
     }, timeoutMs);

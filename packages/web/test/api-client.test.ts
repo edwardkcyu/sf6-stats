@@ -176,9 +176,22 @@ describe("extensionBridge", () => {
     expect(resolveExtensionId({ storage, envId: ENV_EXT_ID })).toBe(ENV_EXT_ID);
     expect(resolveExtensionId({ storage, envId: "invalid" })).toBeNull();
 
-    saveExtensionId(VALID_EXT_ID.toUpperCase(), storage);
+    expect(saveExtensionId(VALID_EXT_ID.toUpperCase(), storage)).toEqual({
+      id: VALID_EXT_ID,
+      persisted: true,
+    });
     expect(store.get(EXTENSION_ID_STORAGE_KEY)).toBe(VALID_EXT_ID);
     expect(resolveExtensionId({ storage, envId: ENV_EXT_ID })).toBe(VALID_EXT_ID);
+
+    const throwingStorage = {
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+    expect(saveExtensionId(VALID_EXT_ID, throwingStorage)).toEqual({
+      id: VALID_EXT_ID,
+      persisted: false,
+    });
 
     clearSavedExtensionId(storage);
     expect(resolveExtensionId({ storage, envId: ENV_EXT_ID })).toBe(ENV_EXT_ID);
@@ -257,6 +270,7 @@ describe("extensionBridge", () => {
       await triggerExtensionSync(VALID_EXT_ID, { runtime: timeoutRuntime, timeoutMs: 10 }),
     ).toEqual({
       ok: false,
+      timedOut: true,
       error: "Extension did not respond in time.",
     });
   });

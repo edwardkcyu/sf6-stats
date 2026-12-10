@@ -245,6 +245,7 @@ function buildExternalStatus(status: ExtensionStatusSnapshot): ExternalStatusSna
       ? {
           completedAt: status.lastSync.completedAt,
           ok: status.lastSync.ok,
+          delivery: status.lastSync.delivery,
           collectedCount: status.lastSync.collectedCount,
           ...(status.lastSync.insertedCount !== undefined
             ? { insertedCount: status.lastSync.insertedCount }
@@ -260,6 +261,7 @@ function buildExternalStatus(status: ExtensionStatusSnapshot): ExternalStatusSna
       : null,
     authRequired: status.autoSync.authRequired,
     lastSuccessSyncAt: status.autoSync.lastSuccessSyncAt,
+    serverOrigin: getServerOrigin(status.settings.serverUrl) ?? undefined,
   };
 }
 
