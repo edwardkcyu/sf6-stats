@@ -14,6 +14,7 @@ import {
   inspectMrCalibration,
   isBucklerDataUrl,
   isBucklerLoginRedirectUrl,
+  isBucklerUrl,
   parseBattlelogPagePayload,
   parsePlayPagePayload,
   resolveIngestApiBaseUrl,
@@ -58,6 +59,7 @@ export interface PaginateBucklerOptions {
   baseDelayMs?: number;
   jitterMs?: number;
   knownReplayIds?: ReadonlySet<string>;
+  delayBeforeFirstFetch?: boolean;
   initialPage1?: {
     matches: BucklerRawMatchLike[];
     totalPages?: number | null;
@@ -153,6 +155,7 @@ export interface FetchPlaySnapshotResult {
   skippedUnranked: number;
   skippedSynthetic: number;
   error?: string;
+  authError?: BucklerAuthError;
 }
 
 export interface DeliverBatchOptions {
@@ -222,7 +225,7 @@ export async function paginateBucklerBattlelog(
     if (page === 1 && options.initialPage1 && options.initialPage1.matches.length > 0) {
       pageMatches = options.initialPage1.matches;
     } else {
-      if (pagesFetched > 0) {
+      if (pagesFetched > 0 || options.delayBeforeFirstFetch) {
         const delayMs = computePacedDelayMs(baseDelayMs, jitterMs, random);
         if (delayMs > 0) {
           await sleep(delayMs);
@@ -387,8 +390,91 @@ export async function fetchBucklerPlaySnapshot(
       skippedUnranked: 0,
       skippedSynthetic: 0,
       error: error instanceof Error ? error.message : String(error),
+      ...(isBucklerAuthError(error) ? { authError: error } : {}),
     };
   }
+}
+
+const MAX_BUCKLER_REDIRECTS = 2;
+
+async function fetchBucklerWithRedirectCheck(
+  url: string,
+  acceptHeader: string,
+  label: string,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number },
+): Promise<Response> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  let currentUrl = url;
+
+  for (let hop = 0; hop <= MAX_BUCKLER_REDIRECTS; hop += 1) {
+    const res = await fetchImpl(currentUrl, {
+      method: "GET",
+      credentials: "include",
+      redirect: "manual",
+      headers: {
+        Accept: acceptHeader,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (res.type === "opaqueredirect") {
+      throw new BucklerAuthError(
+        `Buckler redirected while fetching ${label} (Capcom ID login session may have expired).`,
+      );
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location")?.trim() ?? "";
+      if (!location) {
+        throw new BucklerAuthError(
+          `Buckler returned redirect HTTP ${res.status} without Location while fetching ${label}.`,
+          { statusCode: res.status },
+        );
+      }
+      let resolvedUrl: string;
+      try {
+        resolvedUrl = new URL(location, currentUrl).toString();
+      } catch {
+        throw new BucklerAuthError(
+          `Buckler returned invalid redirect Location (${location}) while fetching ${label}.`,
+          { statusCode: res.status, redirectedUrl: location },
+        );
+      }
+      if (isBucklerLoginRedirectUrl(resolvedUrl) || !isBucklerUrl(resolvedUrl)) {
+        throw new BucklerAuthError(
+          `Buckler redirected to login (${resolvedUrl}) while fetching ${label}.`,
+          { statusCode: res.status, redirectedUrl: resolvedUrl },
+        );
+      }
+      currentUrl = resolvedUrl;
+      continue;
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      throw new BucklerAuthError(
+        `Buckler returned HTTP ${res.status} while fetching ${label} (Capcom ID login session may have expired).`,
+        { statusCode: res.status },
+      );
+    }
+
+    if (res.url && isBucklerLoginRedirectUrl(res.url)) {
+      throw new BucklerAuthError(
+        `Buckler redirected to login (${res.url}) while fetching ${label}.`,
+        { redirectedUrl: res.url },
+      );
+    }
+
+    if (!res.ok) {
+      throw new Error(`Buckler returned HTTP ${res.status} while fetching ${label}`);
+    }
+
+    return res;
+  }
+
+  throw new BucklerAuthError(
+    `Buckler exceeded redirect limit while fetching ${label} (Capcom ID login session may have expired).`,
+  );
 }
 
 /**
@@ -401,34 +487,13 @@ export async function fetchBucklerBattlelogContext(options: {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }): Promise<{ pageUrl: string; context: BucklerNextDataContext }> {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const targetUrl = buildBattlelogPageUrl(options.cfnId, options.locale);
-  const res = await fetchImpl(targetUrl, {
-    method: "GET",
-    credentials: "include",
-    headers: {
-      Accept: "text/html,application/xhtml+xml",
-    },
-    signal: AbortSignal.timeout(options.timeoutMs ?? 15_000),
-  });
-
-  if (res.status === 401 || res.status === 403) {
-    throw new BucklerAuthError(
-      `Buckler returned HTTP ${res.status} (Capcom ID login session may have expired).`,
-      { statusCode: res.status },
-    );
-  }
-
-  if (res.url && isBucklerLoginRedirectUrl(res.url)) {
-    throw new BucklerAuthError(
-      `Buckler redirected to login (${res.url}); please sign in to Buckler again.`,
-      { redirectedUrl: res.url },
-    );
-  }
-
-  if (!res.ok) {
-    throw new Error(`Buckler returned HTTP ${res.status} while loading battlelog page`);
-  }
+  const res = await fetchBucklerWithRedirectCheck(
+    targetUrl,
+    "text/html,application/xhtml+xml",
+    "battlelog page",
+    options,
+  );
 
   const html = await res.text();
   const scriptText = extractNextDataScriptText(html);
@@ -457,34 +522,8 @@ export async function fetchBucklerJsonDirect(
     throw new Error(`Refused non-Buckler _next/data URL: ${dataUrl}`);
   }
 
-  const fetchImpl = options.fetchImpl ?? fetch;
   const label = options.label ?? "data";
-  const res = await fetchImpl(dataUrl, {
-    method: "GET",
-    credentials: "include",
-    headers: {
-      Accept: "application/json",
-    },
-    signal: AbortSignal.timeout(options.timeoutMs ?? 15_000),
-  });
-
-  if (res.status === 401 || res.status === 403) {
-    throw new BucklerAuthError(
-      `Buckler returned HTTP ${res.status} while fetching ${label} (session may have expired).`,
-      { statusCode: res.status },
-    );
-  }
-
-  if (res.url && isBucklerLoginRedirectUrl(res.url)) {
-    throw new BucklerAuthError(
-      `Buckler redirected to login (${res.url}) while fetching ${label}.`,
-      { redirectedUrl: res.url },
-    );
-  }
-
-  if (!res.ok) {
-    throw new Error(`Buckler returned HTTP ${res.status} while fetching ${label}`);
-  }
+  const res = await fetchBucklerWithRedirectCheck(dataUrl, "application/json", label, options);
 
   const contentType = res.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().includes("application/json")) {

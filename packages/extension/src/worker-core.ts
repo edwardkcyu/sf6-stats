@@ -79,7 +79,22 @@ export const DEFAULT_AUTO_SYNC_STATE: AutoSyncState = {
   authRequired: false,
   authRequiredAt: null,
   pendingAuthRetry: false,
+  pendingDeliveryMode: null,
+  pendingDeliveryRetry: false,
 };
+
+interface StoredTokenBinding {
+  origin: string;
+  token: string;
+}
+
+function getServerOrigin(serverUrl: string): string | null {
+  try {
+    return new URL(normalizeServerUrl(serverUrl)).origin;
+  } catch {
+    return null;
+  }
+}
 
 export const IDLE_PROGRESS: SyncProgressState = {
   state: "idle",
@@ -171,6 +186,9 @@ export function shouldRunScheduledSync(
   if (!settings.autoSyncEnabled || state.authRequired) {
     return false;
   }
+  if (state.pendingDeliveryRetry) {
+    return true;
+  }
   if (state.lastSuccessSyncAt === null) {
     return true;
   }
@@ -251,20 +269,39 @@ export function createExtensionController(deps: WorkerControllerDeps) {
   const now = deps.now ?? (() => Date.now());
   let activeSyncLock = false;
 
-  async function loadSettings(): Promise<ExtensionSettings> {
-    const stored = await api.storage.local.get(SETTINGS_STORAGE_KEY);
-    const raw = stored[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined;
+  async function loadSettingsAndToken(): Promise<{
+    settings: ExtensionSettings;
+    ingestToken: string;
+  }> {
+    const stored = await api.storage.local.get([SETTINGS_STORAGE_KEY, TOKEN_STORAGE_KEY]);
+    const rawSettings = stored[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined;
+    let settings: ExtensionSettings;
     try {
-      return sanitizeSettings(raw, DEFAULT_SETTINGS);
+      settings = sanitizeSettings(rawSettings, DEFAULT_SETTINGS);
     } catch {
-      return { ...DEFAULT_SETTINGS };
+      settings = { ...DEFAULT_SETTINGS };
     }
+
+    const expectedOrigin = getServerOrigin(settings.serverUrl);
+    const rawToken = stored[TOKEN_STORAGE_KEY] as StoredTokenBinding | string | null | undefined;
+    let ingestToken = "";
+    if (
+      rawToken &&
+      typeof rawToken === "object" &&
+      typeof rawToken.origin === "string" &&
+      typeof rawToken.token === "string" &&
+      expectedOrigin !== null &&
+      rawToken.origin === expectedOrigin
+    ) {
+      ingestToken = rawToken.token.trim();
+    }
+
+    return { settings, ingestToken };
   }
 
-  async function loadIngestToken(): Promise<string> {
-    const stored = await api.storage.local.get(TOKEN_STORAGE_KEY);
-    const raw = stored[TOKEN_STORAGE_KEY];
-    return typeof raw === "string" ? raw.trim() : "";
+  async function loadSettings(): Promise<ExtensionSettings> {
+    const { settings } = await loadSettingsAndToken();
+    return settings;
   }
 
   async function loadProgress(): Promise<SyncProgressState> {
@@ -373,9 +410,8 @@ export function createExtensionController(deps: WorkerControllerDeps) {
   }
 
   async function buildStatusSnapshot(): Promise<ExtensionStatusSnapshot> {
-    const settings = await loadSettings();
-    const [token, progress, lastSync, autoSync, alarm, tabResult, server] = await Promise.all([
-      loadIngestToken(),
+    const { settings, ingestToken } = await loadSettingsAndToken();
+    const [progress, lastSync, autoSync, alarm, tabResult, server] = await Promise.all([
       loadProgress(),
       loadLastSync(),
       loadAutoSyncState(),
@@ -386,7 +422,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
 
     return {
       settings,
-      hasIngestToken: token.length > 0,
+      hasIngestToken: ingestToken.length > 0,
       progress,
       lastSync,
       autoSync,
@@ -454,8 +490,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     }
 
     activeSyncLock = true;
-    const settings = await loadSettings();
-    const ingestToken = await loadIngestToken();
+    const { settings, ingestToken } = await loadSettingsAndToken();
     const startedAt = now();
 
     await saveProgress({
@@ -468,6 +503,11 @@ export function createExtensionController(deps: WorkerControllerDeps) {
       message: "Fetching Buckler battlelog...",
     });
     await setBadge("...", "#2563eb");
+
+    let outcome: { ok: true } | { ok: false; error: string } = {
+      ok: false,
+      error: "Sync failed",
+    };
 
     try {
       const { pageUrl, context } = await fetchBucklerBattlelogContext({
@@ -503,6 +543,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
         baseDelayMs: Math.max(DEFAULT_DELAY_MS, settings.delayMs),
         jitterMs: DEFAULT_JITTER_MS,
         knownReplayIds,
+        delayBeforeFirstFetch: true,
         initialPage1,
         sleep: deps.sleep,
         random: deps.random,
@@ -553,8 +594,25 @@ export function createExtensionController(deps: WorkerControllerDeps) {
       });
 
       // If /play.json failed with BucklerAuthError, bubble it so auth expiry handling triggers.
-      if (!playResult.ok && playResult.error && /session may have expired|HTTP 40[13]|redirected to login/i.test(playResult.error)) {
-        throw new BucklerAuthError(playResult.error);
+      if (playResult.authError) {
+        throw playResult.authError;
+      }
+
+      // Buckler session is confirmed valid; clear auth flags before attempting delivery.
+      const preDeliveryAuto = await loadAutoSyncState();
+      if (
+        preDeliveryAuto.authRequired ||
+        preDeliveryAuto.pendingAuthRetry ||
+        preDeliveryAuto.pendingDeliveryMode !== null
+      ) {
+        await saveAutoSyncState({
+          ...preDeliveryAuto,
+          authRequired: false,
+          authRequiredAt: null,
+          pendingAuthRetry: false,
+          pendingDeliveryMode: null,
+        });
+        await clearAuthNotification();
       }
 
       const batch = buildCaptureBatch({
@@ -593,105 +651,102 @@ export function createExtensionController(deps: WorkerControllerDeps) {
           authRequired: false,
           authRequiredAt: null,
           pendingAuthRetry: false,
+          pendingDeliveryMode: null,
+          pendingDeliveryRetry: false,
         });
         await clearAuthNotification();
         await setBadge("0", "#64748b");
-        return {
-          ok: true,
-          status: await buildStatusSnapshot(),
-        };
-      }
-
-      const allowDownloadFallback =
-        trigger !== "alarm" &&
-        trigger !== "startup" &&
-        isLoopbackServerUrl(settings.serverUrl);
-
-      const delivery = await deliverCaptureBatch(batch, {
-        mode: deliveryMode,
-        serverUrl: settings.serverUrl,
-        ingestToken,
-        allowDownloadFallback,
-        fetchImpl,
-        now: new Date(now()),
-        downloadBatch: async (filename, jsonText) => {
-          await downloadJsonInServiceWorker(filename, jsonText);
-        },
-      });
-
-      const snapshotsInserted = delivery.ingestResponse?.snapshotsInserted ?? 0;
-      const snapshotsArchived = delivery.ingestResponse?.snapshotsArchived ?? 0;
-      const tailSettledCount =
-        delivery.ingestResponse?.tailSettlements?.filter((t) => t.status === "settled").length ?? 0;
-      const completedAt = now();
-
-      const summary: SyncSummaryRecord = {
-        completedAt,
-        ok: delivery.ok,
-        delivery: delivery.delivery,
-        pagesFetched: pagination.pagesFetched,
-        pagesProcessed: pagination.pagesProcessed,
-        collectedCount: batch.matches.length,
-        earlyExitHit: pagination.earlyExitHit,
-        stopReason: pagination.stopReason,
-        insertedCount: delivery.ingestResponse?.insertedCount,
-        duplicateCount: delivery.ingestResponse?.duplicateCount,
-        archivedCount: delivery.ingestResponse?.archivedCount,
-        totalMatches: delivery.ingestResponse?.totalMatches,
-        playSnapshotChars,
-        ...(playResult.error ? { playSnapshotError: playResult.error } : {}),
-        snapshotsInserted,
-        snapshotsArchived,
-        tailSettledCount,
-        filename: delivery.filename,
-        calibration: batch.calibration,
-        trigger,
-        error: delivery.error,
-      };
-
-      await api.storage.local.set({ [LAST_SYNC_STORAGE_KEY]: summary });
-
-      if (delivery.ok) {
-        const prevAuto = await loadAutoSyncState();
-        await saveAutoSyncState({
-          ...prevAuto,
-          ...(delivery.delivery === "server" ? { lastSuccessSyncAt: completedAt } : {}),
-          authRequired: false,
-          authRequiredAt: null,
-          pendingAuthRetry: false,
-        });
-        await clearAuthNotification();
-
-        if (batch.matches.length > 0) {
-          const countText = String(delivery.ingestResponse?.insertedCount ?? batch.matches.length);
-          await setBadge(countText, "#16a34a");
-        } else if (
-          delivery.delivery === "download" ||
-          snapshotsArchived > 0 ||
-          snapshotsInserted > 0 ||
-          tailSettledCount > 0
-        ) {
-          await setBadge("MR", "#16a34a");
-        } else {
-          await setBadge("0", "#64748b");
-        }
+        outcome = { ok: true };
       } else {
-        await setBadge("ERR", "#dc2626");
-      }
+        const allowDownloadFallback =
+          trigger !== "alarm" &&
+          trigger !== "startup" &&
+          isLoopbackServerUrl(settings.serverUrl);
 
-      const status = await buildStatusSnapshot();
-      if (delivery.ok) {
-        return {
-          ok: true,
-          status,
+        const delivery = await deliverCaptureBatch(batch, {
+          mode: deliveryMode,
+          serverUrl: settings.serverUrl,
+          ingestToken,
+          allowDownloadFallback,
+          fetchImpl,
+          now: new Date(now()),
+          downloadBatch: async (filename, jsonText) => {
+            await downloadJsonInServiceWorker(filename, jsonText);
+          },
+        });
+
+        const snapshotsInserted = delivery.ingestResponse?.snapshotsInserted ?? 0;
+        const snapshotsArchived = delivery.ingestResponse?.snapshotsArchived ?? 0;
+        const tailSettledCount =
+          delivery.ingestResponse?.tailSettlements?.filter((t) => t.status === "settled").length ??
+          0;
+        const completedAt = now();
+
+        const summary: SyncSummaryRecord = {
+          completedAt,
+          ok: delivery.ok,
+          delivery: delivery.delivery,
+          pagesFetched: pagination.pagesFetched,
+          pagesProcessed: pagination.pagesProcessed,
+          collectedCount: batch.matches.length,
+          earlyExitHit: pagination.earlyExitHit,
+          stopReason: pagination.stopReason,
+          insertedCount: delivery.ingestResponse?.insertedCount,
+          duplicateCount: delivery.ingestResponse?.duplicateCount,
+          archivedCount: delivery.ingestResponse?.archivedCount,
+          totalMatches: delivery.ingestResponse?.totalMatches,
+          playSnapshotChars,
+          ...(playResult.error ? { playSnapshotError: playResult.error } : {}),
+          snapshotsInserted,
+          snapshotsArchived,
+          tailSettledCount,
+          filename: delivery.filename,
+          calibration: batch.calibration,
+          trigger,
+          error: delivery.error,
         };
-      }
 
-      return {
-        ok: false,
-        error: delivery.error ?? "Delivery failed",
-        status,
-      };
+        await api.storage.local.set({ [LAST_SYNC_STORAGE_KEY]: summary });
+
+        if (delivery.ok) {
+          const prevAuto = await loadAutoSyncState();
+          await saveAutoSyncState({
+            ...prevAuto,
+            ...(delivery.delivery === "server" ? { lastSuccessSyncAt: completedAt } : {}),
+            authRequired: false,
+            authRequiredAt: null,
+            pendingAuthRetry: false,
+            pendingDeliveryMode: null,
+            pendingDeliveryRetry: false,
+          });
+          await clearAuthNotification();
+
+          if (batch.matches.length > 0) {
+            const countText = String(delivery.ingestResponse?.insertedCount ?? batch.matches.length);
+            await setBadge(countText, "#16a34a");
+          } else if (
+            delivery.delivery === "download" ||
+            snapshotsArchived > 0 ||
+            snapshotsInserted > 0 ||
+            tailSettledCount > 0
+          ) {
+            await setBadge("MR", "#16a34a");
+          } else {
+            await setBadge("0", "#64748b");
+          }
+          outcome = { ok: true };
+        } else {
+          if (deliveryMode === "auto") {
+            const prevAuto = await loadAutoSyncState();
+            await saveAutoSyncState({
+              ...prevAuto,
+              pendingDeliveryRetry: true,
+            });
+          }
+          await setBadge("ERR", "#dc2626");
+          outcome = { ok: false, error: delivery.error ?? "Delivery failed" };
+        }
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const authExpired = isBucklerAuthError(error);
@@ -719,30 +774,46 @@ export function createExtensionController(deps: WorkerControllerDeps) {
           authRequired: true,
           authRequiredAt: completedAt,
           pendingAuthRetry: true,
+          pendingDeliveryMode: deliveryMode,
         });
         await setBadge("AUTH", "#d97706");
-        if (!(prevAuto.authRequired && (trigger === "alarm" || trigger === "startup"))) {
+        if (
+          !(
+            prevAuto.authRequired &&
+            (trigger === "alarm" || trigger === "startup" || trigger === "reauth")
+          )
+        ) {
           await notifyAuthExpired();
         }
       } else {
         await setBadge("ERR", "#dc2626");
       }
 
-      return {
-        ok: false,
-        error: message,
-        status: await buildStatusSnapshot(),
-      };
+      outcome = { ok: false, error: message };
     } finally {
       activeSyncLock = false;
       await saveProgress({ ...IDLE_PROGRESS });
     }
+
+    const status = await buildStatusSnapshot();
+    if (outcome.ok) {
+      return {
+        ok: true,
+        status,
+      };
+    }
+
+    return {
+      ok: false,
+      error: outcome.error,
+      status,
+    };
   }
 
   async function handleHeartbeatCheck(
     trigger: "alarm" | "startup",
   ): Promise<{ ran: boolean; reason?: string; response?: BackgroundResponse }> {
-    const settings = await loadSettings();
+    const { settings, ingestToken } = await loadSettingsAndToken();
     await ensureDailyHeartbeatAlarm(settings);
 
     const state = await loadAutoSyncState();
@@ -763,8 +834,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
       };
     }
 
-    const token = await loadIngestToken();
-    if (isRemoteHttpsServerUrl(settings.serverUrl) && token.length === 0) {
+    if (isRemoteHttpsServerUrl(settings.serverUrl) && ingestToken.length === 0) {
       return { ran: false, reason: "missing_ingest_token" };
     }
 
@@ -805,14 +875,24 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     if (req.type === "SAVE_SETTINGS") {
       const current = await loadSettings();
       const updated = sanitizeSettings(req.settings, current);
-      await api.storage.local.set({ [SETTINGS_STORAGE_KEY]: updated });
+      const prevOrigin = getServerOrigin(current.serverUrl);
+      const nextOrigin = getServerOrigin(updated.serverUrl);
+      const updates: Record<string, unknown> = {
+        [SETTINGS_STORAGE_KEY]: updated,
+      };
 
       if (req.clearIngestToken) {
-        await api.storage.local.remove(TOKEN_STORAGE_KEY);
+        updates[TOKEN_STORAGE_KEY] = null;
       } else if (typeof req.ingestToken === "string" && req.ingestToken.trim().length > 0) {
-        await api.storage.local.set({ [TOKEN_STORAGE_KEY]: req.ingestToken.trim() });
+        updates[TOKEN_STORAGE_KEY] = nextOrigin
+          ? ({ origin: nextOrigin, token: req.ingestToken.trim() } satisfies StoredTokenBinding)
+          : null;
+      } else if (prevOrigin !== nextOrigin) {
+        // Never carry a previous Worker's Bearer token across origin changes.
+        updates[TOKEN_STORAGE_KEY] = null;
       }
 
+      await api.storage.local.set(updates);
       await ensureDailyHeartbeatAlarm(updated);
       return {
         ok: true,
@@ -827,13 +907,8 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     if (req.type === "BUCKLER_SESSION_READY") {
       const autoState = await loadAutoSyncState();
       const progress = await loadProgress();
-      if (autoState.pendingAuthRetry && progress.state === "idle") {
-        await saveAutoSyncState({
-          ...autoState,
-          pendingAuthRetry: false,
-        });
-        await clearAuthNotification();
-        return runSync("auto", "reauth");
+      if (autoState.pendingAuthRetry && progress.state === "idle" && !activeSyncLock) {
+        return runSync(autoState.pendingDeliveryMode ?? "auto", "reauth");
       }
       return {
         ok: true,

@@ -632,10 +632,325 @@ describe("MV3 service worker controller", () => {
 
     const extSync = await controller.handleExternalMessage({ type: "START_SYNC" }, workerSender);
     expect(extSync.ok).toBe(true);
+    expect(extSync.status?.syncing).toBe(false);
+    expect(extSync.status?.progress.state).toBe("idle");
 
     // Keyboard shortcut triggers sync
     await controller.handleCommand(SYNC_COMMAND_NAME);
     const finalStatus = await controller.buildStatusSnapshot();
     expect(finalStatus.lastSync?.trigger).toBe("command");
+  });
+
+  test("classifies opaqueredirect and 302 login redirects as AUTH while keeping network TypeError as ERR", async () => {
+    // 1. opaqueredirect on HTML -> AUTH
+    const mockOpaque = createMockChromeApi();
+    const ctrlOpaque = createExtensionController({
+      api: mockOpaque.api,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+      fetchImpl: (async () => ({ type: "opaqueredirect", status: 0 }) as unknown as Response) as unknown as typeof fetch,
+    });
+    const opaqueRes = await ctrlOpaque.runSync("auto", "popup");
+    expect(opaqueRes.ok).toBe(false);
+    expect(opaqueRes.status?.autoSync.authRequired).toBe(true);
+    expect(mockOpaque.badgeHistory.some((b) => b.text === "AUTH")).toBe(true);
+
+    // 2. 302 Location: https://cid.capcom.com/login on /play.json -> AUTH
+    const mockRedirect = createMockChromeApi();
+    const ctrlRedirect = createExtensionController({
+      api: mockRedirect.api,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
+          return new Response(makeBattlelogHtml("b-redir", [makeRawMatch("R_1", 100, 1600)], 1), {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        if (url.includes("/play.json")) {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "https://cid.capcom.com/en/login" },
+          });
+        }
+        return new Response(JSON.stringify({ replayIds: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+    const redirRes = await ctrlRedirect.runSync("auto", "popup");
+    expect(redirRes.ok).toBe(false);
+    expect(redirRes.status?.autoSync.authRequired).toBe(true);
+    expect(mockRedirect.badgeHistory.some((b) => b.text === "AUTH")).toBe(true);
+
+    // 3. Network TypeError("Failed to fetch") -> ERR (not AUTH)
+    const mockNet = createMockChromeApi();
+    const ctrlNet = createExtensionController({
+      api: mockNet.api,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+      fetchImpl: (async () => {
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch,
+    });
+    const netRes = await ctrlNet.runSync("auto", "popup");
+    expect(netRes.ok).toBe(false);
+    expect(netRes.status?.autoSync.authRequired).toBe(false);
+    expect(mockNet.badgeHistory.some((b) => b.text === "ERR")).toBe(true);
+  });
+
+  test("paces first _next/data JSON fetch >= 2500ms after HTML in download mode while preserving known-replay early exit", async () => {
+    const mock = createMockChromeApi();
+    const sleeps: number[] = [];
+    const fetchedUrls: string[] = [];
+
+    const controller = createExtensionController({
+      api: mock.api,
+      now: () => 1_700_000_000_000,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      random: () => 0,
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input);
+        fetchedUrls.push(url);
+        if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
+          return new Response(makeBattlelogHtml("b-pace", [makeRawMatch("R_P1", 200, 1600)], 2), {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        if (url.includes("page=2")) {
+          return new Response(
+            JSON.stringify({
+              pageProps: { current_page: 2, total_page: 2, replay_list: [makeRawMatch("R_P2", 100, 1590)] },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/play.json")) {
+          return new Response(
+            JSON.stringify({ pageProps: { play: { character_league_infos: [] } } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ replayIds: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+
+    const dlRes = await controller.runSync("download", "popup");
+    expect(dlRes.ok).toBe(true);
+    // Sleep 1 before page=2 JSON fetch, Sleep 2 before /play.json
+    expect(sleeps.length).toBe(2);
+    expect(sleeps[0]!).toBeGreaterThanOrEqual(2500);
+    expect(sleeps[1]!).toBeGreaterThanOrEqual(2500);
+    expect(fetchedUrls.some((u) => u.includes("page=2"))).toBe(true);
+  });
+
+  test("binds saved ingest token to Worker origin and clears/withholds it on origin changes", async () => {
+    const mock = createMockChromeApi();
+    const authHeadersSent: Array<{ url: string; auth: string | null }> = [];
+
+    const controller = createExtensionController({
+      api: mock.api,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (!url.includes("streetfighter.com")) {
+          authHeadersSent.push({
+            url,
+            auth: new Headers(init?.headers).get("Authorization"),
+          });
+        }
+        if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
+          return new Response(makeBattlelogHtml("b-tok", [makeRawMatch("R_TOK", 100, 1600)], 1), {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        if (url.includes("/play.json")) {
+          return new Response(
+            JSON.stringify({ pageProps: { play: { character_league_infos: [] } } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ status: "ok", replayIds: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+
+    // Save Worker A + token
+    await controller.handleInternalMessage({
+      type: "SAVE_SETTINGS",
+      settings: { serverUrl: "https://worker-a.workers.dev" },
+      ingestToken: "tok_worker_a",
+    });
+
+    // Same-origin edit (maxPages) preserves token
+    const sameOriginRes = await controller.handleInternalMessage({
+      type: "SAVE_SETTINGS",
+      settings: { maxPages: 5 },
+    });
+    expect(sameOriginRes.status?.hasIngestToken).toBe(true);
+
+    // Changing origin without new token clears/withholds Worker A's token
+    const changedOriginRes = await controller.handleInternalMessage({
+      type: "SAVE_SETTINGS",
+      settings: { serverUrl: "https://worker-b.workers.dev" },
+    });
+    expect(changedOriginRes.status?.hasIngestToken).toBe(false);
+
+    await controller.runSync("auto", "popup");
+    const workerBReqs = authHeadersSent.filter((r) => r.url.includes("worker-b.workers.dev"));
+    expect(workerBReqs.length).toBeGreaterThan(0);
+    expect(workerBReqs.every((r) => r.auth === null)).toBe(true);
+
+    // Switching to loopback with a new token binds to loopback
+    await controller.handleInternalMessage({
+      type: "SAVE_SETTINGS",
+      settings: { serverUrl: "http://127.0.0.1:47654" },
+      ingestToken: "tok_local",
+    });
+    await controller.runSync("auto", "popup");
+    const localReqs = authHeadersSent.filter((r) => r.url.includes("127.0.0.1:47654/ingest"));
+    expect(localReqs[0]?.auth).toBe("Bearer tok_local");
+  });
+
+  test("keeps automation recoverable when re-auth succeeds on Buckler but Worker returns 503, and preserves download mode on retry", async () => {
+    // 1. Re-auth Buckler succeeds, Worker 503 -> authRequired clears, pendingDeliveryRetry retries on heartbeat and succeeds
+    const mock = createMockChromeApi();
+    let bucklerAuthed = false;
+    let workerStatus = 503;
+
+    const controller = createExtensionController({
+      api: mock.api,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("streetfighter.com")) {
+          if (!bucklerAuthed) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
+            return new Response(makeBattlelogHtml("b-503", [makeRawMatch("R_503", 100, 1600)], 1), {
+              status: 200,
+              headers: { "Content-Type": "text/html" },
+            });
+          }
+          return new Response(
+            JSON.stringify({ pageProps: { play: { character_league_infos: [] } } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/health")) {
+          return new Response(JSON.stringify({ status: "ok", knownMatchesCount: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("/known-replays")) {
+          return new Response(JSON.stringify({ replayIds: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("/ingest")) {
+          if (workerStatus !== 200) {
+            return new Response(JSON.stringify({ error: "Service Unavailable" }), {
+              status: workerStatus,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(JSON.stringify({ status: "ok", insertedCount: 1, totalMatches: 1 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+
+    await controller.handleInternalMessage({
+      type: "SAVE_SETTINGS",
+      settings: { serverUrl: "https://sf6-stats.edwardkcyu.workers.dev" },
+      ingestToken: "tok_503",
+    });
+
+    const authFail = await controller.runSync("auto", "popup");
+    expect(authFail.ok).toBe(false);
+    expect(authFail.status?.autoSync.authRequired).toBe(true);
+
+    // User logs into Buckler, but Worker returns 503
+    bucklerAuthed = true;
+    const reauth503 = await controller.handleInternalMessage({
+      type: "BUCKLER_SESSION_READY",
+      pageUrl: "https://www.streetfighter.com/6/buckler/en/profile/1155748759/battlelog/rank",
+    });
+    expect(reauth503.ok).toBe(false);
+    expect(reauth503.status?.autoSync.authRequired).toBe(false);
+    expect(reauth503.status?.autoSync.pendingDeliveryRetry).toBe(true);
+
+    // Worker recovers -> next heartbeat retries immediately and succeeds
+    workerStatus = 200;
+    const retryCheck = await controller.handleHeartbeatCheck("alarm");
+    expect(retryCheck.ran).toBe(true);
+    expect(retryCheck.response?.ok).toBe(true);
+    expect(retryCheck.response?.status?.autoSync.pendingDeliveryRetry).toBe(false);
+
+    // 2. Download Batch JSON hitting 401 preserves deliveryMode: "download" on re-auth
+    const mockDl = createMockChromeApi();
+    let dlAuthed = false;
+    let ingestPosts = 0;
+    const ctrlDl = createExtensionController({
+      api: mockDl.api,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("/ingest")) {
+          ingestPosts += 1;
+        }
+        if (!dlAuthed) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
+          return new Response(makeBattlelogHtml("b-dl", [makeRawMatch("R_DL", 100, 1600)], 1), {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        return new Response(
+          JSON.stringify({ pageProps: { play: { character_league_infos: [] } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }) as unknown as typeof fetch,
+    });
+
+    const dlAuthFail = await ctrlDl.handleInternalMessage({
+      type: "START_SYNC",
+      deliveryMode: "download",
+    });
+    expect(dlAuthFail.ok).toBe(false);
+    expect(dlAuthFail.status?.autoSync.pendingDeliveryMode).toBe("download");
+
+    dlAuthed = true;
+    const dlResumed = await ctrlDl.handleInternalMessage({
+      type: "BUCKLER_SESSION_READY",
+      pageUrl: "https://www.streetfighter.com/6/buckler/en/profile/1155748759/battlelog/rank",
+    });
+    expect(dlResumed.ok).toBe(true);
+    expect(dlResumed.status?.lastSync?.delivery).toBe("download");
+    expect(mockDl.downloads).toHaveLength(1);
+    expect(ingestPosts).toBe(0);
   });
 });

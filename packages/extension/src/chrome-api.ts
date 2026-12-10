@@ -18,6 +18,8 @@ export interface AutoSyncState {
   authRequired: boolean;
   authRequiredAt: number | null;
   pendingAuthRetry: boolean;
+  pendingDeliveryMode?: "auto" | "download" | null;
+  pendingDeliveryRetry?: boolean;
 }
 
 /** Origin of a sync invocation for diagnostics and fallback policy. */
