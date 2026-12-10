@@ -9,14 +9,21 @@ import {
   buildBattlelogPageUrl,
   buildPlayDataUrl,
   extractNextDataContext,
+  extractNextDataFromHtmlDocument,
   extractNextDataFromHtmlText,
+  extractNextDataScriptText,
   inspectMrCalibration,
+  isAllowedServerUrl,
   isBucklerDataUrl,
+  isBucklerLoginRedirectUrl,
   isBucklerUrl,
   isLoopbackServerUrl,
+  isRemoteHttpsServerUrl,
+  normalizeServerUrl,
   parseBattlelogPagePayload,
   parseBucklerProfileUrl,
   parsePlayPagePayload,
+  resolveIngestApiBaseUrl,
   type BucklerRawMatchLike,
 } from "../src/parser";
 import {
@@ -24,6 +31,7 @@ import {
   computePacedDelayMs,
   deliverCaptureBatch,
   fetchBucklerPlaySnapshot,
+  fetchKnownReplayIds,
   hasDeliverableCaptureData,
   paginateBucklerBattlelog,
 } from "../src/sync";
@@ -105,6 +113,49 @@ describe("Buckler URL & __NEXT_DATA__ parser", () => {
     expect(isLoopbackServerUrl("http://[::1]:47654")).toBe(true);
     expect(isLoopbackServerUrl("https://127.0.0.1:47654")).toBe(false);
     expect(isLoopbackServerUrl("http://192.168.1.50:47654")).toBe(false);
+    expect(isLoopbackServerUrl("http://user:pass@127.0.0.1:47654")).toBe(false);
+
+    expect(isRemoteHttpsServerUrl("https://sf6-stats.edwardkcyu.workers.dev")).toBe(true);
+    expect(isRemoteHttpsServerUrl("https://sf6-stats.example.com/api")).toBe(true);
+    expect(isRemoteHttpsServerUrl("http://sf6-stats.edwardkcyu.workers.dev")).toBe(false);
+    expect(isRemoteHttpsServerUrl("https://user@sf6-stats.edwardkcyu.workers.dev")).toBe(false);
+    expect(isRemoteHttpsServerUrl("https://sf6-stats.edwardkcyu.workers.dev?foo=bar")).toBe(false);
+
+    expect(isAllowedServerUrl("https://sf6-stats.edwardkcyu.workers.dev/")).toBe(true);
+    expect(isAllowedServerUrl("http://127.0.0.1:47654")).toBe(true);
+    expect(isAllowedServerUrl("http://example.com")).toBe(false);
+
+    expect(normalizeServerUrl(" https://sf6-stats.edwardkcyu.workers.dev/// ")).toBe(
+      "https://sf6-stats.edwardkcyu.workers.dev",
+    );
+    expect(resolveIngestApiBaseUrl("https://sf6-stats.edwardkcyu.workers.dev/")).toBe(
+      "https://sf6-stats.edwardkcyu.workers.dev/api",
+    );
+    expect(resolveIngestApiBaseUrl("https://sf6-stats.edwardkcyu.workers.dev/api/")).toBe(
+      "https://sf6-stats.edwardkcyu.workers.dev/api",
+    );
+    expect(resolveIngestApiBaseUrl("http://127.0.0.1:47654/")).toBe("http://127.0.0.1:47654");
+    expect(resolveIngestApiBaseUrl("http://127.0.0.1:8787/api/")).toBe(
+      "http://127.0.0.1:8787/api",
+    );
+
+    expect(isBucklerLoginRedirectUrl("https://cid.capcom.com/en/login")).toBe(true);
+    expect(isBucklerLoginRedirectUrl("https://www.streetfighter.com/6/buckler/en/auth/login")).toBe(
+      true,
+    );
+    expect(
+      isBucklerLoginRedirectUrl(
+        "https://www.streetfighter.com/6/buckler/en/profile/1155748759/battlelog/rank",
+      ),
+    ).toBe(false);
+
+    const htmlWithNextData = `<!doctype html><html><body><script id="__NEXT_DATA__" type="application/json">{"buildId":"b-html-1","locale":"en","query":{"sid":"1155748759"},"props":{"pageProps":{"replay_list":[]}}}</script></body></html>`;
+    expect(extractNextDataScriptText(htmlWithNextData)).toContain("b-html-1");
+    expect(extractNextDataFromHtmlDocument(htmlWithNextData).buildId).toBe("b-html-1");
+    expect(extractNextDataScriptText("<html><body>no next data</body></html>")).toBeNull();
+    expect(() => extractNextDataFromHtmlDocument("<html><body>no next data</body></html>")).toThrow(
+      /session may have expired/i,
+    );
   });
 
   test("parses Buckler profile URLs and builds battlelog and play URLs", () => {
@@ -555,6 +606,79 @@ describe("Buckler pagination & delivery engine", () => {
     expect(errorResult.delivery).toBe("download");
     expect(errorResult.error).toContain("Schema mismatch");
     expect(downloads3).toHaveLength(1);
+
+    // 4. Remote HTTPS Worker sends Bearer token to /api/ingest and disables download fallback when requested
+    let capturedUrl = "";
+    let capturedAuth = "";
+    const remoteResult = await deliverCaptureBatch(batch, {
+      mode: "auto",
+      serverUrl: "https://sf6-stats.edwardkcyu.workers.dev",
+      ingestToken: "secret-token-123",
+      allowDownloadFallback: false,
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        capturedUrl = String(url);
+        const headers = new Headers(init?.headers);
+        capturedAuth = headers.get("Authorization") ?? "";
+        return new Response(
+          JSON.stringify({
+            status: "ok",
+            receivedCount: 1,
+            normalizedCount: 1,
+            skippedNonRanked: 0,
+            skippedOtherPlayer: 0,
+            insertedCount: 1,
+            duplicateCount: 0,
+            archivedCount: 1,
+            totalMatches: 1,
+            sessionsCount: 1,
+            setsCount: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }) as unknown as typeof fetch,
+      downloadBatch: async () => {
+        throw new Error("downloadBatch should not be called when allowDownloadFallback is false");
+      },
+    });
+    expect(remoteResult.ok).toBe(true);
+    expect(remoteResult.delivery).toBe("server");
+    expect(capturedUrl).toBe("https://sf6-stats.edwardkcyu.workers.dev/api/ingest");
+    expect(capturedAuth).toBe("Bearer secret-token-123");
+
+    const remoteFailNoFallback = await deliverCaptureBatch(batch, {
+      mode: "auto",
+      serverUrl: "https://sf6-stats.edwardkcyu.workers.dev",
+      ingestToken: "secret-token-123",
+      allowDownloadFallback: false,
+      fetchImpl: (async () => {
+        throw new Error("network down");
+      }) as unknown as typeof fetch,
+      downloadBatch: async () => {
+        throw new Error("downloadBatch should not be called");
+      },
+    });
+    expect(remoteFailNoFallback.ok).toBe(false);
+    expect(remoteFailNoFallback.delivery).toBe("none");
+
+    // 5. fetchKnownReplayIds resolves /api/known-replays and sends Bearer token
+    let knownUrl = "";
+    let knownAuth = "";
+    const knownIds = await fetchKnownReplayIds("https://sf6-stats.edwardkcyu.workers.dev", 50, {
+      ingestToken: "secret-token-123",
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        knownUrl = String(url);
+        const headers = new Headers(init?.headers);
+        knownAuth = headers.get("Authorization") ?? "";
+        return new Response(JSON.stringify({ replayIds: ["R1", "R2"] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(knownUrl).toBe("https://sf6-stats.edwardkcyu.workers.dev/api/known-replays?limit=50");
+    expect(knownAuth).toBe("Bearer secret-token-123");
+    expect(knownIds.has("R1")).toBe(true);
+    expect(knownIds.has("R2")).toBe(true);
   });
 
   test("fetchBucklerPlaySnapshot applies paced delay, handles errors non-fatally, and delivers snapshot-only batches", async () => {
@@ -717,17 +841,40 @@ describe("Extension Bun.build() bundle", () => {
       host_permissions: string[];
       action: { default_popup: string };
       background: { service_worker: string };
+      commands?: Record<string, { suggested_key?: Record<string, string> }>;
+      externally_connectable?: { matches?: string[] };
       content_scripts: Array<{ js: string[] }>;
       icons?: unknown;
     };
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.icons).toBeUndefined();
-    expect(manifest.permissions).toEqual(["tabs", "storage", "downloads"]);
+    expect(manifest.permissions).toEqual(["tabs", "storage", "downloads", "alarms", "notifications"]);
     expect(manifest.host_permissions).toContain("https://www.streetfighter.com/6/buckler/*");
+    expect(manifest.host_permissions).toContain("https://*.workers.dev/*");
     expect(manifest.host_permissions).not.toContain("<all_urls>");
+    expect(manifest.commands?.["sync-now"]).toBeDefined();
+    expect(manifest.externally_connectable?.matches).toContain("http://localhost/*");
+    expect(manifest.externally_connectable?.matches).toContain(
+      "https://sf6-stats.edwardkcyu.workers.dev/*",
+    );
+    // Chrome rejects wildcard *.workers.dev in externally_connectable because workers.dev is on the PSL.
+    expect(manifest.externally_connectable?.matches).not.toContain("https://*.workers.dev/*");
     expect(await Bun.file(join(outDir, manifest.action.default_popup)).exists()).toBe(true);
     expect(await Bun.file(join(outDir, manifest.background.service_worker)).exists()).toBe(true);
     expect(await Bun.file(join(outDir, manifest.content_scripts[0]!.js[0]!)).exists()).toBe(true);
+
+    // Custom SF6_WORKER_ORIGIN override merges concrete HTTPS origins into manifest.json
+    const customDir = await mkdtemp(join(tmpdir(), "sf6-ext-custom-"));
+    tempDirs.push(customDir);
+    await buildExtension(customDir, { workerOrigins: ["https://custom-sf6.workers.dev"] });
+    const customManifest = (await Bun.file(join(customDir, "manifest.json")).json()) as {
+      host_permissions: string[];
+      externally_connectable?: { matches?: string[] };
+    };
+    expect(customManifest.host_permissions).toContain("https://custom-sf6.workers.dev/*");
+    expect(customManifest.externally_connectable?.matches).toContain(
+      "https://custom-sf6.workers.dev/*",
+    );
 
     const popupHtml = await Bun.file(join(outDir, "popup.html")).text();
     expect(popupHtml).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);

@@ -6,12 +6,19 @@ import {
   DEFAULT_LOCALE,
   DEFAULT_MAX_PAGES,
   buildBattlelogDataUrl,
+  buildBattlelogPageUrl,
   buildPlayDataUrl,
+  extractNextDataFromHtmlText,
+  extractNextDataScriptText,
   formatBatchFilename,
   inspectMrCalibration,
-  normalizeServerUrl,
+  isBucklerDataUrl,
+  isBucklerLoginRedirectUrl,
+  isBucklerUrl,
   parseBattlelogPagePayload,
   parsePlayPagePayload,
+  resolveIngestApiBaseUrl,
+  type BucklerNextDataContext,
   type BucklerRawMatchLike,
   type MrCalibrationReport,
   type PlaySnapshotPayloadLike,
@@ -52,6 +59,7 @@ export interface PaginateBucklerOptions {
   baseDelayMs?: number;
   jitterMs?: number;
   knownReplayIds?: ReadonlySet<string>;
+  delayBeforeFirstFetch?: boolean;
   initialPage1?: {
     matches: BucklerRawMatchLike[];
     totalPages?: number | null;
@@ -75,7 +83,27 @@ export interface LocalServerHealth {
   knownMatchesCount?: number;
   cfnId?: number;
   mainChar?: string;
+  lastSyncedAt?: number | null;
+  service?: string;
   error?: string;
+}
+
+/** Raised when Buckler returns 401/403, a Capcom ID login redirect, or HTML/non-JSON without `#__NEXT_DATA__`. */
+export class BucklerAuthError extends Error {
+  readonly statusCode?: number;
+  readonly redirectedUrl?: string;
+
+  constructor(message: string, options?: { statusCode?: number; redirectedUrl?: string }) {
+    super(message);
+    this.name = "BucklerAuthError";
+    this.statusCode = options?.statusCode;
+    this.redirectedUrl = options?.redirectedUrl;
+  }
+}
+
+/** Returns true when `error` represents an expired Buckler/Capcom ID session or WAF gate. */
+export function isBucklerAuthError(error: unknown): error is BucklerAuthError {
+  return error instanceof BucklerAuthError;
 }
 
 export interface TailSettlementSummary {
@@ -101,6 +129,7 @@ export interface IngestServerSuccessPayload {
   sessionsCount: number;
   setsCount: number;
   snapshotsReceived?: number;
+  snapshotsInserted?: number;
   snapshotsArchived?: number;
   tailSettlements?: TailSettlementSummary[];
 }
@@ -126,11 +155,14 @@ export interface FetchPlaySnapshotResult {
   skippedUnranked: number;
   skippedSynthetic: number;
   error?: string;
+  authError?: BucklerAuthError;
 }
 
 export interface DeliverBatchOptions {
   mode: "auto" | "download";
   serverUrl: string;
+  ingestToken?: string;
+  allowDownloadFallback?: boolean;
   fetchImpl?: typeof fetch;
   downloadBatch: (filename: string, jsonText: string) => Promise<void>;
   now?: Date;
@@ -139,7 +171,7 @@ export interface DeliverBatchOptions {
 
 export interface DeliverBatchResult {
   ok: boolean;
-  delivery: "server" | "download";
+  delivery: "server" | "download" | "none";
   filename?: string;
   fallbackReason?: string;
   ingestResponse?: IngestServerSuccessPayload;
@@ -193,7 +225,7 @@ export async function paginateBucklerBattlelog(
     if (page === 1 && options.initialPage1 && options.initialPage1.matches.length > 0) {
       pageMatches = options.initialPage1.matches;
     } else {
-      if (pagesFetched > 0) {
+      if (pagesFetched > 0 || options.delayBeforeFirstFetch) {
         const delayMs = computePacedDelayMs(baseDelayMs, jitterMs, random);
         if (delayMs > 0) {
           await sleep(delayMs);
@@ -358,19 +390,203 @@ export async function fetchBucklerPlaySnapshot(
       skippedUnranked: 0,
       skippedSynthetic: 0,
       error: error instanceof Error ? error.message : String(error),
+      ...(isBucklerAuthError(error) ? { authError: error } : {}),
     };
   }
 }
 
-/** Queries `GET /health` on the local loopback `sf6 listen` server. */
+async function probeManualRedirectAsAuthError(
+  url: string,
+  acceptHeader: string,
+  label: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<BucklerAuthError | null> {
+  try {
+    const probe = await fetchImpl(url, {
+      method: "GET",
+      credentials: "include",
+      redirect: "manual",
+      headers: {
+        Accept: acceptHeader,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (probe.type === "opaqueredirect") {
+      return new BucklerAuthError(
+        `Buckler redirected while fetching ${label} (Capcom ID login session may have expired).`,
+      );
+    }
+
+    if (probe.status >= 300 && probe.status < 400) {
+      const location = probe.headers.get("location")?.trim() ?? "";
+      if (!location) {
+        return new BucklerAuthError(
+          `Buckler returned redirect HTTP ${probe.status} without Location while fetching ${label}.`,
+          { statusCode: probe.status },
+        );
+      }
+      let resolvedUrl = location;
+      try {
+        resolvedUrl = new URL(location, url).toString();
+      } catch {
+        // Keep raw location for error reporting.
+      }
+      if (isBucklerLoginRedirectUrl(resolvedUrl) || !isBucklerUrl(resolvedUrl)) {
+        return new BucklerAuthError(
+          `Buckler redirected to login (${resolvedUrl}) while fetching ${label}.`,
+          { statusCode: probe.status, redirectedUrl: resolvedUrl },
+        );
+      }
+    }
+  } catch {
+    // Probe failed too — treat as genuine network failure, not auth expiry.
+  }
+  return null;
+}
+
+async function fetchBucklerWithRedirectCheck(
+  url: string,
+  acceptHeader: string,
+  label: string,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number },
+): Promise<Response> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 15_000;
+
+  let res: Response;
+  try {
+    res = await fetchImpl(url, {
+      method: "GET",
+      credentials: "include",
+      redirect: "follow",
+      headers: {
+        Accept: acceptHeader,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      const authErr = await probeManualRedirectAsAuthError(
+        url,
+        acceptHeader,
+        label,
+        fetchImpl,
+        timeoutMs,
+      );
+      if (authErr) {
+        throw authErr;
+      }
+    }
+    throw error;
+  }
+
+  if (res.type === "opaqueredirect") {
+    throw new BucklerAuthError(
+      `Buckler redirected while fetching ${label} (Capcom ID login session may have expired).`,
+    );
+  }
+
+  if (res.status >= 300 && res.status < 400) {
+    const location = res.headers.get("location")?.trim() ?? "";
+    const resolvedUrl = location ? new URL(location, url).toString() : "";
+    if (!resolvedUrl || isBucklerLoginRedirectUrl(resolvedUrl) || !isBucklerUrl(resolvedUrl)) {
+      throw new BucklerAuthError(
+        `Buckler redirected to login (${resolvedUrl || "unknown"}) while fetching ${label}.`,
+        { statusCode: res.status, ...(resolvedUrl ? { redirectedUrl: resolvedUrl } : {}) },
+      );
+    }
+  }
+
+  if (res.status === 401 || res.status === 403) {
+    throw new BucklerAuthError(
+      `Buckler returned HTTP ${res.status} while fetching ${label} (Capcom ID login session may have expired).`,
+      { statusCode: res.status },
+    );
+  }
+
+  if (res.url && isBucklerLoginRedirectUrl(res.url)) {
+    throw new BucklerAuthError(
+      `Buckler redirected to login (${res.url}) while fetching ${label}.`,
+      { redirectedUrl: res.url },
+    );
+  }
+
+  if (!res.ok) {
+    throw new Error(`Buckler returned HTTP ${res.status} while fetching ${label}`);
+  }
+
+  return res;
+}
+
+/**
+ * Fetches Buckler's Ranked Battlelog HTML directly from the MV3 service worker using
+ * Chrome's cookie jar (`credentials: "include"`) and extracts `#__NEXT_DATA__`.
+ */
+export async function fetchBucklerBattlelogContext(options: {
+  cfnId?: number;
+  locale?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<{ pageUrl: string; context: BucklerNextDataContext }> {
+  const targetUrl = buildBattlelogPageUrl(options.cfnId, options.locale);
+  const res = await fetchBucklerWithRedirectCheck(
+    targetUrl,
+    "text/html,application/xhtml+xml",
+    "battlelog page",
+    options,
+  );
+
+  const html = await res.text();
+  const scriptText = extractNextDataScriptText(html);
+  if (scriptText === null) {
+    throw new BucklerAuthError(
+      "Buckler page is missing #__NEXT_DATA__ (Capcom ID session may have expired).",
+    );
+  }
+
+  const context = extractNextDataFromHtmlText(scriptText);
+  return {
+    pageUrl: res.url || targetUrl,
+    context,
+  };
+}
+
+/**
+ * Fetches a Buckler `_next/data/.../*.json` endpoint directly from the MV3 service worker
+ * using Chrome's cookie jar (`credentials: "include"`), raising `BucklerAuthError` on session expiry.
+ */
+export async function fetchBucklerJsonDirect(
+  dataUrl: string,
+  options: { label?: string; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<unknown> {
+  if (!isBucklerDataUrl(dataUrl)) {
+    throw new Error(`Refused non-Buckler _next/data URL: ${dataUrl}`);
+  }
+
+  const label = options.label ?? "data";
+  const res = await fetchBucklerWithRedirectCheck(dataUrl, "application/json", label, options);
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    throw new BucklerAuthError(
+      "Buckler returned non-JSON content (Capcom ID login session may have expired).",
+    );
+  }
+
+  return res.json();
+}
+
+/** Queries `GET <apiBase>/health` on the local `sf6 listen` server or remote Cloudflare Worker. */
 export async function fetchLocalServerHealth(
   serverUrl: string,
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = 2500,
 ): Promise<LocalServerHealth> {
-  let baseUrl: string;
+  let apiBase: string;
   try {
-    baseUrl = normalizeServerUrl(serverUrl);
+    apiBase = resolveIngestApiBaseUrl(serverUrl);
   } catch (error) {
     return {
       reachable: false,
@@ -379,7 +595,7 @@ export async function fetchLocalServerHealth(
   }
 
   try {
-    const res = await fetchImpl(`${baseUrl}/health`, {
+    const res = await fetchImpl(`${apiBase}/health`, {
       method: "GET",
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -393,12 +609,16 @@ export async function fetchLocalServerHealth(
       knownMatchesCount: number;
       cfnId: number;
       mainChar: string;
+      lastSyncedAt: number | null;
+      service: string;
     }>;
     return {
       reachable: true,
       knownMatchesCount: data.knownMatchesCount,
       cfnId: data.cfnId,
       mainChar: data.mainChar,
+      lastSyncedAt: data.lastSyncedAt,
+      service: data.service,
     };
   } catch (error) {
     return {
@@ -408,23 +628,42 @@ export async function fetchLocalServerHealth(
   }
 }
 
-/** Fetches recent known `replay_id`s from `GET /known-replays` for early-exit pagination. */
+/** Alias for `fetchLocalServerHealth` covering both local CLI and remote Worker `/api/health`. */
+export const fetchIngestServerHealth = fetchLocalServerHealth;
+
+/** Fetches recent known `replay_id`s from `GET <apiBase>/known-replays` for early-exit pagination. */
 export async function fetchKnownReplayIds(
   serverUrl: string,
   limit: number = DEFAULT_KNOWN_REPLAYS_LIMIT,
-  fetchImpl: typeof fetch = fetch,
-  timeoutMs: number = 2500,
+  fetchImplOrOptions?:
+    | typeof fetch
+    | { fetchImpl?: typeof fetch; timeoutMs?: number; ingestToken?: string },
+  timeoutMsArg: number = 2500,
 ): Promise<Set<string>> {
-  let baseUrl: string;
+  let apiBase: string;
   try {
-    baseUrl = normalizeServerUrl(serverUrl);
+    apiBase = resolveIngestApiBaseUrl(serverUrl);
   } catch {
     return new Set<string>();
   }
 
+  const opts =
+    typeof fetchImplOrOptions === "function"
+      ? { fetchImpl: fetchImplOrOptions, timeoutMs: timeoutMsArg }
+      : (fetchImplOrOptions ?? {});
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? timeoutMsArg;
+  const token = opts.ingestToken?.trim();
+
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   try {
-    const res = await fetchImpl(`${baseUrl}/known-replays?limit=${limit}`, {
+    const res = await fetchImpl(`${apiBase}/known-replays?limit=${limit}`, {
       method: "GET",
+      headers,
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
@@ -443,8 +682,8 @@ export async function fetchKnownReplayIds(
 }
 
 /**
- * Delivers a captured Buckler batch either to `POST <serverUrl>/ingest` or via local
- * `buckler_batch_<ts>.json` download (automatic fallback when the local server is offline).
+ * Delivers a captured Buckler batch either to `POST <apiBase>/ingest` (with optional Bearer token)
+ * or via local `buckler_batch_<ts>.json` download (automatic fallback when enabled).
  */
 export async function deliverCaptureBatch(
   batch: BucklerCaptureBatch,
@@ -453,6 +692,7 @@ export async function deliverCaptureBatch(
   const fetchImpl = options.fetchImpl ?? fetch;
   const filename = formatBatchFilename(options.now);
   const jsonText = JSON.stringify(batch, null, 2);
+  const allowFallback = options.allowDownloadFallback !== false;
 
   if (options.mode === "download") {
     await options.downloadBatch(filename, jsonText);
@@ -463,25 +703,39 @@ export async function deliverCaptureBatch(
     };
   }
 
-  let baseUrl: string;
+  let apiBase: string;
   try {
-    baseUrl = normalizeServerUrl(options.serverUrl);
+    apiBase = resolveIngestApiBaseUrl(options.serverUrl);
   } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (!allowFallback) {
+      return {
+        ok: false,
+        delivery: "none",
+        error: reason,
+      };
+    }
     await options.downloadBatch(filename, jsonText);
     return {
       ok: true,
       delivery: "download",
       filename,
-      fallbackReason: error instanceof Error ? error.message : String(error),
+      fallbackReason: reason,
     };
   }
 
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  const token = options.ingestToken?.trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   try {
-    const res = await fetchImpl(`${baseUrl}/ingest`, {
+    const res = await fetchImpl(`${apiBase}/ingest`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
+      headers,
       body: jsonText,
       signal: AbortSignal.timeout(options.timeoutMs ?? 15000),
     });
@@ -495,6 +749,13 @@ export async function deliverCaptureBatch(
         }
       } catch {
         // Ignore malformed error body and fall back to status code.
+      }
+      if (!allowFallback) {
+        return {
+          ok: false,
+          delivery: "none",
+          error: `Ingest server rejected batch (${detail})`,
+        };
       }
       // Save a backup file so captured matches are never lost on server validation rejection.
       await options.downloadBatch(filename, jsonText);
@@ -514,6 +775,13 @@ export async function deliverCaptureBatch(
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
+    if (!allowFallback) {
+      return {
+        ok: false,
+        delivery: "none",
+        error: `Ingest server unreachable (${reason})`,
+      };
+    }
     await options.downloadBatch(filename, jsonText);
     return {
       ok: true,

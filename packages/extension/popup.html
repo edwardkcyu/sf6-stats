@@ -18,11 +18,11 @@
 
       <section class="status-grid" aria-label="Connection Status">
         <div class="status-card">
-          <span class="status-label">Buckler Tab</span>
-          <span id="tab-status" class="status-value">Checking...</span>
+          <span class="status-label">Auto Sync / Auth</span>
+          <span id="auth-status" class="status-value">Checking...</span>
         </div>
         <div class="status-card">
-          <span class="status-label">Local CLI (`127.0.0.1`)</span>
+          <span class="status-label">Ingest Server</span>
           <span id="server-status" class="status-value">Checking...</span>
         </div>
       </section>
@@ -42,7 +42,7 @@
       </section>
 
       <section id="feedback-box" class="feedback" aria-live="polite">
-        <p id="feedback-text" class="feedback-text">Open your Buckler Ranked Battlelog and click Sync.</p>
+        <p id="feedback-text" class="feedback-text">Ready to sync Ranked matches directly from your logged-in Buckler session.</p>
         <p id="calibration-text" class="calibration-text" hidden></p>
       </section>
 
@@ -58,9 +58,37 @@
             <input id="input-locale" type="text" maxlength="10" required />
           </label>
           <label class="field">
-            <span>Local Ingest URL</span>
-            <input id="input-server" type="url" required />
+            <span>Ingest Server URL</span>
+            <input
+              id="input-server"
+              type="url"
+              placeholder="https://sf6-stats.<subdomain>.workers.dev"
+              required
+            />
           </label>
+          <label class="field">
+            <span>Ingest Bearer Token</span>
+            <input
+              id="input-token"
+              type="password"
+              autocomplete="off"
+              placeholder="Paste INGEST_TOKEN (remote Worker)"
+            />
+          </label>
+          <label class="checkbox-field">
+            <input id="input-clear-token" type="checkbox" />
+            <span>Clear saved token</span>
+          </label>
+          <div class="field-row">
+            <label class="checkbox-field">
+              <input id="input-auto-sync" type="checkbox" />
+              <span>Daily Auto-Sync</span>
+            </label>
+            <label class="field">
+              <span>Interval (hrs)</span>
+              <input id="input-auto-sync-hours" type="number" min="1" max="168" required />
+            </label>
+          </div>
           <div class="field-row">
             <label class="field">
               <span>Max Pages (1–10)</span>

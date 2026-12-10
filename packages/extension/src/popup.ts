@@ -5,7 +5,7 @@ import {
   type ExtensionSettings,
   type ExtensionStatusSnapshot,
 } from "./chrome-api";
-import { buildBattlelogPageUrl } from "./parser";
+import { buildBattlelogPageUrl, isRemoteHttpsServerUrl } from "./parser";
 
 const chromeApi = getChromeApi();
 
@@ -19,7 +19,7 @@ function requireEl<T extends HTMLElement>(id: string): T {
 
 const cfnLabel = requireEl<HTMLElement>("cfn-label");
 const progressPill = requireEl<HTMLElement>("progress-pill");
-const tabStatusEl = requireEl<HTMLElement>("tab-status");
+const authStatusEl = requireEl<HTMLElement>("auth-status");
 const serverStatusEl = requireEl<HTMLElement>("server-status");
 const syncBtn = requireEl<HTMLButtonElement>("sync-btn");
 const downloadBtn = requireEl<HTMLButtonElement>("download-btn");
@@ -30,6 +30,10 @@ const settingsForm = requireEl<HTMLFormElement>("settings-form");
 const inputCfn = requireEl<HTMLInputElement>("input-cfn");
 const inputLocale = requireEl<HTMLInputElement>("input-locale");
 const inputServer = requireEl<HTMLInputElement>("input-server");
+const inputToken = requireEl<HTMLInputElement>("input-token");
+const inputClearToken = requireEl<HTMLInputElement>("input-clear-token");
+const inputAutoSync = requireEl<HTMLInputElement>("input-auto-sync");
+const inputAutoSyncHours = requireEl<HTMLInputElement>("input-auto-sync-hours");
 const inputMaxPages = requireEl<HTMLInputElement>("input-max-pages");
 const inputDelay = requireEl<HTMLInputElement>("input-delay");
 
@@ -43,45 +47,53 @@ async function sendBackground(request: BackgroundRequest): Promise<BackgroundRes
   return response;
 }
 
-function populateSettingsForm(settings: ExtensionSettings): void {
+function populateSettingsForm(status: ExtensionStatusSnapshot): void {
+  const { settings, hasIngestToken } = status;
   currentSettings = settings;
   cfnLabel.textContent = String(settings.cfnId);
   inputCfn.value = String(settings.cfnId);
   inputLocale.value = settings.locale;
   inputServer.value = settings.serverUrl;
+  inputAutoSync.checked = settings.autoSyncEnabled;
+  inputAutoSyncHours.value = String(settings.autoSyncIntervalHours);
   inputMaxPages.value = String(settings.maxPages);
   inputDelay.value = String(settings.delayMs);
+  inputToken.placeholder = hasIngestToken
+    ? "Saved (enter new token to replace)"
+    : "Paste INGEST_TOKEN (remote Worker)";
 }
 
 function renderStatus(status: ExtensionStatusSnapshot, errorOverride?: string): void {
-  populateSettingsForm(status.settings);
+  populateSettingsForm(status);
 
   const isSyncing = status.progress.state === "syncing";
-  syncBtn.disabled = isSyncing || !status.activeTab.onBuckler;
-  downloadBtn.disabled = isSyncing || !status.activeTab.onBuckler;
+  syncBtn.disabled = isSyncing;
+  downloadBtn.disabled = isSyncing;
 
-  tabStatusEl.className = "status-value";
-  if (status.activeTab.onTargetBattlelog) {
-    tabStatusEl.textContent = "Battlelog Ready";
-    tabStatusEl.classList.add("status-ok");
-  } else if (status.activeTab.onTargetPlay) {
-    tabStatusEl.textContent = "Play Page Ready";
-    tabStatusEl.classList.add("status-ok");
-  } else if (status.activeTab.onBuckler) {
-    tabStatusEl.textContent = "Buckler Open";
-    tabStatusEl.classList.add("status-warn");
+  authStatusEl.className = "status-value";
+  if (status.autoSync.authRequired) {
+    authStatusEl.textContent = "Auth Required";
+    authStatusEl.classList.add("status-warn");
+  } else if (status.settings.autoSyncEnabled) {
+    authStatusEl.textContent = `Daily (every ${status.settings.autoSyncIntervalHours}h)`;
+    authStatusEl.classList.add("status-ok");
   } else {
-    tabStatusEl.textContent = "Not on Buckler";
-    tabStatusEl.classList.add("status-err");
+    authStatusEl.textContent = "Manual only";
   }
 
+  const isRemote = isRemoteHttpsServerUrl(status.settings.serverUrl);
   serverStatusEl.className = "status-value";
   if (status.server.reachable) {
-    const count = status.server.knownMatchesCount ?? 0;
-    serverStatusEl.textContent = `Online (${count} known)`;
-    serverStatusEl.classList.add("status-ok");
+    if (isRemote && !status.hasIngestToken) {
+      serverStatusEl.textContent = "Token Missing";
+      serverStatusEl.classList.add("status-warn");
+    } else {
+      const count = status.server.knownMatchesCount ?? 0;
+      serverStatusEl.textContent = `Online (${count} known)`;
+      serverStatusEl.classList.add("status-ok");
+    }
   } else {
-    serverStatusEl.textContent = "Offline (JSON fallback)";
+    serverStatusEl.textContent = isRemote ? "Offline" : "Offline (JSON fallback)";
     serverStatusEl.classList.add("status-warn");
   }
 
@@ -94,9 +106,18 @@ function renderStatus(status: ExtensionStatusSnapshot, errorOverride?: string): 
     return;
   }
 
+  if (status.autoSync.authRequired && !errorOverride) {
+    progressPill.textContent = "AUTH";
+    progressPill.classList.add("pill-warn");
+    feedbackText.textContent =
+      "Buckler session expired. Click 'Open Battlelog', sign in to Capcom ID, and sync will resume automatically.";
+    calibrationText.hidden = true;
+    return;
+  }
+
   if (errorOverride) {
-    progressPill.textContent = "Error";
-    progressPill.classList.add("pill-err");
+    progressPill.textContent = status.autoSync.authRequired ? "AUTH" : "Error";
+    progressPill.classList.add(status.autoSync.authRequired ? "pill-warn" : "pill-err");
     feedbackText.textContent = errorOverride;
     calibrationText.hidden = true;
     return;
@@ -105,16 +126,15 @@ function renderStatus(status: ExtensionStatusSnapshot, errorOverride?: string): 
   const last = status.lastSync;
   if (!last) {
     progressPill.textContent = "Ready";
-    feedbackText.textContent = status.activeTab.onBuckler
-      ? "Ready to capture Ranked matches from your logged-in Buckler session."
-      : "Click 'Open Battlelog' and log in to Buckler before syncing.";
+    feedbackText.textContent =
+      "Ready to sync Ranked matches directly from your logged-in Buckler session (no open tab required).";
     calibrationText.hidden = true;
     return;
   }
 
   if (!last.ok) {
-    progressPill.textContent = "Error";
-    progressPill.classList.add("pill-err");
+    progressPill.textContent = last.authRequired ? "AUTH" : "Error";
+    progressPill.classList.add(last.authRequired ? "pill-warn" : "pill-err");
     feedbackText.textContent = last.error ?? "Last sync failed.";
     calibrationText.hidden = true;
     return;
@@ -214,16 +234,23 @@ openBucklerBtn.addEventListener("click", () => {
 settingsForm.addEventListener("submit", (event) => {
   event.preventDefault();
   void (async () => {
+    const tokenValue = inputToken.value.trim();
     const res = await sendBackground({
       type: "SAVE_SETTINGS",
       settings: {
         cfnId: Number(inputCfn.value),
         locale: inputLocale.value.trim(),
         serverUrl: inputServer.value.trim(),
+        autoSyncEnabled: inputAutoSync.checked,
+        autoSyncIntervalHours: Number(inputAutoSyncHours.value),
         maxPages: Number(inputMaxPages.value),
         delayMs: Number(inputDelay.value),
       },
+      ...(tokenValue.length > 0 ? { ingestToken: tokenValue } : {}),
+      ...(inputClearToken.checked ? { clearIngestToken: true } : {}),
     });
+    inputToken.value = "";
+    inputClearToken.checked = false;
     if (res.status) {
       renderStatus(res.status, res.ok ? undefined : res.error);
       if (res.ok) {
@@ -237,6 +264,9 @@ settingsForm.addEventListener("submit", (event) => {
 
 chromeApi.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === "session" && changes.sf6_sync_progress) {
+    void refreshStatus();
+  }
+  if (areaName === "local" && (changes.sf6_last_sync || changes.sf6_auto_sync_state)) {
     void refreshStatus();
   }
 });

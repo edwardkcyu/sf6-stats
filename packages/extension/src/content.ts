@@ -1,5 +1,9 @@
 import { getChromeApi, type ContentRequest, type ContentResponse } from "./chrome-api";
-import { extractNextDataFromHtmlText, isBucklerDataUrl } from "./parser";
+import {
+  extractNextDataFromHtmlText,
+  isBucklerDataUrl,
+  parseBucklerProfileUrl,
+} from "./parser";
 
 async function fetchBucklerDataJson(url: string, label: string): Promise<ContentResponse> {
   if (!isBucklerDataUrl(url)) {
@@ -102,3 +106,30 @@ chromeApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   return true;
 });
+
+function notifySessionReadyIfAuthenticated(): void {
+  const rawJsonText = document.getElementById("__NEXT_DATA__")?.textContent ?? "";
+  if (rawJsonText.trim().length === 0) {
+    return;
+  }
+  try {
+    const context = extractNextDataFromHtmlText(rawJsonText);
+    const hasLoggedInSignal =
+      context.initialReplayList !== null ||
+      context.profileCurrentMr !== null ||
+      parseBucklerProfileUrl(window.location.href) !== null;
+    if (!hasLoggedInSignal) {
+      return;
+    }
+    void chromeApi.runtime
+      .sendMessage({
+        type: "BUCKLER_SESSION_READY",
+        pageUrl: window.location.href,
+      })
+      .catch(() => undefined);
+  } catch {
+    // Ignore unauthenticated/non-Next Buckler pages.
+  }
+}
+
+notifySessionReadyIfAuthenticated();

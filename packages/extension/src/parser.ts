@@ -155,19 +155,79 @@ export function isLoopbackServerUrl(serverUrl: string): boolean {
     if (parsed.protocol !== "http:") {
       return false;
     }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      return false;
+    }
     return LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase());
   } catch {
     return false;
   }
 }
 
-/** Normalizes a loopback server URL by stripping trailing slashes. */
+/** Validates that `serverUrl` is a remote HTTPS origin without embedded credentials, query, or hash. */
+export function isRemoteHttpsServerUrl(serverUrl: string): boolean {
+  try {
+    const parsed = new URL(serverUrl);
+    if (parsed.protocol !== "https:") {
+      return false;
+    }
+    if (parsed.hostname.trim().length === 0) {
+      return false;
+    }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Validates that `serverUrl` is either a local loopback HTTP URL or a remote HTTPS URL. */
+export function isAllowedServerUrl(serverUrl: string): boolean {
+  return isLoopbackServerUrl(serverUrl) || isRemoteHttpsServerUrl(serverUrl);
+}
+
+/** Normalizes an allowed ingest server URL by stripping trailing slashes. */
 export function normalizeServerUrl(serverUrl: string): string {
   const trimmed = serverUrl.trim();
-  if (!isLoopbackServerUrl(trimmed)) {
-    throw new Error(`Refusing non-loopback ingest server URL: ${serverUrl}`);
+  if (!isAllowedServerUrl(trimmed)) {
+    throw new Error(
+      `Ingest server URL must be https://... or local loopback http://127.0.0.1 / localhost: ${serverUrl}`,
+    );
   }
   return trimmed.replace(/\/+$/, "");
+}
+
+/**
+ * Resolves the API base URL for `/health`, `/known-replays`, and `/ingest`.
+ * Remote HTTPS Worker URLs automatically target `/api` unless already suffixed,
+ * while local loopback `sf6 listen` URLs (`http://127.0.0.1:47654`) stay at root.
+ */
+export function resolveIngestApiBaseUrl(serverUrl: string): string {
+  const normalized = normalizeServerUrl(serverUrl);
+  const parsed = new URL(normalized);
+  if (parsed.protocol === "https:") {
+    if (parsed.pathname === "" || parsed.pathname === "/") {
+      return `${parsed.origin}/api`;
+    }
+    if (parsed.pathname.endsWith("/api")) {
+      return normalized;
+    }
+    return `${normalized}/api`;
+  }
+  return normalized;
+}
+
+/** Returns true when a Buckler response URL indicates a Capcom ID login redirect or auth gate. */
+export function isBucklerLoginRedirectUrl(url: string): boolean {
+  if (!isBucklerUrl(url)) {
+    return true;
+  }
+  const parsed = new URL(url);
+  return /^\/6\/buckler(?:\/[a-z]{2}(?:-[a-z0-9]+)?)?\/(?:auth|login|gate)(?:\/|$)/i.test(
+    parsed.pathname,
+  );
 }
 
 /** Extracts `locale`, `cfnId`, and battlelog/play status from a Buckler profile URL. */
@@ -343,6 +403,27 @@ export function extractNextDataContext(raw: unknown): BucklerNextDataContext {
     profileCurrentMr,
     initialReplayList,
   };
+}
+
+/** Extracts raw JSON text from `<script id="__NEXT_DATA__">...</script>` in an HTML document. */
+export function extractNextDataScriptText(html: string): string | null {
+  const match =
+    /<script\b[^>]*\bid=(?:"__NEXT_DATA__"|'__NEXT_DATA__'|__NEXT_DATA__)(?:\s[^>]*)?>([\s\S]*?)<\/script>/i.exec(
+      html,
+    );
+  const raw = match?.[1]?.trim() ?? "";
+  return raw.length > 0 ? raw : null;
+}
+
+/** Extracts and parses `#__NEXT_DATA__` from a Buckler HTML document. */
+export function extractNextDataFromHtmlDocument(html: string): BucklerNextDataContext {
+  const scriptText = extractNextDataScriptText(html);
+  if (scriptText === null) {
+    throw new Error(
+      "Could not find #__NEXT_DATA__ in Buckler HTML (Capcom ID login session may have expired).",
+    );
+  }
+  return extractNextDataFromHtmlText(scriptText);
 }
 
 /** Parses raw JSON text read from `<script id="__NEXT_DATA__">`. */
