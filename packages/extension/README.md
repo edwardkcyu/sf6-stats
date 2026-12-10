@@ -37,7 +37,7 @@ Artifacts are written to `packages/extension/dist/`:
   2. Paste your Worker `INGEST_TOKEN` into **Ingest Bearer Token** and click **Save Settings**.
   3. The MV3 service worker fetches Buckler directly using Chrome's cookie jar (`credentials: "include"`) — **no open Buckler tab is required**.
   4. A 60-minute `chrome.alarms` heartbeat runs an automatic catch-up sync once every 24 hours (resilient to Mac sleep), or you can trigger an instant sync from the popup, via `Alt+Shift+S`, or from the web dashboard's **Sync Now** button (`externally_connectable`).
-  5. If your Capcom ID session expires, the extension sets the badge to `AUTH` and fires a desktop notification; clicking it opens Buckler so you can log in and auto-resume.
+  5. If your Capcom ID session expires, the extension overlays an amber `AUTH` badge on the extension icon; open the popup and click **Open Battlelog** (or visit Buckler directly) to sign in and auto-resume.
 - **Direct Local CLI Ingest**:
   1. Start the local listener in a terminal: `bun run sf6 listen` (`http://127.0.0.1:47654`).
   2. Keep **Ingest Server URL** as `http://127.0.0.1:47654` and click **Sync Ranked Matches**.

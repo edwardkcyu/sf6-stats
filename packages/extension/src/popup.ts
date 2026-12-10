@@ -6,6 +6,7 @@ import {
   type ExtensionStatusSnapshot,
 } from "./chrome-api";
 import { buildBattlelogPageUrl, isRemoteHttpsServerUrl } from "./parser";
+import { describeRunTimestamps, type RunTimestampDisplay } from "./popup-format";
 
 const chromeApi = getChromeApi();
 
@@ -21,6 +22,8 @@ const cfnLabel = requireEl<HTMLElement>("cfn-label");
 const progressPill = requireEl<HTMLElement>("progress-pill");
 const authStatusEl = requireEl<HTMLElement>("auth-status");
 const serverStatusEl = requireEl<HTMLElement>("server-status");
+const lastRunStatusEl = requireEl<HTMLTimeElement>("last-run-status");
+const nextRunStatusEl = requireEl<HTMLTimeElement>("next-run-status");
 const syncBtn = requireEl<HTMLButtonElement>("sync-btn");
 const downloadBtn = requireEl<HTMLButtonElement>("download-btn");
 const openBucklerBtn = requireEl<HTMLButtonElement>("open-buckler-btn");
@@ -63,6 +66,22 @@ function populateSettingsForm(status: ExtensionStatusSnapshot): void {
     : "Paste INGEST_TOKEN (remote Worker)";
 }
 
+function applyTimestampEl(el: HTMLTimeElement, display: RunTimestampDisplay): void {
+  el.textContent = display.text;
+  el.className = "status-value";
+  if (display.tone === "warn") {
+    el.classList.add("status-warn");
+  } else if (display.tone === "muted") {
+    el.classList.add("status-muted");
+  }
+  if (display.iso) {
+    el.setAttribute("datetime", display.iso);
+  } else {
+    el.removeAttribute("datetime");
+  }
+  el.title = display.title;
+}
+
 function renderStatus(status: ExtensionStatusSnapshot, errorOverride?: string): void {
   populateSettingsForm(status);
 
@@ -96,6 +115,10 @@ function renderStatus(status: ExtensionStatusSnapshot, errorOverride?: string): 
     serverStatusEl.textContent = isRemote ? "Offline" : "Offline (JSON fallback)";
     serverStatusEl.classList.add("status-warn");
   }
+
+  const runTimestamps = describeRunTimestamps(status);
+  applyTimestampEl(lastRunStatusEl, runTimestamps.lastRun);
+  applyTimestampEl(nextRunStatusEl, runTimestamps.nextRun);
 
   progressPill.className = "pill";
   if (isSyncing) {
@@ -266,7 +289,10 @@ chromeApi.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === "session" && changes.sf6_sync_progress) {
     void refreshStatus();
   }
-  if (areaName === "local" && (changes.sf6_last_sync || changes.sf6_auto_sync_state)) {
+  if (
+    areaName === "local" &&
+    (changes.sf6_last_sync || changes.sf6_auto_sync_state || changes.sf6_settings)
+  ) {
     void refreshStatus();
   }
 });

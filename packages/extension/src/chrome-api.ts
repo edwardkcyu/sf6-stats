@@ -91,6 +91,7 @@ export interface ExtensionStatusSnapshot {
   lastSync: SyncSummaryRecord | null;
   autoSync: AutoSyncState;
   nextAlarmAt: number | null;
+  nextScheduledSyncAt: number | null;
   activeTab: ActiveTabStatus;
   server: LocalServerStatus;
 }
@@ -180,15 +181,6 @@ export interface ChromeAlarmCreateInfo {
   when?: number;
 }
 
-export interface ChromeNotificationOptions {
-  type: "basic" | "image" | "list" | "progress";
-  iconUrl: string;
-  title: string;
-  message: string;
-  buttons?: Array<{ title: string }>;
-  requireInteraction?: boolean;
-}
-
 export interface ChromeStorageArea {
   get(keys?: string | string[] | Record<string, unknown> | null): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
@@ -261,6 +253,8 @@ export interface ChromeApi {
   action: {
     setBadgeText(details: { text: string; tabId?: number }): Promise<void>;
     setBadgeBackgroundColor(details: { color: string; tabId?: number }): Promise<void>;
+    setBadgeTextColor?(details: { color: string; tabId?: number }): Promise<void>;
+    setTitle?(details: { title: string; tabId?: number }): Promise<void>;
   };
   alarms?: {
     create(name: string, alarmInfo: ChromeAlarmCreateInfo): Promise<void> | void;
@@ -268,16 +262,6 @@ export interface ChromeApi {
     clear(name: string): Promise<boolean>;
     onAlarm: {
       addListener(callback: (alarm: ChromeAlarmInfo) => void): void;
-    };
-  };
-  notifications?: {
-    create(notificationId: string, options: ChromeNotificationOptions): Promise<string> | void;
-    clear(notificationId: string): Promise<boolean>;
-    onClicked: {
-      addListener(callback: (notificationId: string) => void): void;
-    };
-    onButtonClicked?: {
-      addListener(callback: (notificationId: string, buttonIndex: number) => void): void;
     };
   };
   commands?: {

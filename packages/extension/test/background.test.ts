@@ -3,16 +3,23 @@ import type {
   ChromeAlarmInfo,
   ChromeApi,
   ChromeMessageSender,
-  ChromeNotificationOptions,
   ChromeStorageArea,
   ChromeTabInfo,
 } from "../src/chrome-api";
 import {
-  AUTH_NOTIFICATION_ID,
+  AUTH_EXPIRED_ACTION_TITLE,
+  AUTH_EXPIRED_BADGE_COLOR,
+  AUTH_EXPIRED_BADGE_TEXT,
+  BADGE_TEXT_COLOR,
   DAILY_HEARTBEAT_ALARM,
+  DEFAULT_ACTION_TITLE,
+  DEFAULT_AUTO_SYNC_STATE,
+  DEFAULT_SETTINGS,
   SYNC_COMMAND_NAME,
+  computeNextScheduledSyncAt,
   createExtensionController,
 } from "../src/worker-core";
+import { describeRunTimestamps } from "../src/popup-format";
 
 function createMemoryStorageArea(): ChromeStorageArea & { data: Record<string, unknown> } {
   const data: Record<string, unknown> = {};
@@ -56,15 +63,24 @@ function createMockChromeApi() {
   const local = createMemoryStorageArea();
   const session = createMemoryStorageArea();
   const alarms = new Map<string, ChromeAlarmInfo>();
-  const notifications = new Map<string, ChromeNotificationOptions>();
   const createdTabs: Array<{ url: string; active?: boolean }> = [];
   const downloads: Array<{ url: string; filename?: string }> = [];
-  const badgeHistory: Array<{ text?: string; color?: string }> = [];
+  const badgeHistory: Array<{
+    text?: string;
+    color?: string;
+    textColor?: string;
+    title?: string;
+  }> = [];
+  const actionState = {
+    badgeText: "",
+    badgeColor: "",
+    badgeTextColor: "",
+    title: DEFAULT_ACTION_TITLE,
+  };
 
   const installedListeners: Array<(details: { reason: string }) => void> = [];
   const startupListeners: Array<() => void> = [];
   const alarmListeners: Array<(alarm: ChromeAlarmInfo) => void> = [];
-  const notificationClickListeners: Array<(id: string) => void> = [];
   const commandListeners: Array<(command: string, tab?: ChromeTabInfo) => void> = [];
 
   const api: ChromeApi = {
@@ -107,10 +123,20 @@ function createMockChromeApi() {
     },
     action: {
       setBadgeText: async ({ text }) => {
+        actionState.badgeText = text;
         badgeHistory.push({ text });
       },
       setBadgeBackgroundColor: async ({ color }) => {
+        actionState.badgeColor = color;
         badgeHistory.push({ color });
+      },
+      setBadgeTextColor: async ({ color }) => {
+        actionState.badgeTextColor = color;
+        badgeHistory.push({ textColor: color });
+      },
+      setTitle: async ({ title }) => {
+        actionState.title = title;
+        badgeHistory.push({ title });
       },
     },
     alarms: {
@@ -127,19 +153,6 @@ function createMockChromeApi() {
         addListener: (cb) => alarmListeners.push(cb),
       },
     },
-    notifications: {
-      create: async (id, options) => {
-        notifications.set(id, options);
-        return id;
-      },
-      clear: async (id) => notifications.delete(id),
-      onClicked: {
-        addListener: (cb) => notificationClickListeners.push(cb),
-      },
-      onButtonClicked: {
-        addListener: () => undefined,
-      },
-    },
     commands: {
       onCommand: {
         addListener: (cb) => commandListeners.push(cb),
@@ -152,14 +165,13 @@ function createMockChromeApi() {
     local,
     session,
     alarms,
-    notifications,
     createdTabs,
     downloads,
     badgeHistory,
+    actionState,
     installedListeners,
     startupListeners,
     alarmListeners,
-    notificationClickListeners,
     commandListeners,
   };
 }
@@ -345,7 +357,7 @@ describe("MV3 service worker controller", () => {
     expect(mock.badgeHistory.some((b) => b.text === "1")).toBe(true);
   });
 
-  test("detects Buckler session expiry (401, login redirect, missing __NEXT_DATA__, non-JSON), alerts, and auto-resumes on reauth", async () => {
+  test("detects Buckler session expiry (401, login redirect, missing __NEXT_DATA__, non-JSON), overlays AUTH icon badge, restores across restarts, and auto-resumes on reauth", async () => {
     const scenarios = [
       {
         name: "HTTP 401",
@@ -407,20 +419,14 @@ describe("MV3 service worker controller", () => {
       expect(res.ok, scenario.name).toBe(false);
       expect(res.status?.autoSync.authRequired, scenario.name).toBe(true);
       expect(res.status?.autoSync.pendingAuthRetry, scenario.name).toBe(true);
-      expect(mock.badgeHistory.some((b) => b.text === "AUTH"), scenario.name).toBe(true);
-
-      const notif = mock.notifications.get(AUTH_NOTIFICATION_ID);
-      expect(notif, scenario.name).toBeDefined();
-      expect(notif?.iconUrl.startsWith("data:image/png;base64,")).toBe(true);
-
-      // Clicking notification opens Buckler Battlelog tab
-      await controller.handleNotificationAction(AUTH_NOTIFICATION_ID);
-      expect(mock.createdTabs).toHaveLength(1);
-      expect(mock.createdTabs[0]!.url).toContain("/6/buckler/en/profile/1155748759/battlelog/rank");
-      expect(mock.notifications.has(AUTH_NOTIFICATION_ID)).toBe(false);
+      expect(mock.actionState.badgeText, scenario.name).toBe(AUTH_EXPIRED_BADGE_TEXT);
+      expect(mock.actionState.badgeColor, scenario.name).toBe(AUTH_EXPIRED_BADGE_COLOR);
+      expect(mock.actionState.badgeTextColor, scenario.name).toBe(BADGE_TEXT_COLOR);
+      expect(mock.actionState.title, scenario.name).toBe(AUTH_EXPIRED_ACTION_TITLE);
+      expect(mock.createdTabs).toHaveLength(0);
     }
 
-    // Re-auth resume when content script sends BUCKLER_SESSION_READY
+    // Re-auth resume when content script sends BUCKLER_SESSION_READY + badge persistence across restart/update/alarm
     const mock = createMockChromeApi();
     let recovered = false;
     const controller = createExtensionController({
@@ -460,6 +466,33 @@ describe("MV3 service worker controller", () => {
     const expired = await controller.runSync("auto", "alarm");
     expect(expired.ok).toBe(false);
     expect(expired.status?.autoSync.pendingAuthRetry).toBe(true);
+    expect(mock.actionState.badgeText).toBe(AUTH_EXPIRED_BADGE_TEXT);
+    expect(mock.actionState.title).toBe(AUTH_EXPIRED_ACTION_TITLE);
+
+    // Simulate browser restart clearing ephemeral action badge/title while local storage persists
+    const resetActionState = () => {
+      mock.actionState.badgeText = "";
+      mock.actionState.badgeColor = "";
+      mock.actionState.badgeTextColor = "";
+      mock.actionState.title = DEFAULT_ACTION_TITLE;
+    };
+
+    resetActionState();
+    await controller.handleStartup();
+    expect(mock.actionState.badgeText).toBe(AUTH_EXPIRED_BADGE_TEXT);
+    expect(mock.actionState.title).toBe(AUTH_EXPIRED_ACTION_TITLE);
+
+    resetActionState();
+    const alarmSkip = await controller.handleHeartbeatCheck("alarm");
+    expect(alarmSkip.ran).toBe(false);
+    expect(alarmSkip.reason).toBe("auth_required");
+    expect(mock.actionState.badgeText).toBe(AUTH_EXPIRED_BADGE_TEXT);
+    expect(mock.actionState.title).toBe(AUTH_EXPIRED_ACTION_TITLE);
+
+    resetActionState();
+    await controller.handleInstalled({ reason: "update" });
+    expect(mock.actionState.badgeText).toBe(AUTH_EXPIRED_BADGE_TEXT);
+    expect(mock.actionState.title).toBe(AUTH_EXPIRED_ACTION_TITLE);
 
     recovered = true;
     const resumed = await controller.handleInternalMessage({
@@ -469,6 +502,8 @@ describe("MV3 service worker controller", () => {
     expect(resumed.ok).toBe(true);
     expect(resumed.status?.autoSync.authRequired).toBe(false);
     expect(resumed.status?.autoSync.pendingAuthRetry).toBe(false);
+    expect(mock.actionState.badgeText).toBe("0");
+    expect(mock.actionState.title).toBe(DEFAULT_ACTION_TITLE);
   });
 
   test("manages 60-min heartbeat alarm, skips when recent/unconfigured/unreachable, and never downloads on alarm failure", async () => {
@@ -1127,5 +1162,169 @@ describe("MV3 service worker controller", () => {
     expect(afterDisable.ok).toBe(true);
     expect(bucklerHitsAfterDisable).toBe(0);
     expect(afterDisable.status?.autoSync.pendingAuthRetry).toBe(false);
+  });
+
+  test("computes nextScheduledSyncAt and formats Last/Next Run timestamps for popup", async () => {
+    const baseNow = Date.UTC(2026, 11, 10, 10, 0, 0);
+    const nextAlarm = baseNow + 45 * 60_000; // 10:45 UTC (hourly heartbeat tick)
+    const periodMs = 60 * 60_000;
+
+    // 1. Pure computeNextScheduledSyncAt cases
+    expect(
+      computeNextScheduledSyncAt(
+        baseNow,
+        DEFAULT_AUTO_SYNC_STATE,
+        { ...DEFAULT_SETTINGS, autoSyncEnabled: false },
+        nextAlarm,
+      ),
+    ).toBeNull();
+
+    expect(
+      computeNextScheduledSyncAt(
+        baseNow,
+        { ...DEFAULT_AUTO_SYNC_STATE, authRequired: true },
+        DEFAULT_SETTINGS,
+        nextAlarm,
+      ),
+    ).toBeNull();
+
+    expect(
+      computeNextScheduledSyncAt(baseNow, DEFAULT_AUTO_SYNC_STATE, DEFAULT_SETTINGS, nextAlarm),
+    ).toBe(nextAlarm);
+
+    expect(
+      computeNextScheduledSyncAt(
+        baseNow,
+        { ...DEFAULT_AUTO_SYNC_STATE, lastSuccessSyncAt: baseNow - 3_600_000, pendingDeliveryRetry: true },
+        DEFAULT_SETTINGS,
+        nextAlarm,
+      ),
+    ).toBe(nextAlarm);
+
+    // Synced 2h ago (08:00 UTC) with 24h interval -> due at 08:00 UTC next day;
+    // heartbeat ticks at 10:45, 11:45, ... so first tick >= 08:00 next day is 08:45 UTC (22 steps from 10:45).
+    const lastSuccess = baseNow - 2 * 3_600_000;
+    const snapped = computeNextScheduledSyncAt(
+      baseNow,
+      { ...DEFAULT_AUTO_SYNC_STATE, lastSuccessSyncAt: lastSuccess },
+      DEFAULT_SETTINGS,
+      nextAlarm,
+    );
+    expect(snapped).toBe(nextAlarm + 22 * periodMs);
+    expect(snapped).toBeGreaterThanOrEqual(lastSuccess + 24 * 3_600_000);
+
+    // Due already in the past -> nextAlarm
+    expect(
+      computeNextScheduledSyncAt(
+        baseNow,
+        { ...DEFAULT_AUTO_SYNC_STATE, lastSuccessSyncAt: baseNow - 25 * 3_600_000 },
+        DEFAULT_SETTINGS,
+        nextAlarm,
+      ),
+    ).toBe(nextAlarm);
+
+    // No alarm registered yet -> falls back to max(dueAt, nowMs)
+    expect(
+      computeNextScheduledSyncAt(
+        baseNow,
+        { ...DEFAULT_AUTO_SYNC_STATE, lastSuccessSyncAt: lastSuccess },
+        DEFAULT_SETTINGS,
+        null,
+      ),
+    ).toBe(lastSuccess + 24 * 3_600_000);
+
+    // 2. Integration with controller.buildStatusSnapshot() + describeRunTimestamps()
+    const mock = createMockChromeApi();
+    let clock = baseNow;
+    let authed = true;
+    const controller = createExtensionController({
+      api: mock.api,
+      now: () => clock,
+      sleep: async () => undefined,
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (!authed) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
+          return new Response(makeBattlelogHtml("b-ts", [], 1), {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        if (url.includes("/battlelog/rank.json")) {
+          return new Response(
+            JSON.stringify({ pageProps: { current_page: 1, total_page: 1, replay_list: [] } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/play.json")) {
+          return new Response(
+            JSON.stringify({ pageProps: { play: { character_league_infos: [] } } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ status: "ok", replayIds: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+
+    await controller.handleInstalled({ reason: "install" });
+    mock.alarms.set(DAILY_HEARTBEAT_ALARM, {
+      name: DAILY_HEARTBEAT_ALARM,
+      scheduledTime: nextAlarm,
+      periodInMinutes: 60,
+    });
+    const initialSnap = await controller.buildStatusSnapshot();
+    expect(initialSnap.nextAlarmAt).not.toBeNull();
+    expect(initialSnap.nextScheduledSyncAt).toBe(initialSnap.nextAlarmAt);
+
+    const initialView = describeRunTimestamps(initialSnap, "en-US", "UTC");
+    expect(initialView.lastRun.text).toBe("Never");
+    expect(initialView.lastRun.iso).toBeNull();
+    expect(initialView.lastRun.tone).toBe("muted");
+    expect(initialView.nextRun.iso).toBe(new Date(initialSnap.nextScheduledSyncAt!).toISOString());
+    expect(initialView.nextRun.tone).toBe("default");
+
+    const syncRes = await controller.runSync("auto", "popup");
+    expect(syncRes.ok).toBe(true);
+    const syncedSnap = await controller.buildStatusSnapshot();
+    expect(syncedSnap.lastSync?.completedAt).toBe(clock);
+    expect(syncedSnap.nextScheduledSyncAt).toBe(
+      computeNextScheduledSyncAt(clock, syncedSnap.autoSync, syncedSnap.settings, syncedSnap.nextAlarmAt),
+    );
+
+    const syncedView = describeRunTimestamps(syncedSnap, "en-US", "UTC");
+    expect(syncedView.lastRun.text).toContain("Dec 10");
+    expect(syncedView.lastRun.iso).toBe(new Date(clock).toISOString());
+    expect(syncedView.lastRun.tone).toBe("default");
+    expect(syncedView.nextRun.text).toContain("Dec 11");
+    expect(syncedView.nextRun.title).toContain("hourly check:");
+
+    // Auth expired -> Paused (auth)
+    authed = false;
+    await controller.runSync("auto", "alarm");
+    const authSnap = await controller.buildStatusSnapshot();
+    expect(authSnap.nextScheduledSyncAt).toBeNull();
+    const authView = describeRunTimestamps(authSnap, "en-US", "UTC");
+    expect(authView.nextRun.text).toBe("Paused (auth)");
+    expect(authView.nextRun.tone).toBe("warn");
+
+    // Disabled auto-sync -> Manual only
+    await controller.handleInternalMessage({
+      type: "SAVE_SETTINGS",
+      settings: { autoSyncEnabled: false },
+    });
+    const disabledSnap = await controller.buildStatusSnapshot();
+    expect(disabledSnap.nextScheduledSyncAt).toBeNull();
+    const disabledView = describeRunTimestamps(
+      { ...disabledSnap, autoSync: { ...disabledSnap.autoSync, authRequired: false } },
+      "en-US",
+      "UTC",
+    );
+    expect(disabledView.nextRun.text).toBe("Manual only");
+    expect(disabledView.nextRun.tone).toBe("muted");
   });
 });
