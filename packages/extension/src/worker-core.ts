@@ -57,7 +57,7 @@ export const SYNC_COMMAND_NAME = "sync-now";
 export const DEFAULT_ACTION_TITLE = "SF6 Stats — Sync Buckler Ranked Matches";
 export const AUTH_EXPIRED_BADGE_TEXT = "AUTH";
 export const AUTH_EXPIRED_BADGE_COLOR = "#d97706";
-export const AUTH_EXPIRED_BADGE_TEXT_COLOR = "#ffffff";
+export const BADGE_TEXT_COLOR = "#ffffff";
 export const AUTH_EXPIRED_ACTION_TITLE = "SF6 Stats — Buckler session expired (click to sign in)";
 
 const STALE_LOCK_MS = 120_000;
@@ -195,6 +195,32 @@ export function shouldRunScheduledSync(
   }
   const intervalMs = settings.autoSyncIntervalHours * 3_600_000;
   return nowMs - state.lastSuccessSyncAt >= intervalMs;
+}
+
+/** Pure helper computing when the next scheduled auto-sync will actually run. */
+export function computeNextScheduledSyncAt(
+  nowMs: number,
+  state: AutoSyncState,
+  settings: ExtensionSettings,
+  nextAlarmAt: number | null,
+): number | null {
+  if (!settings.autoSyncEnabled || state.authRequired) {
+    return null;
+  }
+  const periodMs = HEARTBEAT_PERIOD_MINUTES * 60_000;
+  if (state.pendingDeliveryRetry || state.lastSuccessSyncAt === null) {
+    return nextAlarmAt !== null ? Math.max(nextAlarmAt, nowMs) : nowMs;
+  }
+  const dueAt = state.lastSuccessSyncAt + settings.autoSyncIntervalHours * 3_600_000;
+  if (nextAlarmAt === null) {
+    return Math.max(dueAt, nowMs);
+  }
+  const effectiveDueAt = Math.max(dueAt, nowMs);
+  if (effectiveDueAt <= nextAlarmAt) {
+    return nextAlarmAt;
+  }
+  const steps = Math.ceil((effectiveDueAt - nextAlarmAt) / periodMs);
+  return nextAlarmAt + steps * periodMs;
 }
 
 /** Checks whether an external message sender origin is authorized to control sync. */
@@ -423,13 +449,17 @@ export function createExtensionController(deps: WorkerControllerDeps) {
       fetchIngestServerHealth(settings.serverUrl, fetchImpl),
     ]);
 
+    const nextAlarmAt = alarm?.scheduledTime ?? null;
+    const nextScheduledSyncAt = computeNextScheduledSyncAt(now(), autoSync, settings, nextAlarmAt);
+
     return {
       settings,
       hasIngestToken: ingestToken.length > 0,
       progress,
       lastSync,
       autoSync,
-      nextAlarmAt: alarm?.scheduledTime ?? null,
+      nextAlarmAt,
+      nextScheduledSyncAt,
       activeTab: tabResult.status,
       server,
     };
@@ -441,7 +471,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     title: string = DEFAULT_ACTION_TITLE,
   ): Promise<void> {
     await api.action.setBadgeBackgroundColor({ color });
-    await api.action.setBadgeTextColor?.({ color: AUTH_EXPIRED_BADGE_TEXT_COLOR });
+    await api.action.setBadgeTextColor?.({ color: BADGE_TEXT_COLOR });
     await api.action.setBadgeText({ text });
     await api.action.setTitle?.({ title });
   }

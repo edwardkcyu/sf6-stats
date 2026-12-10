@@ -91,6 +91,7 @@ export interface ExtensionStatusSnapshot {
   lastSync: SyncSummaryRecord | null;
   autoSync: AutoSyncState;
   nextAlarmAt: number | null;
+  nextScheduledSyncAt: number | null;
   activeTab: ActiveTabStatus;
   server: LocalServerStatus;
 }
