@@ -1,0 +1,97 @@
+name: Deploy Cloudflare Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - bun.lock
+      - tsconfig.json
+      - config/phases.json
+      - packages/shared/**
+      - packages/web/**
+      - packages/worker/**
+      - .github/workflows/deploy-worker.yml
+  workflow_dispatch:
+    inputs:
+      apply_migrations:
+        description: "Apply remote D1 migrations before deploying Worker"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build & Deploy Worker + Static Assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build static dashboard assets
+        env:
+          VITE_EXTENSION_ID: ${{ vars.VITE_EXTENSION_ID }}
+        run: bun run --cwd packages/web build
+
+      - name: Check Cloudflare deployment prerequisites
+        id: preflight
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          missing=()
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            missing+=("CLOUDFLARE_API_TOKEN secret")
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            missing+=("CLOUDFLARE_ACCOUNT_ID secret")
+          fi
+          if grep -Eq '"database_id"[[:space:]]*:[[:space:]]*"00000000-0000-0000-0000-000000000000"' packages/worker/wrangler.jsonc; then
+            missing+=("real D1 database_id in packages/worker/wrangler.jsonc")
+          fi
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            summary="Cloudflare deploy skipped; missing: ${missing[*]}."
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::${summary}"
+              exit 1
+            fi
+            echo "::notice::${summary}"
+            exit 0
+          fi
+
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Apply remote D1 migrations
+        if: steps.preflight.outputs.ready == 'true' && (github.event_name != 'workflow_dispatch' || inputs.apply_migrations == true)
+        working-directory: packages/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NO_D1_WARNING: "true"
+        run: bunx wrangler@4 d1 migrations apply sf6-stats --remote
+
+      - name: Deploy Worker and Static Assets
+        if: steps.preflight.outputs.ready == 'true'
+        working-directory: packages/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bunx wrangler@4 deploy
