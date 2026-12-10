@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 language: "en-US"
 early_access: false
-tone_instructions: "Be concise, high-signal, and focus strictly on real bugs, data loss, SQLite 100k performance regressions, TypeScript errors, and public-repo privacy leaks."
+tone_instructions: "Be concise, high-signal, and focus strictly on real bugs, data loss, D1/SQLite query performance regressions, TypeScript errors, and public-repo privacy leaks."
 
 reviews:
   profile: "quiet"
@@ -20,14 +20,12 @@ reviews:
     - "!bun.lock"
     - "!node_modules/**"
     - "!dist/**"
-    - "!data/export/**"
-    - "!data/archive/**"
   path_instructions:
     - path: "**/*"
       instructions: |
-        Report only Critical/Major defects someone could actually hit in a local single-user CLI/web app (per AGENTS.md):
-        wrong behavior, data loss, public-repo privacy leaks (cookies, tokens, work emails, .db files, personal notes),
-        broken builds, or Pure Bun stack violations (no npm/pnpm/better-sqlite3/express).
+        Report only Critical/Major defects someone could actually hit in a single-user Cloudflare Worker + D1 + Chrome extension + Bun CLI app (per AGENTS.md):
+        wrong behavior, data loss, public-repo privacy leaks (cookies, tokens, .env/.dev.vars, .wrangler/, work emails, data/ or .db files, personal notes),
+        broken builds, or Pure Bun / workerd stack violations (no npm/pnpm/better-sqlite3/express).
         Do NOT suggest theoretical hardening against inputs this code never receives, micro-race edge cases on local single-user commands, style nitpicks, or doc rewording.
     - path: "packages/**/*.ts"
       instructions: |

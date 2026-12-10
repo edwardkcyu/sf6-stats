@@ -5,15 +5,14 @@
 - Never use or commit the machine's global work email, and **never run `gh auth switch`** globally (it affects other workspaces).
 - `main` is a **protected branch** (requires pull requests and 2 required status checks); never push directly to `main`.
 - For any `gh` CLI operation in this repo, run `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh <args>`.
-- For match archive and web export updates, run `bun run sf6 sync --push` — it automatically creates a `data-sync-<timestamp>` branch from `main`, commits only allowlisted `data/archive/*` and `data/export/*` files, pushes via SSH as `edwardkcyu`, and opens/updates a PR using `gh auth token --user edwardkcyu`.
 - Before every commit, ensure local git config is locked (`./.agents/skills/git-pr-workflow/scripts/ensure-git-identity.sh`) and run `./.agents/skills/git-pr-workflow/scripts/check-public-safety.sh`.
-- Create feature worktrees via `./.agents/skills/git-pr-workflow/scripts/create-worktree.sh <branch> [base-ref]` (or `bun run worktree:create -- <branch> [base-ref]`) so local `data/` test files declared in `.worktreeinclude` are copied into the worktree; stage explicit paths (avoid blind `git add -A`) so copied local `data/archive/*.jsonl` and `data/export/*` stay uncommitted in code PRs.
+- Create feature worktrees via `./.agents/skills/git-pr-workflow/scripts/create-worktree.sh <branch> [base-ref]` (or `bun run worktree:create -- <branch> [base-ref]`) to lock git identity, create `.worktrees/<branch>`, and install workspace dependencies; stage explicit paths (avoid blind `git add -A`) before committing.
 - Immediately after opening a PR (`gh pr create`) or pushing commits to an open PR, schedule a 90-second one-shot timer (`schedule` with `DurationSeconds: 90`) in the same turn to monitor CI and CodeRabbit feedback via `.agents/skills/coderabbit-triage/SKILL.md` (unless the user explicitly opts out).
 
 ## 2. Public Repository Privacy Invariants (`edwardkcyu/sf6-stats`)
 - This is a **Public GitHub repository** (`https://github.com/edwardkcyu/sf6-stats`). Treat every committed file as world-readable.
-- **Never commit**: Capcom ID cookies/session tokens, `.env*` files, `data/sf6_stats.db*`, `data/inbox/`, or `data/private/` (personal rival/tilt notes).
-- Committed match telemetry (`data/archive/phase_XX.jsonl`) and web exports (`data/export/matches.parquet`, `data/export/summary.json`) must contain strictly objective match data with all personal `notes` stripped.
+- **Never commit**: Capcom ID cookies/session tokens, `INGEST_TOKEN`, `.env*` / `.dev.vars*` files, `.wrangler/`, or `data/` (local backups, SQLite `.db*` files, `inbox/`, or `private/` personal rival/tilt notes).
+- Live match telemetry is stored in Cloudflare D1 (not committed to git). Optional local JSONL backups pulled via `bun run sf6 pull` stay gitignored under `data/` and must remain strictly free of personal `notes` or credentials.
 
 ## 3. Architecture, Stack & SF6 Domain Rules
 - **Source of Truth**: Consult `spec/README.md` (the Spec Index & status registry) alongside `spec/PLAN.md` and active feature specs under `spec/`. Every spec under `spec/` must maintain standardized status tracking validated by `./.agents/skills/spec-status/scripts/check-spec-status.sh`.

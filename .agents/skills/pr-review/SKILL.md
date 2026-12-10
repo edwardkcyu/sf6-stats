@@ -26,7 +26,7 @@ Run an independent, zero-bias code review on any pull request using Antigravity'
    - Read `AGENTS.md`, `spec/README.md`, the matching spec in `spec/`, and [review-rubric.md](./references/review-rubric.md).
    - Inspect the PR diff (`gh pr diff` output or `git -C "<pr_worktree>" diff "origin/<base_branch>...HEAD"`) and read all added/modified files in full.
    - Return a complete Markdown review following the exact template in [review-rubric.md](./references/review-rubric.md) (starting with `<!-- sf6-antigravity-pr-review -->`).
-   *(For multi-package PRs > 300 LOC such as PR #6, #10, or #11, optionally use `run_workflow` to fan out 3 parallel reviewers: Spec & SF6 Domain, Bun/SQLite Perf, and Public-Repo Privacy.)*
+   *(For multi-package PRs > 300 LOC such as PR #6, #10, or #11, optionally use `run_workflow` to fan out 3 parallel reviewers: Spec & SF6 Domain, Worker/D1 & Bun Perf, and Public-Repo Privacy.)*
 3. **Run Verification & Fix `P0` / `P1` Findings**:
    - Before checking `- [x] Typecheck & unit tests verified`, verify the reviewed commit with `bun run typecheck && bun test` and `./.agents/skills/git-pr-workflow/scripts/check-public-safety.sh` (using a credential-free, network-isolated environment for untrusted fork code; if verification cannot be isolated, leave the box `[ ]` and note why).
    - If the reviewer reports any `P0` or `P1` issues on your own branch, fix them in the worktree, re-run verification, commit, push, and re-verify.

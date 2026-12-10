@@ -22,15 +22,15 @@ Describe the concrete problem, user/player need, and measurable success criteria
 
 ## 2. Architecture & Data Flow
 
-Explain how data flows across `packages/shared`, `packages/cli`, `packages/extension`, and `packages/web`, and include a Mermaid diagram if helpful.
+Explain how data flows across `packages/shared`, `packages/worker`, `packages/cli`, `packages/extension`, and `packages/web`, and include a Mermaid diagram if helpful.
 
 ---
 
 ## 3. Domain, Privacy & Stack Invariants
 
 Confirm compliance with `AGENTS.md`:
-- **Public-Repo Privacy**: No secrets, cookies, `.env*`, `data/sf6_stats.db*`, `data/inbox/`, or `data/private/` notes committed or exported.
-- **Pure Bun Stack**: Uses Bun built-ins (`bun:sqlite`, `Bun.serve()`, `Bun.file()`, `bun test`, `bun build`).
+- **Public-Repo Privacy**: No secrets, cookies, `INGEST_TOKEN`, `.env*`, `.dev.vars*`, `.wrangler/`, or `data/` / local `.db*` files committed or exported.
+- **Pure Bun & `workerd` Stack**: Uses Bun built-ins (`bun:sqlite`, `Bun.serve()`, `Bun.file()`, `bun test`, `bun build`), while `packages/worker` targets Web Standard APIs (`workerd`) + Cloudflare D1 (`env.DB`).
 - **SF6 Domain Rules**: `replay_id` idempotency, intra-`phase_id` `mr_delta` isolation, and browser-authenticated Buckler capture only.
 
 ---
@@ -38,6 +38,7 @@ Confirm compliance with `AGENTS.md`:
 ## 4. Package-by-Package File Changes
 
 - **`packages/shared`**: ...
+- **`packages/worker`**: ...
 - **`packages/cli`**: ...
 - **`packages/extension`**: ...
 - **`packages/web`**: ...

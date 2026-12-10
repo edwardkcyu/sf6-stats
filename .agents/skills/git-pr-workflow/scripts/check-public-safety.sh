@@ -10,14 +10,14 @@ if [[ "$NAME" != "edwardkcyu" || "$EMAIL" != "edwardkcyu@gmail.com" ]]; then
   exit 1
 fi
 
-STAGED_FILES="$(git diff --cached --name-only)"
+STAGED_FILES="$(git diff --cached --name-only --diff-filter=d)"
 if [[ -z "$STAGED_FILES" ]]; then
   echo "No staged files to check."
   exit 0
 fi
 
 # 1. Block forbidden private/runtime file paths
-FORBIDDEN_PATHS='(^data/private/|^data/inbox/|\.db(-wal|-shm|-journal)?$|\.rebuild\.lock(-journal)?$|\.rebuild-[^/]+\.tmp(-wal|-shm|-journal)?$|\.sqlite|cookie|(^|/)\.DS_Store$|(^|/)\.env($|\.[^e]))'
+FORBIDDEN_PATHS='(^data/|\.db(-wal|-shm|-journal)?$|\.rebuild\.lock(-journal)?$|\.rebuild-[^/]+\.tmp(-wal|-shm|-journal)?$|\.sqlite3?|cookie|(^|/)\.DS_Store$|(^|/)\.env($|\.[^e])|(^|/)\.dev\.vars($|\.)|(^|/)\.wrangler/)'
 if echo "$STAGED_FILES" | grep -E "$FORBIDDEN_PATHS" >/dev/null; then
   echo "ERROR: Forbidden private or runtime file staged for public commit:"
   echo "$STAGED_FILES" | grep -E "$FORBIDDEN_PATHS"
