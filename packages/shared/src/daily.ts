@@ -413,7 +413,12 @@ function summarizeDayBucket(date: string, bucket: DayBucket): DailyPerformanceRo
   if (mrMatches > 0 && !hasPhaseBoundary && !hasMultiChar) {
     const first = mrMatchesList[0]!;
     const last = mrMatchesList[mrMatchesList.length - 1]!;
-    startMr = first.mrBefore !== null && Number.isFinite(first.mrBefore) ? first.mrBefore : first.mr;
+    startMr =
+      first.mrBefore !== null && Number.isFinite(first.mrBefore)
+        ? first.mrBefore
+        : Number.isFinite(first.mr)
+          ? first.mr
+          : null;
     endMr = Number.isFinite(last.mr) ? last.mr : null;
 
     let minMr = Infinity;
@@ -443,7 +448,9 @@ function summarizeDayBucket(date: string, bucket: DayBucket): DailyPerformanceRo
     startLp =
       firstLp.lpBefore !== null && Number.isFinite(firstLp.lpBefore)
         ? firstLp.lpBefore
-        : firstLp.lp;
+        : Number.isFinite(firstLp.lp)
+          ? firstLp.lp
+          : null;
     endLp = Number.isFinite(lastLp.lp) ? lastLp.lp : null;
   }
 
@@ -553,13 +560,34 @@ export function computeDailyPerformance(
   }
   const todayDate = formatLocalDateKey(Math.floor(nowMs / 1000), timeZone);
 
+  let cachedFromTs = Infinity;
+  let cachedNextMidnightTs = -Infinity;
+  let cachedDateKey = "";
+
+  // Reuse the previous day's [fromTs, nextMidnightTs) window so chronological
+  // streams avoid per-match Intl.DateTimeFormat.formatToParts allocations.
+  const resolveBucketKey = (playedAtSec: number): string => {
+    if (!Number.isFinite(playedAtSec)) {
+      throw new RangeError(`playedAtSec must be a finite number, received ${playedAtSec}`);
+    }
+    if (playedAtSec >= cachedFromTs && playedAtSec < cachedNextMidnightTs) {
+      return cachedDateKey;
+    }
+    const key = formatLocalDateKey(playedAtSec, timeZone);
+    const bounds = localDayEpochBounds(key, timeZone);
+    cachedFromTs = bounds.fromTs;
+    cachedNextMidnightTs = bounds.toTs + 1;
+    cachedDateKey = key;
+    return key;
+  };
+
   const buckets = new Map<string, DayBucket>();
   for (const point of mrPoints) {
-    const key = formatLocalDateKey(point.playedAt, timeZone);
+    const key = resolveBucketKey(point.playedAt);
     getBucket(buckets, key).mr.push(point);
   }
   for (const point of lpPoints) {
-    const key = formatLocalDateKey(point.playedAt, timeZone);
+    const key = resolveBucketKey(point.playedAt);
     getBucket(buckets, key).lp.push(point);
   }
 
