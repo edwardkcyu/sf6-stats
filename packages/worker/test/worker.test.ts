@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { ArchiveMatchSchema, DEFAULT_CFN_ID, RatingSnapshotSchema } from "@sf6-stats/shared";
 import type { WorkerEnv } from "../src/env";
 import { handleWorkerRequest } from "../src/index";
@@ -834,6 +834,103 @@ describe("Cloudflare Worker API", () => {
         expect(() => ArchiveMatchSchema.parse(JSON.parse(line))).not.toThrow();
       }
     } finally {
+      db.close();
+    }
+  });
+
+  test("wrangler.jsonc enables free-tier Workers Logs and sampled Traces", async () => {
+    const raw = await Bun.file(new URL("../wrangler.jsonc", import.meta.url)).text();
+    const stripped = raw.replace(/^\s*\/\/.*$/gm, "");
+    const config = JSON.parse(stripped) as {
+      observability?: {
+        enabled?: boolean;
+        logs?: {
+          enabled?: boolean;
+          head_sampling_rate?: number;
+          invocation_logs?: boolean;
+          persist?: boolean;
+        };
+        traces?: {
+          enabled?: boolean;
+          head_sampling_rate?: number;
+          persist?: boolean;
+        };
+      };
+    };
+
+    expect(config.observability?.enabled).toBe(true);
+    expect(config.observability?.logs?.enabled).toBe(true);
+    expect(config.observability?.logs?.invocation_logs).toBe(true);
+    expect(config.observability?.logs?.persist).toBe(true);
+    expect(config.observability?.logs?.head_sampling_rate).toBe(1);
+    expect(config.observability?.traces?.enabled).toBe(true);
+    expect(config.observability?.traces?.persist).toBe(true);
+    expect(config.observability?.traces?.head_sampling_rate).toBeGreaterThan(0);
+    expect(config.observability?.traces?.head_sampling_rate).toBeLessThanOrEqual(1);
+  });
+
+  test("emits structured JSON logs for auth failures, ingest, and unhandled errors without leaking secrets", async () => {
+    const { db, env } = createTestEnv();
+    const logSpy = spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const authFailRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/known-replays", {
+          headers: { Authorization: "Bearer wrong-secret-token" },
+        }),
+        env,
+      );
+      expect(authFailRes.status).toBe(401);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const warnRaw = String(warnSpy.mock.calls[0]?.[0] ?? "");
+      expect(warnRaw).not.toContain("wrong-secret-token");
+      expect(warnRaw).not.toContain(VALID_TOKEN);
+      const warnJson = JSON.parse(warnRaw) as Record<string, unknown>;
+      expect(warnJson.event).toBe("api.auth_failed");
+      expect(warnJson.status).toBe(401);
+
+      const ingestRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            matches: [makeRawMatch({ replayId: "LOG_TEST_1", uploadedAt: 1796000010 })],
+          }),
+        }),
+        env,
+      );
+      expect(ingestRes.status).toBe(200);
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      const logRaw = String(logSpy.mock.calls[0]?.[0] ?? "");
+      expect(logRaw).not.toContain(VALID_TOKEN);
+      const logJson = JSON.parse(logRaw) as Record<string, unknown>;
+      expect(logJson.event).toBe("api.ingest");
+      expect(logJson.status).toBe(200);
+      expect(logJson.insertedCount).toBe(1);
+      expect(typeof logJson.durationMs).toBe("number");
+
+      db.close();
+      const errRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/health"),
+        env,
+      );
+      expect(errRes.status).toBe(500);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const errRaw = String(errorSpy.mock.calls[0]?.[0] ?? "");
+      const errJson = JSON.parse(errRaw) as Record<string, unknown>;
+      expect(errJson.event).toBe("api.unhandled_error");
+      expect(errJson.status).toBe(500);
+      expect(errJson.path).toBe("/api/health");
+      expect(typeof errJson.errorMessage).toBe("string");
+      expect((errJson.errorMessage as string).length).toBeGreaterThan(0);
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
       db.close();
     }
   });
