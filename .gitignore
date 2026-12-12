@@ -22,16 +22,17 @@ dist/
 # Cloudflare Wrangler local state
 .wrangler/
 
-# Local Operational DB & Private Player Data (NEVER commit to Public Repo)
-data/sf6_stats.db
-data/sf6_stats.db-wal
-data/sf6_stats.db-shm
-data/sf6_stats.db-journal
+# Local Backups, Operational DB & Private Data (NEVER commit to Public Repo)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
 *.rebuild.lock
 *.rebuild.lock-journal
 *.rebuild-*.tmp
 *.rebuild-*.tmp-wal
 *.rebuild-*.tmp-shm
 *.rebuild-*.tmp-journal
-data/inbox/
-data/private/

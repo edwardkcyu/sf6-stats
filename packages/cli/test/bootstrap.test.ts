@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { existsSync } from "node:fs";
 import {
   SF6_STATS_VERSION,
   resolvePhaseForTimestamp,
@@ -113,7 +111,6 @@ describe("PR #1 workspace bootstrap", () => {
     const skillNames = [
       "git-pr-workflow",
       "sf6-buckler-domain",
-      "bun-sqlite-perf",
       "pr-review",
       "coderabbit-triage",
       "spec-status",
@@ -176,15 +173,32 @@ describe("PR #1 workspace bootstrap", () => {
     expect(specStatusScript).not.toContain("python3");
   });
 
-  test(".worktreeinclude declares local data files and create-worktree.sh validates inputs", async () => {
-    const manifest = await Bun.file(new URL(".worktreeinclude", WORKTREE_ROOT)).text();
-    expect(manifest).toContain("data/export/matches.parquet");
-    expect(manifest).toContain("data/export/summary.json");
-    expect(manifest).toContain("data/archive/*.jsonl");
-    expect(manifest).toContain("data/sf6_stats.db");
-    expect(manifest).toContain("data/private/notes.json");
+  test("obsolete local-DB artifacts are removed and create-worktree.sh / check-public-safety.sh enforce Cloudflare-era rules", async () => {
+    expect(existsSync(new URL(".worktreeinclude", WORKTREE_ROOT))).toBe(false);
+    expect(existsSync(new URL(".agents/skills/bun-sqlite-perf", WORKTREE_ROOT))).toBe(false);
+
+    const gitignore = await Bun.file(new URL(".gitignore", WORKTREE_ROOT)).text();
+    expect(gitignore).toMatch(/^data\/$/m);
+
+    const safetyScript = await Bun.file(
+      new URL(".agents/skills/git-pr-workflow/scripts/check-public-safety.sh", WORKTREE_ROOT),
+    ).text();
+    expect(safetyScript).toContain("--diff-filter=d");
+    expect(safetyScript).toContain("^data/");
+    expect(safetyScript).toContain("\\.dev\\.vars");
+    expect(safetyScript).toContain("\\.wrangler/");
 
     const scriptPath = ".agents/skills/git-pr-workflow/scripts/create-worktree.sh";
+    const createWorktreeScript = await Bun.file(new URL(scriptPath, WORKTREE_ROOT)).text();
+    expect(createWorktreeScript).not.toContain(".worktreeinclude");
+    expect(createWorktreeScript).not.toContain("--sync-only");
+
+    const helpProc = Bun.spawn(["bash", scriptPath, "--help"], {
+      cwd: WORKTREE_CWD,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(await helpProc.exited).toBe(0);
 
     const badBranch = Bun.spawn(["bash", scriptPath, "bad..branch"], {
       cwd: WORKTREE_CWD,
@@ -193,35 +207,11 @@ describe("PR #1 workspace bootstrap", () => {
     });
     expect(await badBranch.exited).toBe(1);
 
-    const tempTarget = mkdtempSync(join(tmpdir(), "sf6-worktree-sync-"));
-    try {
-      const syncTemp = Bun.spawn(["bash", scriptPath, "--sync-only", tempTarget], {
-        cwd: WORKTREE_CWD,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(await syncTemp.exited).toBe(0);
-      expect(existsSync(join(tempTarget, "data/sf6_stats.db.rebuild.lock"))).toBe(false);
-      expect(existsSync(join(tempTarget, "data/inbox"))).toBe(false);
-    } finally {
-      rmSync(tempTarget, { recursive: true, force: true });
-    }
-
-    const commonDirProc = Bun.spawn(
-      ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { cwd: WORKTREE_CWD, stdout: "pipe", stderr: "pipe" },
-    );
-    const commonDir = (await new Response(commonDirProc.stdout).text()).trim();
-    if ((await commonDirProc.exited) === 0 && commonDir.length > 0) {
-      const mainRoot = dirname(commonDir);
-      const syncMain = Bun.spawn(["bash", scriptPath, "--sync-only", mainRoot], {
-        cwd: WORKTREE_CWD,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const syncMainErr = await new Response(syncMain.stderr).text();
-      expect(await syncMain.exited).toBe(1);
-      expect(syncMainErr).toContain("Refusing to sync onto the main repository root");
-    }
+    const removedSyncOnly = Bun.spawn(["bash", scriptPath, "--sync-only", "/tmp/unused"], {
+      cwd: WORKTREE_CWD,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(await removedSyncOnly.exited).toBe(1);
   });
 });
