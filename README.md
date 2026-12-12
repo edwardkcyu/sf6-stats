@@ -64,6 +64,7 @@ bun run sf6 pull --rebuild
 
 - [Spec Index & Status Registry](./spec/README.md) — overview and live status of all architectural and feature specs
 - [Automated Sync Architecture Research & Plan (v2)](./spec/AUTOMATED_SYNC_PLAN.md) — Chrome MV3 background sync -> Cloudflare Worker + D1 + Static Assets architecture
+- [Daily Performance Analytics Plan](./spec/DAILY_PERFORMANCE_PLAN.md) — browser-local daily Net MR/LP, Elo-adjusted edge, implied Performance Rating, and day drill-down
 - [Architecture & 12-PR Implementation Plan](./spec/PLAN.md) — foundational v1 system design, SQLite schema, 100k-match scale targets, and PR history
 - [Buckler `/play` Stats Page — Latest MR Settlement Plan](./spec/PLAY_STATS_MR_PLAN.md) — using `/profile/{cfnId}/play` per-character ratings to settle the newest match's MR safely
 - [Full Game History View (First Page) — Design, Spec & Implementation Plan](./spec/GAME_HISTORY_PLAN.md) — chronological match-by-match history tracking rivals and MR transitions
