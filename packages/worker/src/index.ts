@@ -14,6 +14,21 @@ import {
 
 const AUTH_API_PATHS = new Set(["/api/known-replays", "/api/ingest", "/api/export.jsonl"]);
 
+function logEvent(
+  level: "info" | "warn" | "error",
+  event: string,
+  fields: Record<string, unknown>,
+): void {
+  const payload = JSON.stringify({ event, ...fields });
+  if (level === "error") {
+    console.error(payload);
+  } else if (level === "warn") {
+    console.warn(payload);
+  } else {
+    console.log(payload);
+  }
+}
+
 function jsonResponse(
   body: unknown,
   status: number,
@@ -54,9 +69,11 @@ export async function handleWorkerRequest(
     return jsonResponse({ error: "Not found" }, 404);
   }
 
+  const startedAt = Date.now();
   const isAuthEndpoint = AUTH_API_PATHS.has(pathname);
   const cors = evaluateCors(request, env, isAuthEndpoint);
   if (!cors.allowed) {
+    logEvent("warn", "api.cors_rejected", { method, path: pathname, status: 403 });
     return jsonResponse({ error: "Origin not allowed" }, 403);
   }
 
@@ -104,6 +121,12 @@ export async function handleWorkerRequest(
       }
       const auth = verifyBearerAuth(request, env);
       if (!auth.ok) {
+        logEvent("warn", "api.auth_failed", {
+          method,
+          path: pathname,
+          status: auth.status,
+          reason: auth.error,
+        });
         return jsonResponse({ error: auth.error }, auth.status, cors.headers);
       }
       const known = await handleKnownReplays(env.DB, url);
@@ -116,11 +139,24 @@ export async function handleWorkerRequest(
       }
       const auth = verifyBearerAuth(request, env);
       if (!auth.ok) {
+        logEvent("warn", "api.auth_failed", {
+          method,
+          path: pathname,
+          status: auth.status,
+          reason: auth.error,
+        });
         return jsonResponse({ error: auth.error }, auth.status, cors.headers);
       }
 
       const bodyResult = await readJsonBodyWithLimit(request);
       if (!bodyResult.ok) {
+        logEvent("warn", "api.client_error", {
+          method,
+          path: pathname,
+          status: bodyResult.status,
+          durationMs: Date.now() - startedAt,
+          errorType: "BodyValidationError",
+        });
         return jsonResponse({ error: bodyResult.error }, bodyResult.status, cors.headers);
       }
 
@@ -129,6 +165,18 @@ export async function handleWorkerRequest(
         phases,
         trackedCfnId: config.trackedCfnId,
         primaryCharId: config.primaryCharId,
+      });
+      logEvent("info", "api.ingest", {
+        method,
+        path: pathname,
+        status: 200,
+        durationMs: Date.now() - startedAt,
+        receivedCount: result.receivedCount,
+        insertedCount: result.insertedCount,
+        duplicateCount: result.duplicateCount,
+        snapshotsReceived: result.snapshotsReceived,
+        snapshotsInserted: result.snapshotsInserted,
+        tailSettlementsCount: result.tailSettlements.length,
       });
       return jsonResponse(result, 200, cors.headers);
     }
@@ -139,6 +187,12 @@ export async function handleWorkerRequest(
       }
       const auth = verifyBearerAuth(request, env);
       if (!auth.ok) {
+        logEvent("warn", "api.auth_failed", {
+          method,
+          path: pathname,
+          status: auth.status,
+          reason: auth.error,
+        });
         return jsonResponse({ error: auth.error }, auth.status, cors.headers);
       }
       const stream = handleExportJsonl(env.DB, url);
@@ -156,15 +210,43 @@ export async function handleWorkerRequest(
     return jsonResponse({ error: "Not found" }, 404, cors.headers);
   } catch (error) {
     if (error instanceof QueryParamError) {
+      logEvent("warn", "api.client_error", {
+        method,
+        path: pathname,
+        status: 400,
+        durationMs: Date.now() - startedAt,
+        errorType: error.name,
+      });
       return jsonResponse({ error: error.message }, 400, cors.headers);
     }
     if (error instanceof IngestValidationError) {
+      logEvent("warn", "api.client_error", {
+        method,
+        path: pathname,
+        status: 400,
+        durationMs: Date.now() - startedAt,
+        errorType: error.name,
+      });
       return jsonResponse({ error: error.message, details: error.details }, 400, cors.headers);
     }
     if (error instanceof NormalizationError) {
+      logEvent("warn", "api.client_error", {
+        method,
+        path: pathname,
+        status: 400,
+        durationMs: Date.now() - startedAt,
+        errorType: error.name,
+      });
       return jsonResponse({ error: error.message, code: error.code }, 400, cors.headers);
     }
-    console.error("Unhandled worker error:", error);
+    logEvent("error", "api.unhandled_error", {
+      method,
+      path: pathname,
+      status: 500,
+      durationMs: Date.now() - startedAt,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
     return jsonResponse({ error: "Internal server error" }, 500, cors.headers);
   }
 }
