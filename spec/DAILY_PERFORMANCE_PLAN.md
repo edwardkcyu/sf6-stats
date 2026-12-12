@@ -69,17 +69,19 @@ flowchart LR
 
 ### D. Daily Elo-Adjusted Win Edge (`eloEdgePct`)
 - **Eligible matches (`eloEligibleMatches`)**: MR matches with `mrBefore !== null && mrBefore > 0 && oppMr !== null && oppMr > 0`.
-- Reuses `expectedWinRate(mrBefore, oppMr)` and `eloAdjustedEdge(actualScoreRate, expectedAvgWinRate)` from [`packages/shared/src/elo.ts`](../packages/shared/src/elo.ts).
-- Match score counts draws as `0.5` (`WIN = 1`, `DRAW = 0.5`, `LOSS = 0`), matching `estimatedMrDelta()`.
-- `expectedWinRatePct = Math.round(expectedAvgWinRate * 1000) / 10`
-- `eloEdgePct = Math.round(eloAdjustedEdge(actualScoreRate, expectedAvgWinRate) * 1000) / 10` (percentage points, e.g., `+8.4` or `-6.2`).
+- When `eloEligibleMatches === 0` (e.g., LP-only days or days missing opponent MR), both `expectedWinRatePct` and `eloEdgePct` are `null` (retaining all LP metrics for that day) and `eloAdjustedEdge()` is not called.
+- Otherwise, reuses `expectedWinRate(mrBefore, oppMr)` and `eloAdjustedEdge(actualScoreRate, expectedAvgWinRate)` from [`packages/shared/src/elo.ts`](../packages/shared/src/elo.ts):
+  - Match score counts draws as `0.5` (`WIN = 1`, `DRAW = 0.5`, `LOSS = 0`), matching `estimatedMrDelta()`.
+  - `expectedWinRatePct = Math.round(expectedAvgWinRate * 1000) / 10`
+  - `eloEdgePct = Math.round(eloAdjustedEdge(actualScoreRate, expectedAvgWinRate) * 1000) / 10` (percentage points, e.g., `+8.4` or `-6.2`).
 
 ### E. Implied Daily Elo Performance Rating (`performanceRating`)
-- Linear Elo TPR over eligible MR matches:
+- When `eloEligibleMatches === 0`, both `avgOppMr` and `performanceRating` are `null`.
+- Otherwise, linear Elo TPR over eligible MR matches:
   - `avgOppMr = Math.round(sum(oppMr) / eloEligibleMatches)`
   - `performanceRating = Math.round(avgOppMr + SF6_MR_ELO_SCALE * ((eloWins - eloLosses) / eloEligibleMatches))`
   (equivalent to `avgOppMr + 400 * (2 * actualScoreRate - 1)` with `SF6_MR_ELO_SCALE = 400`).
-- Always finite and bounded within `[avgOppMr - 400, avgOppMr + 400]`, avoiding `+Infinity`/`-Infinity` divergence on 100% or 0% days.
+- When defined, `performanceRating` is always finite and bounded within `[avgOppMr - 400, avgOppMr + 400]`, avoiding `+Infinity`/`-Infinity` divergence on 100% or 0% days.
 - `isLowSample = eloEligibleMatches > 0 && eloEligibleMatches < 5`: surfaces a subtle `(n<5)` indicator in the breakdown table and tooltip so 1–4 game days are not over-interpreted.
 
 ### F. Aggregate Daily Summary (`DailyPerformanceSummary`)
