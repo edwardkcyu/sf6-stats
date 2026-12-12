@@ -7,6 +7,7 @@
 - For any `gh` CLI operation in this repo, run `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh <args>`.
 - Before every commit, ensure local git config is locked (`./.agents/skills/git-pr-workflow/scripts/ensure-git-identity.sh`) and run `./.agents/skills/git-pr-workflow/scripts/check-public-safety.sh`.
 - Create feature worktrees via `./.agents/skills/git-pr-workflow/scripts/create-worktree.sh <branch> [base-ref]` (or `bun run worktree:create -- <branch> [base-ref]`) to lock git identity, create `.worktrees/<branch>`, and install workspace dependencies; stage explicit paths (avoid blind `git add -A`) before committing.
+- Once worktree changes are implemented and local verification passes, proceed directly to committing, pushing, opening the PR via `gh-edwardkcyu.sh`, running the blind PR review, and scheduling the 90s CI/CodeRabbit monitor timer without pausing to ask first (unless the user explicitly opts out); always stop before merging for final human review.
 - Immediately after opening a PR (`gh pr create`) or pushing commits to an open PR, schedule a 90-second one-shot timer (`schedule` with `DurationSeconds: 90`) in the same turn to monitor CI and CodeRabbit feedback via `.agents/skills/coderabbit-triage/SKILL.md` (unless the user explicitly opts out).
 
 ## 2. Public Repository Privacy Invariants (`edwardkcyu/sf6-stats`)
