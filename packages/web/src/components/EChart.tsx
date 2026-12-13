@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as echarts from "echarts/core";
-import { LineChart } from "echarts/charts";
+import { BarChart, LineChart } from "echarts/charts";
 import {
   DataZoomComponent,
   GridComponent,
@@ -14,6 +14,7 @@ import type { EChartsCoreOption } from "echarts/core";
 
 echarts.use([
   LineChart,
+  BarChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,
@@ -50,16 +51,25 @@ export function usePrefersDarkMode(): boolean {
   return isDark;
 }
 
+export interface EChartClickParams {
+  name?: string;
+  dataIndex?: number;
+  seriesName?: string;
+}
+
 export interface EChartProps {
   option: EChartsCoreOption;
   height?: number;
   ariaLabel: string;
+  onChartClick?: (params: EChartClickParams) => void;
 }
 
 /** Responsive Apache ECharts canvas wrapper with automatic resize and cleanup. */
-export function EChart({ option, height = 360, ariaLabel }: EChartProps) {
+export function EChart({ option, height = 360, ariaLabel, onChartClick }: EChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const clickHandlerRef = useRef<typeof onChartClick>(onChartClick);
+  clickHandlerRef.current = onChartClick;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -69,6 +79,14 @@ export function EChart({ option, height = 360, ariaLabel }: EChartProps) {
 
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
+
+    chart.on("click", (params) => {
+      clickHandlerRef.current?.({
+        name: typeof params.name === "string" ? params.name : undefined,
+        dataIndex: typeof params.dataIndex === "number" ? params.dataIndex : undefined,
+        seriesName: typeof params.seriesName === "string" ? params.seriesName : undefined,
+      });
+    });
 
     const observer = new ResizeObserver(() => {
       chart.resize();

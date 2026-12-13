@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_CFN_ID, DEFAULT_MAIN_CHAR } from "@sf6-stats/shared";
+import { DEFAULT_CFN_ID, DEFAULT_MAIN_CHAR, computeDailyPerformance } from "@sf6-stats/shared";
 import { formatCharacterName, selectUnlinkedProfileMr } from "./analytics/math";
 import {
   buildDashboardUrl,
@@ -28,6 +28,7 @@ import type {
   SortDirection,
   TrajectoryResponse,
 } from "./types";
+import { DailyPerformance } from "./views/DailyPerformance";
 import { GameHistory } from "./views/GameHistory";
 import { MrTrajectory } from "./views/MrTrajectory";
 
@@ -345,6 +346,15 @@ export function App() {
     [trajectoryData?.latestProfileMr, uiFilters],
   );
 
+  const dailyData = useMemo(
+    () =>
+      computeDailyPerformance(
+        trajectoryData?.points ?? [],
+        trajectoryData?.lpPoints ?? [],
+      ),
+    [trajectoryData?.points, trajectoryData?.lpPoints],
+  );
+
   const trajectoryLoaded = trajectoryData !== null;
   const historyLoaded = historyData !== null;
 
@@ -380,11 +390,19 @@ export function App() {
           kpis={trajectoryData?.kpis ?? null}
           loading={trajectoryLoading}
           latestProfileMr={unlinkedProfileMr}
+          latestDay={dailyData.latestDay}
+          latestDayIsToday={dailyData.latestDayIsToday}
         />
 
         <MrTrajectory
           points={trajectoryData?.points ?? []}
           lpPoints={trajectoryData?.lpPoints ?? []}
+          loading={trajectoryLoading}
+          initialLoaded={trajectoryLoaded}
+        />
+
+        <DailyPerformance
+          data={dailyData}
           loading={trajectoryLoading}
           initialLoaded={trajectoryLoaded}
         />
