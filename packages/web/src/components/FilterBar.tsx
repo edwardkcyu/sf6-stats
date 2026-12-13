@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { formatLocalDateKey } from "@sf6-stats/shared";
+import { formatLocalDateKey } from "@sf6-stats/shared/daily";
 import { formatCharacterName } from "../analytics/math";
 import type { DashboardFilters, FilterOptions } from "../types";
 

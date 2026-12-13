@@ -1,4 +1,4 @@
-import { localDayEpochBounds } from "@sf6-stats/shared";
+import { localDayEpochBounds } from "@sf6-stats/shared/daily";
 import type {
   DashboardFilters,
   GameHistoryQueryOptions,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { DailyPerformanceRow } from "@sf6-stats/shared";
+import type { DailyPerformanceRow } from "@sf6-stats/shared/daily";
 import {
   computeRollingAverage,
   formatShortLocalDate,

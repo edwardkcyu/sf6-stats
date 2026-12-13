@@ -1,10 +1,9 @@
 import {
   CHARACTER_DISPLAY_NAMES,
   MASTER_MR_BANDS,
-  estimatedMrDelta,
-  expectedWinRate,
   type CharacterSlug,
-} from "@sf6-stats/shared";
+} from "@sf6-stats/shared/constants";
+import { estimatedMrDelta, expectedWinRate } from "@sf6-stats/shared/elo";
 import type {
   DashboardFilters,
   GameHistoryRow,
