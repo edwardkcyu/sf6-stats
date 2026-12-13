@@ -1,4 +1,4 @@
-import type { DailyPerformanceRow } from "@sf6-stats/shared";
+import type { DailyPerformanceRow } from "@sf6-stats/shared/daily";
 import type { SortDirection } from "../types";
 
 export type DailyChartMode = "net" | "pr" | "edge";

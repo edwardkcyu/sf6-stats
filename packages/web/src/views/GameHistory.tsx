@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { MATCH_RESULT, type DailyPerformanceRow } from "@sf6-stats/shared";
+import { MATCH_RESULT } from "@sf6-stats/shared/constants";
+import type { DailyPerformanceRow } from "@sf6-stats/shared/daily";
 import { formatSignedDecimal, formatWeekdayLocalDate } from "../analytics/dailyPerformanceView";
 import { computePaginationMeta } from "../analytics/gameHistoryView";
 import {

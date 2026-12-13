@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_CFN_ID, DEFAULT_MAIN_CHAR, computeDailyPerformance } from "@sf6-stats/shared";
+import { DEFAULT_CFN_ID, DEFAULT_MAIN_CHAR } from "@sf6-stats/shared/constants";
+import { computeDailyPerformance } from "@sf6-stats/shared/daily";
 import { formatCharacterName, selectUnlinkedProfileMr } from "./analytics/math";
 import {
   buildDashboardUrl,

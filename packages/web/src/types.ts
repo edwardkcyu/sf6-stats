@@ -1,4 +1,4 @@
-import type { ControlType, MatchResult } from "@sf6-stats/shared";
+import type { ControlType, MatchResult } from "@sf6-stats/shared/constants";
 
 /** Global dashboard filter state applied to Worker API queries. */
 export interface DashboardFilters {

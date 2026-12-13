@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import type { DailyPerformanceResult, DailyPerformanceRow } from "@sf6-stats/shared";
+import type { DailyPerformanceResult, DailyPerformanceRow } from "@sf6-stats/shared/daily";
 import type { EChartsCoreOption } from "echarts/core";
 import {
   computeRollingAverage,

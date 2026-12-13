@@ -1,4 +1,5 @@
-import { getRankLabel, type DailyPerformanceRow } from "@sf6-stats/shared";
+import { getRankLabel } from "@sf6-stats/shared/constants";
+import type { DailyPerformanceRow } from "@sf6-stats/shared/daily";
 import { formatShortLocalDate, formatSignedDecimal } from "../analytics/dailyPerformanceView";
 import { formatPct, formatSigned, formatUnixDateTime, getNextMilestone } from "../analytics/math";
 import type { LatestProfileRating, OverviewKpis } from "../types";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { localDayEpochBounds } from "@sf6-stats/shared";
+import { localDayEpochBounds } from "@sf6-stats/shared/daily";
 import {
   ApiRequestError,
   buildHistoryUrl,

@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { MASTER_MR_BANDS, MATCH_RESULT } from "@sf6-stats/shared";
+import { MASTER_MR_BANDS, MATCH_RESULT } from "@sf6-stats/shared/constants";
 import type { EChartsCoreOption } from "echarts/core";
 import {
   computeEmaSeries,
