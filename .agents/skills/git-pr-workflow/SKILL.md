@@ -24,6 +24,7 @@ Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alte
    - Commit with conventional messages (`feat(cli): ...`, `docs: ...`).
    - Push via SSH (`git push -u origin <branch>`).
 5. **Create / Inspect PRs via `edwardkcyu` Token**:
+   - **Auto-Open PR on Completion**: Once local verification passes on a feature or spec worktree, proceed directly to committing, pushing, and opening the PR without asking for confirmation first (unless the user explicitly opts out). Always stop before merging for final human review.
    - Use [gh-edwardkcyu.sh](./scripts/gh-edwardkcyu.sh) (e.g., `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr create --fill`).
    - Since the PR already marks its spec row `✅ Done` in [spec/README.md](../../../spec/README.md) and the active spec under `spec/`, merging the PR completes the tracker automatically with no post-merge housekeeping PR.
    - **Mandatory Post-PR / Post-Push Timer**: Immediately after running `gh pr create` (or pushing new commits to an open PR), call Antigravity's `schedule` tool (`DurationSeconds: 90`) in the **same turn** before finishing so you reactively monitor CodeRabbit and CI via [coderabbit-triage](../coderabbit-triage/SKILL.md) (unless the user explicitly opts out).

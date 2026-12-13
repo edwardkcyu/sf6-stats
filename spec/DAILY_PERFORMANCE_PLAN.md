@@ -1,7 +1,7 @@
 # Daily Performance Analytics — Design, Spec & Implementation Plan
 
-> **Spec Status**: ⬜ Not Started  
-> **Spec Progress**: 0 / 3 PRs merged (PR A, PR B, PR C pending) · Last updated: 2026-12-13  
+> **Spec Status**: 🚧 In Progress  
+> **Spec Progress**: 1 / 3 PRs merged (PR A complete; PR B, PR C pending) · Last updated: 2026-12-13  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [AUTOMATED_SYNC_PLAN.md](./AUTOMATED_SYNC_PLAN.md), [PLAY_STATS_MR_PLAN.md](./PLAY_STATS_MR_PLAN.md), [GAME_HISTORY_PLAN.md](./GAME_HISTORY_PLAN.md)
 
 > **Target Profile**: CFN `1155748759` · Primary Character: `ryu` (`character_id: 1`)
@@ -167,7 +167,7 @@ Compliance with [`AGENTS.md`](../AGENTS.md):
 
 | PR | Scope | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| PR A | Shared + Worker | `feat(shared,worker): add daily performance engine and epoch-bounded date filtering` | ⬜ Not Started | — | Pure TS `computeDailyPerformance()` + DST-safe local day helpers in `@sf6-stats/shared`, plus validated `fromTs`/`toTs` query params in `packages/worker`. |
+| PR A | Shared + Worker | `feat(shared,worker): add daily performance engine and epoch-bounded date filtering` | ✅ Done | pr-a-daily-performance-engine | Pure TS `computeDailyPerformance()` + DST-safe local day helpers in `@sf6-stats/shared`, plus validated `fromTs`/`toTs` query params in `packages/worker`. |
 | PR B | Web | `feat(web): add Daily Performance chart, breakdown table, and Today KPI card` | ⬜ Not Started | — | Registers `BarChart` in `EChart`, adds `DailyPerformance` view (`Net MR` / `Performance Rating` / `Elo Edge` chart + sortable daily table), and adds Today/Latest Day card to `KpiStrip`. |
 | PR C | Web | `feat(web): wire local-day drill-down and local-timezone FilterBar bounds` | ⬜ Not Started | — | Adds `?day=YYYY-MM-DD` URL sync, click-to-pin day filtering in `GameHistory` with pinned-day banner, and local `fromTs`/`toTs` conversion for `FilterBar` date inputs. |
 

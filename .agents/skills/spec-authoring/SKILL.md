@@ -26,3 +26,5 @@ Author clear, implementation-ready specifications under `spec/` that give AI age
    Add a row for the new spec in [spec/README.md](../../../spec/README.md) under `## Spec Registry` and update the `> **Spec Registry**:` banner counts (and link major feature specs in root [README.md](../../../README.md)).
 5. **Validate**:
    Run `./.agents/skills/spec-status/scripts/check-spec-status.sh` and confirm 0 validation errors.
+6. **Commit, Push & Open PR**:
+   Once validation passes on the spec worktree, proceed directly through [git-pr-workflow](../git-pr-workflow/SKILL.md) to commit, push, and open the PR without pausing to ask (unless the user explicitly opts out).

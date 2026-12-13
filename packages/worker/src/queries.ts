@@ -49,6 +49,22 @@ function parseDateBoundToSec(raw: string, endOfDay: boolean, paramName: string):
   return Math.floor(ms / 1000);
 }
 
+function parseEpochBound(raw: string, paramName: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new QueryParamError(
+      `Query parameter '${paramName}' must be a non-negative integer Unix epoch timestamp (seconds)`,
+    );
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new QueryParamError(
+      `Query parameter '${paramName}' must be a non-negative safe integer Unix epoch timestamp (seconds)`,
+    );
+  }
+  return parsed;
+}
+
 function escapeSqlLikePattern(raw: string): string {
   return raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
@@ -96,15 +112,33 @@ function parseCommonFilters(url: URL, config: WorkerConfig): ParsedCommonFilters
     oppControlType = normalized;
   }
 
-  const rawFrom = url.searchParams.get("from");
+  const rawFrom = url.searchParams.get("from")?.trim() ?? "";
+  const rawFromTs = url.searchParams.get("fromTs")?.trim() ?? "";
+  if (rawFrom.length > 0 && rawFromTs.length > 0) {
+    throw new QueryParamError("Query parameters 'from' and 'fromTs' cannot be combined");
+  }
   const fromSec =
-    rawFrom !== null && rawFrom.trim().length > 0
-      ? parseDateBoundToSec(rawFrom, false, "from")
-      : null;
+    rawFromTs.length > 0
+      ? parseEpochBound(rawFromTs, "fromTs")
+      : rawFrom.length > 0
+        ? parseDateBoundToSec(rawFrom, false, "from")
+        : null;
 
-  const rawTo = url.searchParams.get("to");
+  const rawTo = url.searchParams.get("to")?.trim() ?? "";
+  const rawToTs = url.searchParams.get("toTs")?.trim() ?? "";
+  if (rawTo.length > 0 && rawToTs.length > 0) {
+    throw new QueryParamError("Query parameters 'to' and 'toTs' cannot be combined");
+  }
   const toSec =
-    rawTo !== null && rawTo.trim().length > 0 ? parseDateBoundToSec(rawTo, true, "to") : null;
+    rawToTs.length > 0
+      ? parseEpochBound(rawToTs, "toTs")
+      : rawTo.length > 0
+        ? parseDateBoundToSec(rawTo, true, "to")
+        : null;
+
+  if (fromSec !== null && toSec !== null && fromSec > toSec) {
+    throw new QueryParamError("Date range lower bound cannot exceed upper bound");
+  }
 
   return {
     charId,

@@ -9,7 +9,8 @@
     "./constants": "./src/constants.ts",
     "./elo": "./src/elo.ts",
     "./ratings": "./src/ratings.ts",
-    "./normalize": "./src/normalize.ts"
+    "./normalize": "./src/normalize.ts",
+    "./daily": "./src/daily.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

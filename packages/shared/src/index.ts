@@ -7,3 +7,4 @@ export * from "./schemas";
 export * from "./elo";
 export * from "./ratings";
 export * from "./normalize";
+export * from "./daily";
