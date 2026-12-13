@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { MATCH_RESULT } from "@sf6-stats/shared";
+import { MATCH_RESULT, type DailyPerformanceRow } from "@sf6-stats/shared";
+import { formatSignedDecimal, formatWeekdayLocalDate } from "../analytics/dailyPerformanceView";
 import { computePaginationMeta } from "../analytics/gameHistoryView";
 import {
   formatCharacterName,
@@ -29,6 +30,10 @@ export interface GameHistoryProps {
   loading: boolean;
   initialLoaded: boolean;
   hasError?: boolean;
+  pinnedDayRow?: DailyPerformanceRow | null;
+  pinnedDayTimeZone?: string;
+  pinnedDayOutsideRange?: boolean;
+  scrollSignal?: number;
   onSearchInputChange: (next: string) => void;
   onResultFilterChange: (next: GameHistoryResultFilter) => void;
   onRecurringOnlyChange: (next: boolean) => void;
@@ -37,6 +42,7 @@ export interface GameHistoryProps {
   onPageChange: (nextPage: number) => void;
   onSelectRival: (cfnId: number) => void;
   onClearRival: () => void;
+  onClearDay: () => void;
   onResetAll: () => void;
 }
 
@@ -153,6 +159,20 @@ function formatResultBadge(result: GameHistoryRow["result"]): {
   return { label: "DRAW", className: "result-pill result-draw" };
 }
 
+function scrollPanelIntoView(el: HTMLElement | null): void {
+  if (!el) {
+    return;
+  }
+  const prefersReducedMotion =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({
+    behavior: prefersReducedMotion ? "auto" : "smooth",
+    block: "start",
+  });
+}
+
 export function GameHistory({
   summary,
   rows,
@@ -162,6 +182,10 @@ export function GameHistory({
   loading,
   initialLoaded,
   hasError = false,
+  pinnedDayRow = null,
+  pinnedDayTimeZone,
+  pinnedDayOutsideRange = false,
+  scrollSignal = 0,
   onSearchInputChange,
   onResultFilterChange,
   onRecurringOnlyChange,
@@ -170,6 +194,7 @@ export function GameHistory({
   onPageChange,
   onSelectRival,
   onClearRival,
+  onClearDay,
   onResetAll,
 }: GameHistoryProps) {
   const [statusMessage, setStatusMessage] = useState("");
@@ -190,6 +215,12 @@ export function GameHistory({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (scrollSignal > 0) {
+      scrollPanelIntoView(panelRef.current);
+    }
+  }, [scrollSignal]);
 
   const totalMatches = serverPagination?.totalMatches ?? summary?.totalMatches ?? rows.length;
   const activePage = serverPagination?.page ?? options.page;
@@ -219,14 +250,7 @@ export function GameHistory({
     }
     onPageChange(nextPage);
     setStatusMessage(`Showing page ${nextPage} of ${pagination.totalPages}`);
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    panelRef.current?.scrollIntoView({
-      behavior: prefersReducedMotion ? "auto" : "smooth",
-      block: "start",
-    });
+    scrollPanelIntoView(panelRef.current);
   };
 
   const handleCopyReplay = async (replayId: string) => {
@@ -254,6 +278,41 @@ export function GameHistory({
 
   const pinnedRival = summary?.pinnedRival ?? null;
   const isInitialLoading = !initialLoaded && rows.length === 0 && !hasError;
+  const hasSecondaryHistoryFilters =
+    options.rivalCfnId !== null ||
+    options.resultFilter !== "all" ||
+    options.recurringOnly ||
+    options.searchQuery.trim().length > 0;
+
+  let pinnedDayNetText: string | null = null;
+  let pinnedDayNetTone = "tone-muted";
+  if (pinnedDayRow) {
+    if (pinnedDayRow.mrMatches > 0) {
+      if (pinnedDayRow.netMr !== null) {
+        pinnedDayNetText = `${formatSigned(pinnedDayRow.netMr)} MR`;
+        pinnedDayNetTone =
+          pinnedDayRow.netMr > 0
+            ? "tone-win"
+            : pinnedDayRow.netMr < 0
+              ? "tone-loss"
+              : "tone-muted";
+      } else {
+        pinnedDayNetText = "Pending";
+      }
+    } else if (pinnedDayRow.lpMatches > 0) {
+      if (pinnedDayRow.netLp !== null) {
+        pinnedDayNetText = `${formatSigned(pinnedDayRow.netLp)} LP`;
+        pinnedDayNetTone =
+          pinnedDayRow.netLp > 0
+            ? "tone-win"
+            : pinnedDayRow.netLp < 0
+              ? "tone-loss"
+              : "tone-muted";
+      } else {
+        pinnedDayNetText = "Pending";
+      }
+    }
+  }
 
   return (
     <section ref={panelRef} aria-label="Game History" className="panel">
@@ -345,6 +404,74 @@ export function GameHistory({
           </div>
         </div>
       </div>
+
+      {options.selectedDay !== null && (
+        <div className="day-banner">
+          <div className="rival-banner-identity">
+            <div className="rival-banner-title">
+              <strong>{formatWeekdayLocalDate(options.selectedDay)}</strong>
+              <span className="cfn-sub tabular-nums">{options.selectedDay}</span>
+              {pinnedDayTimeZone && <span className="daily-badge">{pinnedDayTimeZone}</span>}
+              {pinnedDayOutsideRange && (
+                <span className="daily-badge daily-badge-warn">Outside FilterBar date range</span>
+              )}
+            </div>
+            {(pinnedDayRow || summary) && (
+              <div className="rival-banner-stats tabular-nums">
+                {pinnedDayRow && (
+                  <span>
+                    Day total:{" "}
+                    <strong>
+                      {pinnedDayRow.wins}W–{pinnedDayRow.losses}L
+                      {pinnedDayRow.draws > 0 ? `–${pinnedDayRow.draws}D` : ""}
+                    </strong>{" "}
+                    ({formatPct(pinnedDayRow.winRatePct)})
+                    {pinnedDayNetText !== null && (
+                      <>
+                        {" · "}
+                        <span className={pinnedDayNetTone}>{pinnedDayNetText}</span>
+                      </>
+                    )}
+                    {pinnedDayRow.eloEdgePct !== null && (
+                      <> · Edge {formatSignedDecimal(pinnedDayRow.eloEdgePct, "%")}</>
+                    )}
+                    {pinnedDayRow.performanceRating !== null && (
+                      <>
+                        {" "}
+                        · {pinnedDayRow.performanceRating} PR
+                        {pinnedDayRow.isLowSample ? " (n<5)" : ""}
+                      </>
+                    )}
+                  </span>
+                )}
+                {summary && (hasSecondaryHistoryFilters || !pinnedDayRow) && (
+                  <span>
+                    Showing{" "}
+                    <strong>
+                      {summary.totalMatches.toLocaleString()} match
+                      {summary.totalMatches === 1 ? "" : "es"}
+                    </strong>{" "}
+                    ({summary.wins}W–{summary.losses}L
+                    {summary.draws > 0 ? `–${summary.draws}D` : ""} ·{" "}
+                    {formatSigned(summary.netMr)} MR)
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => {
+              onClearDay();
+              setStatusMessage("Cleared day filter");
+            }}
+          >
+            Clear day
+          </button>
+        </div>
+      )}
 
       {options.rivalCfnId !== null && (
         <div className="rival-banner" role="region" aria-label="Pinned Rival Context">

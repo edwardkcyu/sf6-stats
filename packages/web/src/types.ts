@@ -140,6 +140,7 @@ export interface GameHistoryFilterOptions {
   resultFilter: GameHistoryResultFilter;
   rivalCfnId: number | null;
   recurringOnly: boolean;
+  selectedDay: string | null;
 }
 
 /** Query options for paginated Game History table rows. */

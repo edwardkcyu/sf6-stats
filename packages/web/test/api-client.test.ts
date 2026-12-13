@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { localDayEpochBounds } from "@sf6-stats/shared";
 import {
   ApiRequestError,
   buildHistoryUrl,
@@ -6,6 +7,7 @@ import {
   fetchHealth,
   fetchHistory,
   fetchTrajectory,
+  resolveEpochDateBounds,
   type ApiFilterQuery,
 } from "../src/api/client";
 import {
@@ -36,6 +38,7 @@ const BASE_HISTORY_QUERY: GameHistoryQueryOptions = {
   resultFilter: "all",
   rivalCfnId: null,
   recurringOnly: false,
+  selectedDay: null,
   sortKey: "playedAt",
   sortDirection: "descending",
   page: 1,
@@ -43,27 +46,38 @@ const BASE_HISTORY_QUERY: GameHistoryQueryOptions = {
 };
 
 describe("Worker API client URL builders", () => {
-  test("buildTrajectoryUrl omits phase when null and includes explicit filters", () => {
+  test("buildTrajectoryUrl omits phase when null and converts FilterBar dates to local fromTs/toTs", () => {
     expect(buildTrajectoryUrl(BASE_FILTERS, "")).toBe("/api/trajectory?char=ryu");
 
+    const fromExpected = localDayEpochBounds("2026-12-01", "Pacific/Auckland").fromTs;
+    const toExpected = localDayEpochBounds("2026-12-10", "Pacific/Auckland").toTs;
+    const aucklandUrl = buildTrajectoryUrl(
+      {
+        charId: "all",
+        phaseId: 14,
+        patchVersion: "4.02",
+        oppControlType: "modern",
+        dateFrom: "2026-12-01",
+        dateTo: "2026-12-10",
+      },
+      "https://sf6-stats.example.workers.dev/",
+      "Pacific/Auckland",
+    );
+    expect(aucklandUrl).toBe(
+      `https://sf6-stats.example.workers.dev/api/trajectory?char=all&phase=14&patch=4.02&control=modern&fromTs=${fromExpected}&toTs=${toExpected}`,
+    );
+
+    const localFrom = localDayEpochBounds("2026-12-01").fromTs;
+    const localTo = localDayEpochBounds("2026-12-10").toTs;
     expect(
       buildTrajectoryUrl(
-        {
-          charId: "all",
-          phaseId: 14,
-          patchVersion: "4.02",
-          oppControlType: "modern",
-          dateFrom: "2026-12-01",
-          dateTo: "2026-12-10",
-        },
-        "https://sf6-stats.example.workers.dev/",
+        { ...BASE_FILTERS, dateFrom: "2026-12-01", dateTo: "2026-12-10" },
+        "",
       ),
-    ).toBe(
-      "https://sf6-stats.example.workers.dev/api/trajectory?char=all&phase=14&patch=4.02&control=modern&from=2026-12-01&to=2026-12-10",
-    );
+    ).toBe(`/api/trajectory?char=ryu&fromTs=${localFrom}&toTs=${localTo}`);
   });
 
-  test("buildHistoryUrl serializes search, rival, recurring, sort, and pagination", () => {
+  test("buildHistoryUrl serializes search, rival, recurring, selectedDay, sort, and pagination", () => {
     expect(buildHistoryUrl(BASE_FILTERS, BASE_HISTORY_QUERY, "")).toBe(
       "/api/history?char=ryu&sort=playedAt&dir=descending&page=1&pageSize=25",
     );
@@ -76,6 +90,7 @@ describe("Worker API client URL builders", () => {
           resultFilter: "win",
           rivalCfnId: 987654,
           recurringOnly: true,
+          selectedDay: null,
           sortKey: "mrDelta",
           sortDirection: "ascending",
           page: 3,
@@ -86,6 +101,56 @@ describe("Worker API client URL builders", () => {
     ).toBe(
       "/api/history?char=ryu&phase=all&result=win&rival=987654&recurring=true&q=Daigo&sort=mrDelta&dir=ascending&page=3&pageSize=50",
     );
+  });
+
+  test("resolveEpochDateBounds and buildHistoryUrl handle selectedDay, DST bounds, and FilterBar intersections", () => {
+    // DST fall-back (25h day in Pacific/Auckland: 2026-04-05)
+    const dstFallBack = localDayEpochBounds("2026-04-05", "Pacific/Auckland");
+    expect(dstFallBack.toTs - dstFallBack.fromTs + 1).toBe(25 * 3600);
+    expect(resolveEpochDateBounds("", "", "2026-04-05", "Pacific/Auckland")).toEqual({
+      fromTs: dstFallBack.fromTs,
+      toTs: dstFallBack.toTs,
+      isEmptyIntersection: false,
+    });
+
+    // DST spring-forward (23h day in Pacific/Auckland: 2026-09-27)
+    const dstSpringForward = localDayEpochBounds("2026-09-27", "Pacific/Auckland");
+    expect(dstSpringForward.toTs - dstSpringForward.fromTs + 1).toBe(23 * 3600);
+
+    // Pinned day inside FilterBar range intersects to the exact pinned day bounds
+    const insideBounds = localDayEpochBounds("2026-12-05", "Pacific/Auckland");
+    const insideUrl = buildHistoryUrl(
+      { ...BASE_FILTERS, dateFrom: "2026-12-01", dateTo: "2026-12-10" },
+      { ...BASE_HISTORY_QUERY, selectedDay: "2026-12-05" },
+      "",
+      "Pacific/Auckland",
+    );
+    expect(insideUrl).toContain(`fromTs=${insideBounds.fromTs}&toTs=${insideBounds.toTs}`);
+    expect(insideUrl).not.toContain("from=");
+    expect(insideUrl).not.toContain("to=");
+
+    // Pinned day outside FilterBar range returns empty intersection (fromTs=0&toTs=0) without HTTP 400
+    expect(
+      resolveEpochDateBounds("2026-12-01", "2026-12-10", "2026-12-13", "Pacific/Auckland"),
+    ).toEqual({
+      fromTs: 0,
+      toTs: 0,
+      isEmptyIntersection: true,
+    });
+    const outsideUrl = buildHistoryUrl(
+      { ...BASE_FILTERS, dateFrom: "2026-12-01", dateTo: "2026-12-10" },
+      { ...BASE_HISTORY_QUERY, selectedDay: "2026-12-13" },
+      "",
+      "Pacific/Auckland",
+    );
+    expect(outsideUrl).toContain("fromTs=0&toTs=0");
+
+    // Malformed dates are safely ignored without throwing
+    expect(resolveEpochDateBounds("2026-02-29", "not-a-date", "2026-99-99", "Pacific/Auckland")).toEqual({
+      fromTs: null,
+      toTs: null,
+      isEmptyIntersection: false,
+    });
   });
 });
 

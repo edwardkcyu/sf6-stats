@@ -53,6 +53,7 @@ interface HistoryQueryUiState {
   resultFilter: GameHistoryResultFilter;
   rivalCfnId: number | null;
   recurringOnly: boolean;
+  selectedDay: string | null;
   sortKey: GameHistorySortKey;
   sortDirection: SortDirection;
   page: number;
@@ -60,7 +61,7 @@ interface HistoryQueryUiState {
 }
 
 function syncBrowserUrl(
-  nextRivalCfnId: number | null,
+  nextState: DashboardUrlState,
   mode: "push" | "replace" = "push",
 ): void {
   if (typeof window === "undefined") {
@@ -70,7 +71,7 @@ function syncBrowserUrl(
     window.location.pathname,
     window.location.search,
     window.location.hash,
-    { rivalCfnId: nextRivalCfnId },
+    nextState,
   );
   const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (nextUrl === currentUrl) {
@@ -110,10 +111,12 @@ export function App() {
 
   const [historySearchInput, setHistorySearchInput] = useState("");
   const [debouncedHistorySearch, setDebouncedHistorySearch] = useState("");
+  const [historyScrollNonce, setHistoryScrollNonce] = useState(0);
   const [historyOptions, setHistoryOptions] = useState<HistoryQueryUiState>({
     resultFilter: "all",
     rivalCfnId: initialUrlRef.current.rivalCfnId,
     recurringOnly: false,
+    selectedDay: initialUrlRef.current.selectedDay,
     sortKey: "playedAt",
     sortDirection: "descending",
     page: 1,
@@ -127,9 +130,14 @@ export function App() {
     const handlePopState = () => {
       const next = parseDashboardUrlState(window.location.search);
       setHistoryOptions((prev) =>
-        prev.rivalCfnId === next.rivalCfnId
+        prev.rivalCfnId === next.rivalCfnId && prev.selectedDay === next.selectedDay
           ? prev
-          : { ...prev, rivalCfnId: next.rivalCfnId, page: 1 },
+          : {
+              ...prev,
+              rivalCfnId: next.rivalCfnId,
+              selectedDay: next.selectedDay,
+              page: 1,
+            },
       );
     };
     window.addEventListener("popstate", handlePopState);
@@ -207,12 +215,14 @@ export function App() {
       resultFilter: historyOptions.resultFilter,
       rivalCfnId: historyOptions.rivalCfnId,
       recurringOnly: historyOptions.recurringOnly,
+      selectedDay: historyOptions.selectedDay,
     }),
     [
       debouncedHistorySearch,
       historyOptions.resultFilter,
       historyOptions.rivalCfnId,
       historyOptions.recurringOnly,
+      historyOptions.selectedDay,
     ],
   );
 
@@ -305,7 +315,7 @@ export function App() {
       rivalCfnId: cfnId,
       page: 1,
     }));
-    syncBrowserUrl(cfnId, "push");
+    syncBrowserUrl({ rivalCfnId: cfnId, selectedDay: historyOptions.selectedDay }, "push");
   };
 
   const handleClearRival = () => {
@@ -314,7 +324,38 @@ export function App() {
       rivalCfnId: null,
       page: 1,
     }));
-    syncBrowserUrl(null, "push");
+    syncBrowserUrl({ rivalCfnId: null, selectedDay: historyOptions.selectedDay }, "push");
+  };
+
+  const handleToggleDay = (date: string) => {
+    const nextDay = historyOptions.selectedDay === date ? null : date;
+    setHistoryOptions((prev) => ({
+      ...prev,
+      selectedDay: nextDay,
+      page: 1,
+    }));
+    syncBrowserUrl({ rivalCfnId: historyOptions.rivalCfnId, selectedDay: nextDay }, "push");
+  };
+
+  const handlePinDayAndScroll = (date: string) => {
+    if (historyOptions.selectedDay !== date) {
+      setHistoryOptions((prev) => ({
+        ...prev,
+        selectedDay: date,
+        page: 1,
+      }));
+      syncBrowserUrl({ rivalCfnId: historyOptions.rivalCfnId, selectedDay: date }, "push");
+    }
+    setHistoryScrollNonce((n) => n + 1);
+  };
+
+  const handleClearDay = () => {
+    setHistoryOptions((prev) => ({
+      ...prev,
+      selectedDay: null,
+      page: 1,
+    }));
+    syncBrowserUrl({ rivalCfnId: historyOptions.rivalCfnId, selectedDay: null }, "push");
   };
 
   const handleResetHistoryAndFilters = () => {
@@ -325,6 +366,7 @@ export function App() {
       resultFilter: "all",
       rivalCfnId: null,
       recurringOnly: false,
+      selectedDay: null,
       page: 1,
     }));
     setFilterQuery({
@@ -332,7 +374,7 @@ export function App() {
       charId: "",
       phaseId: null,
     });
-    syncBrowserUrl(null, "push");
+    syncBrowserUrl({ rivalCfnId: null, selectedDay: null }, "push");
   };
 
   const apiError = healthError ?? trajectoryError ?? historyError;
@@ -353,6 +395,19 @@ export function App() {
         trajectoryData?.lpPoints ?? [],
       ),
     [trajectoryData?.points, trajectoryData?.lpPoints],
+  );
+
+  const pinnedDayRow = useMemo(() => {
+    if (historyOptions.selectedDay === null) {
+      return null;
+    }
+    return dailyData.days.find((d) => d.date === historyOptions.selectedDay) ?? null;
+  }, [dailyData.days, historyOptions.selectedDay]);
+
+  const pinnedDayOutsideRange = Boolean(
+    historyOptions.selectedDay !== null &&
+      ((filterQuery.dateFrom && historyOptions.selectedDay < filterQuery.dateFrom) ||
+        (filterQuery.dateTo && historyOptions.selectedDay > filterQuery.dateTo)),
   );
 
   const trajectoryLoaded = trajectoryData !== null;
@@ -392,6 +447,8 @@ export function App() {
           latestProfileMr={unlinkedProfileMr}
           latestDay={dailyData.latestDay}
           latestDayIsToday={dailyData.latestDayIsToday}
+          selectedDay={historyOptions.selectedDay}
+          onSelectDay={handlePinDayAndScroll}
         />
 
         <MrTrajectory
@@ -405,6 +462,8 @@ export function App() {
           data={dailyData}
           loading={trajectoryLoading}
           initialLoaded={trajectoryLoaded}
+          selectedDay={historyOptions.selectedDay}
+          onSelectDay={handleToggleDay}
         />
 
         <GameHistory
@@ -416,6 +475,10 @@ export function App() {
           loading={historyLoading}
           initialLoaded={historyLoaded}
           hasError={historyError !== null}
+          pinnedDayRow={pinnedDayRow}
+          pinnedDayTimeZone={dailyData.timeZone}
+          pinnedDayOutsideRange={pinnedDayOutsideRange}
+          scrollSignal={historyScrollNonce}
           onSearchInputChange={setHistorySearchInput}
           onResultFilterChange={(resultFilter) =>
             setHistoryOptions((prev) => ({ ...prev, resultFilter, page: 1 }))
@@ -432,6 +495,7 @@ export function App() {
           onPageChange={(page) => setHistoryOptions((prev) => ({ ...prev, page }))}
           onSelectRival={handleSelectRival}
           onClearRival={handleClearRival}
+          onClearDay={handleClearDay}
           onResetAll={handleResetHistoryAndFilters}
         />
       </main>

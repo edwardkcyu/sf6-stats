@@ -1,3 +1,4 @@
+import { localDayEpochBounds } from "@sf6-stats/shared";
 import type {
   DashboardFilters,
   GameHistoryQueryOptions,
@@ -15,6 +16,75 @@ export interface ApiRequestOptions {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   baseUrl?: string;
+  timeZone?: string;
+}
+
+export interface ResolvedEpochBounds {
+  fromTs: number | null;
+  toTs: number | null;
+  isEmptyIntersection: boolean;
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function tryLocalDayBounds(
+  rawDate: string | null | undefined,
+  timeZone?: string,
+): { fromTs: number; toTs: number } | null {
+  if (!rawDate) {
+    return null;
+  }
+  const trimmed = rawDate.trim();
+  if (!ISO_DATE_RE.test(trimmed)) {
+    return null;
+  }
+  try {
+    const bounds = localDayEpochBounds(trimmed, timeZone);
+    return {
+      fromTs: Math.max(0, bounds.fromTs),
+      toTs: Math.max(0, bounds.toTs),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Converts local `FilterBar` dates (`dateFrom`, `dateTo`) and an optional pinned local day
+ * (`selectedDay`) into non-negative Unix epoch second bounds `[fromTs, toTs]`, intersecting
+ * gracefully when both are active.
+ */
+export function resolveEpochDateBounds(
+  dateFrom: string,
+  dateTo: string,
+  selectedDay?: string | null,
+  timeZone?: string,
+): ResolvedEpochBounds {
+  const fromBounds = tryLocalDayBounds(dateFrom, timeZone);
+  const toBounds = tryLocalDayBounds(dateTo, timeZone);
+  const dayBounds = tryLocalDayBounds(selectedDay, timeZone);
+
+  let fromTs: number | null = fromBounds ? fromBounds.fromTs : null;
+  let toTs: number | null = toBounds ? toBounds.toTs : null;
+
+  if (dayBounds) {
+    fromTs = fromTs !== null ? Math.max(fromTs, dayBounds.fromTs) : dayBounds.fromTs;
+    toTs = toTs !== null ? Math.min(toTs, dayBounds.toTs) : dayBounds.toTs;
+  }
+
+  if (fromTs !== null && toTs !== null && fromTs > toTs) {
+    return {
+      fromTs: 0,
+      toTs: 0,
+      isEmptyIntersection: true,
+    };
+  }
+
+  return {
+    fromTs,
+    toTs,
+    isEmptyIntersection: false,
+  };
 }
 
 /** Error thrown when a Worker `/api/*` request fails with a non-2xx HTTP status. */
@@ -37,7 +107,12 @@ export function resolveApiBaseUrl(override?: string): string {
   return raw.trim().replace(/\/+$/, "");
 }
 
-function appendCommonFilterParams(params: URLSearchParams, filters: ApiFilterQuery): void {
+function appendCommonFilterParams(
+  params: URLSearchParams,
+  filters: ApiFilterQuery,
+  selectedDay: string | null = null,
+  timeZone?: string,
+): void {
   if (filters.charId.trim().length > 0) {
     params.set("char", filters.charId.trim());
   }
@@ -50,18 +125,28 @@ function appendCommonFilterParams(params: URLSearchParams, filters: ApiFilterQue
   if (filters.oppControlType !== "all") {
     params.set("control", filters.oppControlType);
   }
-  if (filters.dateFrom.trim().length > 0) {
-    params.set("from", filters.dateFrom.trim());
+  const { fromTs, toTs } = resolveEpochDateBounds(
+    filters.dateFrom,
+    filters.dateTo,
+    selectedDay,
+    timeZone,
+  );
+  if (fromTs !== null) {
+    params.set("fromTs", String(fromTs));
   }
-  if (filters.dateTo.trim().length > 0) {
-    params.set("to", filters.dateTo.trim());
+  if (toTs !== null) {
+    params.set("toTs", String(toTs));
   }
 }
 
 /** Builds the `GET /api/trajectory` URL with common dashboard filters. */
-export function buildTrajectoryUrl(filters: ApiFilterQuery, baseUrl?: string): string {
+export function buildTrajectoryUrl(
+  filters: ApiFilterQuery,
+  baseUrl?: string,
+  timeZone?: string,
+): string {
   const params = new URLSearchParams();
-  appendCommonFilterParams(params, filters);
+  appendCommonFilterParams(params, filters, null, timeZone);
   const qs = params.toString();
   const base = resolveApiBaseUrl(baseUrl);
   return `${base}/api/trajectory${qs.length > 0 ? `?${qs}` : ""}`;
@@ -72,9 +157,10 @@ export function buildHistoryUrl(
   filters: ApiFilterQuery,
   options: GameHistoryQueryOptions,
   baseUrl?: string,
+  timeZone?: string,
 ): string {
   const params = new URLSearchParams();
-  appendCommonFilterParams(params, filters);
+  appendCommonFilterParams(params, filters, options.selectedDay, timeZone);
 
   if (options.resultFilter !== "all") {
     params.set("result", options.resultFilter);
@@ -137,7 +223,10 @@ export function fetchTrajectory(
   filters: ApiFilterQuery,
   options: ApiRequestOptions = {},
 ): Promise<TrajectoryResponse> {
-  return fetchJson<TrajectoryResponse>(buildTrajectoryUrl(filters, options.baseUrl), options);
+  return fetchJson<TrajectoryResponse>(
+    buildTrajectoryUrl(filters, options.baseUrl, options.timeZone),
+    options,
+  );
 }
 
 /** Fetches paginated match history and rival summary from `GET /api/history`. */
@@ -146,5 +235,8 @@ export function fetchHistory(
   query: GameHistoryQueryOptions,
   options: ApiRequestOptions = {},
 ): Promise<HistoryResponse> {
-  return fetchJson<HistoryResponse>(buildHistoryUrl(filters, query, options.baseUrl), options);
+  return fetchJson<HistoryResponse>(
+    buildHistoryUrl(filters, query, options.baseUrl, options.timeZone),
+    options,
+  );
 }
