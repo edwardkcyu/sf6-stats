@@ -1,5 +1,6 @@
 import { useId } from "react";
-import { formatCharacterName, formatUnixDate } from "../analytics/math";
+import { formatLocalDateKey } from "@sf6-stats/shared";
+import { formatCharacterName } from "../analytics/math";
 import type { DashboardFilters, FilterOptions } from "../types";
 
 export interface FilterBarProps {
@@ -25,8 +26,8 @@ export function FilterBar({
   const dateFromInput = useId();
   const dateToInput = useId();
 
-  const minDate = options.minPlayedAt !== null ? formatUnixDate(options.minPlayedAt) : undefined;
-  const maxDate = options.maxPlayedAt !== null ? formatUnixDate(options.maxPlayedAt) : undefined;
+  const minDate = options.minPlayedAt !== null ? formatLocalDateKey(options.minPlayedAt) : undefined;
+  const maxDate = options.maxPlayedAt !== null ? formatLocalDateKey(options.maxPlayedAt) : undefined;
 
   const isDirty =
     filters.charId !== defaultFilters.charId ||

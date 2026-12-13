@@ -359,6 +359,10 @@ body {
   gap: 0.25rem;
 }
 
+.kpi-card-active {
+  border-color: var(--accent);
+}
+
 .kpi-label {
   font-size: 0.75rem;
   font-weight: 600;
@@ -645,7 +649,8 @@ input:disabled {
   gap: 0.65rem;
 }
 
-.rival-banner {
+.rival-banner,
+.day-banner {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -724,6 +729,11 @@ input:disabled {
 .daily-badge-today {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.daily-badge-warn {
+  border-color: var(--loss);
+  color: var(--loss);
 }
 
 .daily-row-selected td,

@@ -9,6 +9,7 @@ export interface KpiStripProps {
   latestProfileMr?: LatestProfileRating | null;
   latestDay?: DailyPerformanceRow | null;
   latestDayIsToday?: boolean;
+  selectedDay?: string | null;
   onSelectDay?: (date: string) => void;
 }
 
@@ -18,6 +19,7 @@ export function KpiStrip({
   latestProfileMr = null,
   latestDay = null,
   latestDayIsToday = false,
+  selectedDay = null,
   onSelectDay,
 }: KpiStripProps) {
   const milestone = getNextMilestone(kpis?.currentMr ?? null);
@@ -162,7 +164,9 @@ export function KpiStrip({
         </div>
       </article>
 
-      <article className="kpi-card">
+      <article
+        className={`kpi-card${latestDay && selectedDay === latestDay.date ? " kpi-card-active" : ""}`}
+      >
         <div className="kpi-label">{latestDayLabel}</div>
         <div className={`kpi-value tabular-nums ${latestDayTone}`}>
           {latestDay && onSelectDay ? (
@@ -170,6 +174,7 @@ export function KpiStrip({
               type="button"
               className="kpi-day-btn"
               onClick={() => onSelectDay(latestDay.date)}
+              aria-label={`${latestDayValue} — view ${latestDayLabel} matches in Game History`}
               title={`Filter Match History to ${latestDay.date}`}
             >
               {latestDayValue}

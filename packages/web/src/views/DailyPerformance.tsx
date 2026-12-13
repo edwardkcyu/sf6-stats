@@ -330,11 +330,17 @@ export function DailyPerformance({
           symbolSize: 7,
           lineStyle: { width: 2.5, color: "#3b82f6" },
           itemStyle: { color: "#3b82f6" },
-          data: days.map((d) => ({
-            value: d.performanceRating,
-            symbol: d.isLowSample ? "emptyCircle" : "circle",
-            symbolSize: d.isLowSample ? 6 : 8,
-          })),
+          data: days.map((d) => {
+            const isSelected = selectedDay !== null && d.date === selectedDay;
+            return {
+              value: d.performanceRating,
+              symbol: d.isLowSample ? "emptyCircle" : "circle",
+              symbolSize: isSelected ? 10 : d.isLowSample ? 6 : 8,
+              ...(isSelected
+                ? { itemStyle: { color: "#f59e0b", borderColor: "#f59e0b", borderWidth: 2 } }
+                : {}),
+            };
+          }),
         },
         {
           name: "Avg Opp MR",
@@ -545,7 +551,15 @@ export function DailyPerformance({
                             <button
                               type="button"
                               className="rival-link-btn"
-                              onClick={() => onSelectDay(row.date)}
+                              aria-pressed={isSelected}
+                              onClick={() => {
+                                onSelectDay(row.date);
+                                setStatusMessage(
+                                  isSelected
+                                    ? `Cleared pinned day ${row.date}`
+                                    : `Pinned match history to ${row.date}`,
+                                );
+                              }}
                             >
                               {formatWeekdayLocalDate(row.date)}
                             </button>
