@@ -346,7 +346,7 @@ body {
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 0.875rem;
 }
 
@@ -390,6 +390,24 @@ body {
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--accent);
+}
+
+.kpi-day-btn {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+}
+
+.kpi-day-btn:hover {
+  text-decoration-color: currentColor;
 }
 
 .panel {
@@ -674,6 +692,48 @@ input:disabled {
 
 .history-table tbody th.opp-cell {
   border-inline-end: 1px solid var(--border);
+}
+
+.daily-table {
+  min-inline-size: 760px;
+}
+
+.daily-table thead th.daily-date-col {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 3;
+  background: var(--surface-alt);
+  border-inline-end: 1px solid var(--border);
+}
+
+.daily-table tbody th.daily-date-cell {
+  border-inline-end: 1px solid var(--border);
+}
+
+.daily-badge {
+  display: inline-block;
+  padding: 0.0625rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.daily-badge-today {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.daily-row-selected td,
+.daily-row-selected th.daily-date-cell {
+  background: var(--surface-alt);
+}
+
+.daily-table-footer {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .result-pill {
