@@ -107,12 +107,9 @@ export function computeRollingAverage(
   return out;
 }
 
-/** Resolves the primary net rating delta for a day (`netLp` when LP-only, else MR-first with LP fallback). */
+/** Resolves the primary net rating delta for a day (`netLp` when LP-only, else strictly `netMr`). */
 export function resolveDailyNetValue(row: DailyPerformanceRow, isLpOnly: boolean): number | null {
-  if (isLpOnly) {
-    return row.netLp;
-  }
-  return row.mrMatches > 0 ? row.netMr : row.netLp;
+  return isLpOnly ? row.netLp : row.netMr;
 }
 
 function getSortValue(

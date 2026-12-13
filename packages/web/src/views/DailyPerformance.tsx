@@ -364,9 +364,7 @@ export function DailyPerformance({
         ? sortDirection === "ascending"
           ? "descending"
           : "ascending"
-        : colKey === "date"
-          ? "descending"
-          : "descending";
+        : "descending";
     setSortKey(colKey);
     setSortDirection(nextDir);
     setStatusMessage(`Sorted daily breakdown by ${label}, ${nextDir}`);
@@ -504,7 +502,12 @@ export function DailyPerformance({
                 {visibleRows.map((row) => {
                   const isToday = row.date === todayDate;
                   const isSelected = selectedDay !== null && row.date === selectedDay;
-                  const netVal = resolveDailyNetValue(row, isLpOnly);
+                  const netVal =
+                    !isLpOnly && row.mrMatches > 0
+                      ? row.netMr
+                      : row.lpMatches > 0
+                        ? row.netLp
+                        : null;
                   const netTone =
                     netVal === null || netVal === 0
                       ? "tone-muted"

@@ -70,12 +70,12 @@ describe("dailyPerformanceView helpers", () => {
     ]);
   });
 
-  test("resolveDailyNetValue chooses LP for LP-only mode and MR-first otherwise", () => {
+  test("resolveDailyNetValue keeps LP out of MR mode and returns netLp only in LP-only mode", () => {
     const mrRow = makeRow({ netMr: 12, netLp: 100 });
     const lpRow = makeRow({ mrMatches: 0, lpMatches: 2, netMr: null, netLp: 150 });
     expect(resolveDailyNetValue(mrRow, false)).toBe(12);
     expect(resolveDailyNetValue(mrRow, true)).toBe(100);
-    expect(resolveDailyNetValue(lpRow, false)).toBe(150);
+    expect(resolveDailyNetValue(lpRow, false)).toBeNull();
     expect(resolveDailyNetValue(lpRow, true)).toBe(150);
   });
 
@@ -160,6 +160,18 @@ describe("dailyPerformanceView helpers", () => {
       "2026-12-08",
       "2026-12-10",
       "2026-12-09",
+    ]);
+
+    // Mixed MR+LP scope (isLpOnly=false): LP-only rows (netMr: null, netLp: 150) stay after MR rows
+    const mixedRows: DailyPerformanceRow[] = [
+      makeRow({ date: "2026-12-07", mrMatches: 0, lpMatches: 3, netMr: null, netLp: 150 }),
+      makeRow({ date: "2026-12-08", netMr: 24 }),
+      makeRow({ date: "2026-12-09", netMr: -8 }),
+    ];
+    expect(sortDailyRows(mixedRows, "netMr", "descending", false).map((r) => r.date)).toEqual([
+      "2026-12-08",
+      "2026-12-09",
+      "2026-12-07",
     ]);
   });
 });
