@@ -54,7 +54,7 @@ flowchart LR
   EdgeCache -->|"Cache MISS"| Worker["Worker GET Handler"]
   Worker -->|"Indexed MIN/MAX + match_char_stats + match_phase_stats + single-pass KPIs"| D1["Cloudflare D1"]
   D1 --> Worker
-  Worker -->|"200 + Cache-Tag: sf6-read, sf6-<ep> + CDN-Cache-Control: s-maxage=3600 + Vary: Origin"| EdgeCache
+  Worker -->|"200 + Cache-Tag: sf6-read, sf6-<ep> + CDN-Cache-Control: public, max-age=3600 + Vary: Origin"| EdgeCache
 
   Ext["Chrome Extension / Backfill"] -->|"POST /api/ingest (Bearer INGEST_TOKEN)"| Ingest["Worker Ingest Handler"]
   Ingest -->|"Atomic db.batch() + SQLite AFTER triggers update stats"| D1
@@ -159,8 +159,18 @@ flowchart LR
     everything?: boolean;
   }
 
+  export interface WorkerCachePurgeError {
+    code: number;
+    message: string;
+  }
+
+  export interface WorkerCachePurgeResult {
+    success: boolean;
+    errors: WorkerCachePurgeError[];
+  }
+
   export interface WorkerCacheLike {
-    purge(options: WorkerCachePurgeOptions): Promise<void>;
+    purge(options: WorkerCachePurgeOptions): Promise<WorkerCachePurgeResult>;
   }
   ```
   and add `cache?: WorkerCacheLike;` to `ExecutionContextLike`.
@@ -175,9 +185,12 @@ flowchart LR
 | `OPTIONS` & all `4xx`/`5xx` errors | `no-store` | *(none)* | *(none)* | *(CORS default)* |
 
 - **Purge on `POST /api/ingest`**:
-  - Only when `result.insertedCount > 0 || result.snapshotsInserted > 0`, call `await ctx?.cache?.purge({ tags: ["sf6-read"] })` inside a `try/catch` block.
+  - Only when `result.insertedCount > 0 || result.snapshotsInserted > 0`, call `const purgeResult = await ctx?.cache?.purge({ tags: ["sf6-read"] })` inside a `try/catch` block.
+  - Inspect `purgeResult.success`: treat `purgeResult.success === false` (such as Free-tier purge rate limits) as a failed purge — emit structured `warn` log `api.cache_purge_failed` with `errors: purgeResult.errors` and set `cachePurged: false` in the `api.ingest` `info` log. If `purge()` throws, also log `api.cache_purge_failed` and set `cachePurged: false` without failing the already-committed `200` ingest response.
   - Skip purging on duplicate/no-op ingests (e.g., hourly `chrome.alarms` heartbeats with 0 new rows) to conserve Free-tier purge rate limits.
-  - If `purge()` rejects, emit structured `warn` log `api.cache_purge_failed` without failing the already-committed `200` ingest response; include `cachePurged: boolean` in the `api.ingest` `info` log.
+  - **Backfill & direct SQL staleness**:
+    - For multi-chunk `backfill --mode http` runs, `POST /api/ingest` supports an optional `?purge=false` query param (or `backfill.ts` only purges on the final chunk) so bulk backfills consume at most 1 purge instead of hitting Free-tier purge rate limits per chunk; any failed purge falls back cleanly to the bounded 1-hour `CDN-Cache-Control` TTL.
+    - Direct SQL backfills (`backfill --mode sql` via `wrangler d1 execute`) bypass Worker execution and do **not** trigger `ctx.cache.purge()`; cached dashboard reads can remain stale for up to the 1-hour `CDN-Cache-Control` TTL unless followed by an HTTP ingest or Worker redeploy.
 
 ---
 
