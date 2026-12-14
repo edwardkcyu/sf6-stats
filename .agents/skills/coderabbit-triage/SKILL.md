@@ -18,7 +18,7 @@ Monitor GitHub Actions CI and CodeRabbit (`coderabbitai[bot]`) reviews, triage a
    - `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr checks <pr_number> --repo edwardkcyu/sf6-stats`
    - [fetch-coderabbit-reviews.sh](./scripts/fetch-coderabbit-reviews.sh) (`./.agents/skills/coderabbit-triage/scripts/fetch-coderabbit-reviews.sh <pr_number>`) — outputs check status, the latest review summary only, and unresolved GraphQL review threads.
    - Whenever `CodeRabbit` or CI is `QUEUED`, `IN_PROGRESS`, or `PENDING` on the latest HEAD commit, wait reactively using Antigravity's `schedule` one-shot timer (`DurationSeconds: 90`, never shell `sleep`, bounded retries up to ~10 minutes) until checks settle.
-   - If CodeRabbit pauses automatically (`auto_pause_after_reviewed_commits: 2`), treat it as advisory and do **not** manually resume it; stop once CI is green and hand off.
+   - If CodeRabbit pauses automatically (`auto_pause_after_reviewed_commits: 3`), treat it as advisory and do **not** manually resume it; stop once CI is green and hand off.
    - *(If CodeRabbit has not run on an existing PR yet, trigger it once via `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr comment <pr_number> --repo edwardkcyu/sf6-stats --body "@coderabbitai review"`.)*
 
 2. **Triage with Severity Gate & Fix-on-Fix Rule**:
@@ -33,12 +33,13 @@ Monitor GitHub Actions CI and CodeRabbit (`coderabbitai[bot]`) reviews, triage a
 3. **Batch, Verify, Push & Resolve**:
    - Batch all accepted fixes for the round into **one** commit after running `bun run typecheck && bun test`, `./.agents/skills/spec-status/scripts/check-spec-status.sh`, and `./.agents/skills/git-pr-workflow/scripts/check-public-safety.sh`, and push as `edwardkcyu`.
    - From the trusted `main` checkout, reply concisely on inline threads (or post one short triage summary comment) and resolve threads that were fixed or explicitly declined/accepted so 0 stale unresolved threads remain.
+   - **Learnings (`chat.auto_reply: false`)**: Keep normal one-off decline replies plain (without tagging CodeRabbit). Only tag `@coderabbitai` on a declined thread when a false positive reflects a *recurring* repo or SF6 domain convention worth persisting as a local Learning.
    - Do **not** re-run the blind subagent PR review ([pr-review](../pr-review/SKILL.md)) on every CodeRabbit fix push; run `pr-review` once when opening the PR and refresh it at most once at the end only if fixes materially changed runtime behavior or architecture.
 
 4. **2-Round Auto-Fix Budget & Human Handoff**:
    - **Hard cap**: Run **at most 2 autonomous fix pushes** per PR.
    - Stop and hand off to the user as soon as CI is green and any of these holds:
      1. Zero valid Critical/Major findings remain;
-     2. CodeRabbit auto-pauses after 2 reviewed commits; or
+     2. CodeRabbit auto-pauses after 3 reviewed commits; or
      3. Two autonomous fix pushes have been used.
    - **Stop before merging**: report the green check status, final HEAD commit SHA, and a brief table of any remaining deferred/declined items for the user to decide.

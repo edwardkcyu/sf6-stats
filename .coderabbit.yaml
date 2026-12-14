@@ -8,18 +8,32 @@ reviews:
   high_level_summary: true
   collapse_walkthrough: true
   poem: false
-  request_changes_workflow: false
+  in_progress_fortune: false
+  suggested_labels: false
+  suggested_reviewers: false
+  assess_linked_issues: false
+  related_issues: false
+  auto_approvals:
+    enabled: false
+  merge_risk_instructions: |
+    High risk: D1 SQL migrations (packages/worker/migrations/**), Worker /api/ingest auth or replay_id idempotency logic, SF6 mr_delta phase-boundary math, .github/workflows/**, and git-safety scripts under .agents/skills/git-pr-workflow/scripts/**.
+    Low risk: docs/spec updates, test-only changes, and pure UI presentation tweaks in packages/web.
+  security_risk_instructions: |
+    Single-user public open-source SF6 analytics app (CFN 1155748759) on Cloudflare Workers + D1 + Chrome MV3 extension + Bun CLI.
+    Public read endpoints (/api/matches, /api/trajectory, static dashboard) intentionally serve public match history with no user accounts or server-side PII.
+    Only /api/ingest mutates D1 state and is gated by INGEST_TOKEN Bearer authentication and CORS origin checks.
+    Critical security risks: leaking INGEST_TOKEN, Capcom ID cookies/session tokens, work emails, .env/.dev.vars, .wrangler/, data/ or .db files, or personal notes into git or logs; auth/CORS bypasses on /api/ingest; SQL injection in D1 queries; or unsafe GitHub Actions permissions/workflows.
   auto_review:
     enabled: true
     drafts: false
-    auto_pause_after_reviewed_commits: 2
+    auto_pause_after_reviewed_commits: 3
     ignore_title_keywords:
       - "WIP"
       - "DO NOT MERGE"
   path_filters:
     - "!bun.lock"
-    - "!node_modules/**"
-    - "!dist/**"
+    - "!**/node_modules/**"
+    - "!**/dist/**"
   path_instructions:
     - path: "**/*"
       instructions: |
@@ -27,9 +41,18 @@ reviews:
         wrong behavior, data loss, public-repo privacy leaks (cookies, tokens, .env/.dev.vars, .wrangler/, work emails, data/ or .db files, personal notes),
         broken builds, or Pure Bun / workerd stack violations (no npm/pnpm/better-sqlite3/express).
         Do NOT suggest theoretical hardening against inputs this code never receives, micro-race edge cases on local single-user commands, style nitpicks, or doc rewording.
-    - path: "packages/**/*.ts"
+    - path: "packages/**/*.{ts,tsx}"
       instructions: |
         Verify strict TypeScript, replay_id idempotency, and that mr_delta is never computed across SF6 phase_id boundaries.
+    - path: "packages/worker/src/**/*.ts"
+      instructions: |
+        Enforce Cloudflare Workers (workerd) Web Standard APIs only (no Node-only built-ins), constant-time/safe INGEST_TOKEN auth and CORS enforcement on /api/ingest, parameterized D1 queries with good index usage, and zero secrets/cookies in structured logs.
+    - path: "packages/worker/migrations/**/*.sql"
+      instructions: |
+        Verify D1 SQLite migrations are safe and backward-compatible with existing rows, preserve replay_id as PRIMARY KEY for idempotent deduplication, and avoid destructive schema rewrites.
+    - path: "packages/extension/**/*.{ts,json}"
+      instructions: |
+        Enforce Chrome MV3 least-privilege manifest permissions and user-authenticated Buckler's Boot Camp capture only (never headless credential scraping, CAPTCHA/anti-bot bypasses, or leaking Capcom cookies/INGEST_TOKEN).
     - path: "packages/**/test/**"
       instructions: |
         Ignore DRY/style nits in test files. Report only broken assertions, flaky tests, or missing coverage for Critical/Major bugs.
@@ -39,6 +62,60 @@ reviews:
     - path: ".agents/skills/git-pr-workflow/scripts/**"
       instructions: |
         Security/safety guard: do report bypasses that could leak secrets, work emails, or forbidden files into git.
+  pre_merge_checks:
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
+    custom_checks:
+      - name: "Public-Repo Privacy & Log Safety"
+        mode: "warning"
+        uses_linked_issues: false
+        instructions: |
+          Fail if the diff commits or logs Capcom ID cookies/session tokens, INGEST_TOKEN values, work emails, .env/.dev.vars files, .wrangler/ artifacts, data/ backups, SQLite .db files, or personal rival/tilt notes. Pass otherwise.
+      - name: "Pure Bun & Cloudflare workerd Stack"
+        mode: "warning"
+        uses_linked_issues: false
+        instructions: |
+          Fail if the diff introduces npm/pnpm/yarn lockfiles or commands, better-sqlite3, express, or Node-only runtime APIs inside packages/worker/src/** (which runs on Cloudflare Workers workerd). Pass otherwise.
+      - name: "SF6 Domain Invariants"
+        mode: "warning"
+        uses_linked_issues: false
+        instructions: |
+          When match ingestion, schema, or rating calculation code changes, fail if replay_id PRIMARY KEY / idempotent deduplication is bypassed or if mr_delta can be computed across different SF6 phase_id boundaries. Pass if unchanged or compliant.
+      - name: "D1 Migration Safety"
+        mode: "warning"
+        uses_linked_issues: false
+        instructions: |
+          When files under packages/worker/migrations/** are added or modified, fail if the SQL is destructive or incompatible with existing D1 rows or drops replay_id uniqueness. Pass if no migrations changed or migrations are safely additive/compatible.
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+  tools:
+    languagetool:
+      enabled: false
+    markdownlint:
+      enabled: false
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "**/AGENTS.md"
+      - files: ".agents/skills/sf6-buckler-domain/SKILL.md,.agents/skills/sf6-buckler-domain/references/buckler-field-map.md"
+        applyTo: "packages/**"
+      - files: "spec/README.md"
+        applyTo: "spec/**"
+  learnings:
+    scope: "local"
 
 chat:
   auto_reply: false
