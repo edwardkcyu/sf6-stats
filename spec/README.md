@@ -1,6 +1,6 @@
 # SF6 Stats — Specification Index & Status Registry
 
-> **Spec Registry**: 5 / 5 active specs done (24 / 24 tracked PRs merged) · Last updated: 2026-12-13
+> **Spec Registry**: 5 / 6 active specs done (24 / 26 tracked PRs merged) · Last updated: 2026-12-15
 
 This registry gives AI agents and contributors a single entry point to see all architectural and feature specifications in `sf6-stats`, their current implementation status, and shipped post-roadmap PRs on `main`.
 
@@ -13,6 +13,7 @@ This registry gives AI agents and contributors a single entry point to see all a
 | [`GAME_HISTORY_PLAN.md`](./GAME_HISTORY_PLAN.md) | Full Game History (First Page) | ✅ Done | 3 / 3 PRs | 2026-12-10 | Chronological match-by-match history as the default landing page tracking rivals (immutable `opp_cfn_id`, H2H badges, drill-down), MR/LP transitions, instant `summary.json` first paint, and 100k-scale DuckDB-WASM pagination. |
 | [`AUTOMATED_SYNC_PLAN.md`](./AUTOMATED_SYNC_PLAN.md) | Automated Remote Sync & Lean Dashboard (v2) | ✅ Done | 4 / 4 PRs | 2026-12-10 | Locked v2 plan: Chrome MV3 background alarms + direct Buckler fetch -> Cloudflare Worker (API + Static Assets) + D1 free tier via `wrangler.jsonc`, Bun monorepo, public Match History + MR/LP Score Chart UI, code-only Workers deploy workflow, `sf6 pull` backup CLI, and `v1.0.0` tag checkpoint before pruning v1 views. |
 | [`DAILY_PERFORMANCE_PLAN.md`](./DAILY_PERFORMANCE_PLAN.md) | Daily Performance Analytics | ✅ Done | 3 / 3 PRs | 2026-12-13 | Browser-local daily performance engine (`Net MR`/`LP`, W-L/Win%, Elo-adjusted edge, and implied Elo Performance Rating) in `@sf6-stats/shared`, epoch-bounded date filtering in `packages/worker`, and a dedicated Daily Performance dashboard section + Today KPI card + click-to-filter day drill-down in `packages/web`. |
+| [`WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md`](./WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md) | Worker Caching & D1 Read Optimization | ⬜ Not Started | 0 / 2 PRs | 2026-12-15 | Eliminates D1 full-table/index scans and double trajectory scans via trigger-maintained counter tables, `MIN`/`MAX` indexes, and single-pass KPI aggregation, and adds zoneless Cloudflare Workers Caching (`cache.enabled`) with `Cache-Tag` purge on `/api/ingest`. |
 
 ## Shipped Post-Roadmap & Workflow PRs
 
