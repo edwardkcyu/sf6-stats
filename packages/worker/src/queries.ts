@@ -205,7 +205,7 @@ async function resolveEffectivePhaseId(
         .bind(filters.charId)
         .first<{ latest_phase: number | null }>()
     : await db
-        .prepare("SELECT MAX(phase_id) AS latest_phase FROM matches")
+        .prepare("SELECT MAX(phase_id) AS latest_phase FROM match_phase_stats WHERE games > 0")
         .first<{ latest_phase: number | null }>();
 
   if (row?.latest_phase !== null && row?.latest_phase !== undefined) {
@@ -215,33 +215,34 @@ async function resolveEffectivePhaseId(
 }
 
 async function loadFilterOptions(db: D1DatabaseLike) {
-  const [phasesRes, charsRes, boundsRow] = await Promise.all([
+  const [phasesRes, charsRes, minRow, maxRow] = await Promise.all([
     db
       .prepare(
-        `SELECT DISTINCT
+        `SELECT
            p.phase_id,
            p.name AS phase_name,
            p.season,
            p.patch_version
-         FROM matches m
-         JOIN phases p ON p.phase_id = m.phase_id
+         FROM match_phase_stats mps
+         JOIN phases p ON p.phase_id = mps.phase_id
+         WHERE mps.games > 0
          ORDER BY p.phase_id DESC`,
       )
       .all<{ phase_id: number; phase_name: string; season: number; patch_version: string }>(),
     db
       .prepare(
-        `SELECT my_char_id, COUNT(*) AS games
-         FROM matches
-         GROUP BY my_char_id
+        `SELECT my_char_id, games
+         FROM match_char_stats
+         WHERE games > 0
          ORDER BY games DESC, my_char_id ASC`,
       )
       .all<{ my_char_id: string; games: number }>(),
     db
-      .prepare(
-        `SELECT MIN(played_at) AS min_played_at, MAX(played_at) AS max_played_at
-         FROM matches`,
-      )
-      .first<{ min_played_at: number | null; max_played_at: number | null }>(),
+      .prepare("SELECT MIN(played_at) AS min_played_at FROM matches")
+      .first<{ min_played_at: number | null }>(),
+    db
+      .prepare("SELECT MAX(played_at) AS max_played_at FROM matches")
+      .first<{ max_played_at: number | null }>(),
   ]);
 
   const patchesSet = new Set<string>();
@@ -259,17 +260,20 @@ async function loadFilterOptions(db: D1DatabaseLike) {
     phases,
     patches: Array.from(patchesSet).sort((a, b) => b.localeCompare(a)),
     characters: charsRes.results.map((r) => r.my_char_id),
-    minPlayedAt: boundsRow?.min_played_at ?? null,
-    maxPlayedAt: boundsRow?.max_played_at ?? null,
+    minPlayedAt: minRow?.min_played_at ?? null,
+    maxPlayedAt: maxRow?.max_played_at ?? null,
   };
 }
 
 /** Handles `GET /api/health`. */
 export async function handleHealth(db: D1DatabaseLike, config: WorkerConfig) {
-  const [matchStats, snapStats] = await Promise.all([
+  const [countRow, matchStats, snapStats] = await Promise.all([
     db
-      .prepare("SELECT COUNT(*) AS c, MAX(ingested_at) AS max_ingested_at FROM matches")
-      .first<{ c: number; max_ingested_at: number | null }>(),
+      .prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats")
+      .first<{ c: number }>(),
+    db
+      .prepare("SELECT MAX(ingested_at) AS max_ingested_at FROM matches")
+      .first<{ max_ingested_at: number | null }>(),
     db
       .prepare("SELECT MAX(captured_at) AS max_captured_at FROM rating_snapshots")
       .first<{ max_captured_at: number | null }>(),
@@ -288,7 +292,7 @@ export async function handleHealth(db: D1DatabaseLike, config: WorkerConfig) {
     version: SF6_STATS_VERSION,
     cfnId: config.trackedCfnId,
     mainChar: config.primaryCharId,
-    knownMatchesCount: matchStats?.c ?? 0,
+    knownMatchesCount: countRow?.c ?? 0,
     lastSyncedAt,
   };
 }
@@ -306,7 +310,7 @@ export async function handleKnownReplays(db: D1DatabaseLike, url: URL) {
   }
 
   const [countRow, rowsRes] = await Promise.all([
-    db.prepare("SELECT COUNT(*) AS c FROM matches").first<{ c: number }>(),
+    db.prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats").first<{ c: number }>(),
     db
       .prepare("SELECT replay_id FROM matches ORDER BY played_at DESC, replay_id DESC LIMIT ?")
       .bind(limit)
@@ -351,45 +355,32 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
 
   const { whereSql, params } = buildMatchFilterWhere(filters, resolvedPhaseId, "m");
 
-  const [aggRow, latestRow, matchesRes] = await Promise.all([
-    db
-      .prepare(
-        `SELECT
-           COUNT(*) AS matches,
-           COALESCE(SUM(CASE WHEN m.result = 1 THEN 1 ELSE 0 END), 0) AS wins,
-           COALESCE(SUM(CASE WHEN m.result = 0 THEN 1 ELSE 0 END), 0) AS losses,
-           COALESCE(SUM(CASE WHEN m.result = 2 THEN 1 ELSE 0 END), 0) AS draws,
-           MAX(CASE WHEN m.rating_type = 'MR' THEN MAX(COALESCE(m.my_mr_before, -1), COALESCE(m.my_mr_after, -1)) END) AS peak_mr,
-           MIN(CASE WHEN m.rating_type = 'MR' AND (m.my_mr_before IS NOT NULL OR m.my_mr_after IS NOT NULL)
-               THEN MIN(COALESCE(m.my_mr_before, 999999), COALESCE(m.my_mr_after, 999999)) END) AS low_mr,
-           SUM(CASE WHEN m.rating_type = 'MR' THEN m.mr_delta END) AS net_mr,
-           COALESCE(SUM(CASE WHEN m.rating_type = 'LP' THEN 1 ELSE 0 END), 0) AS lp_matches
-         FROM matches m
-         JOIN phases p ON p.phase_id = m.phase_id
-         ${whereSql}`,
-      )
-      .bind(...params)
-      .first<{
-        matches: number;
-        wins: number;
-        losses: number;
-        draws: number;
-        peak_mr: number | null;
-        low_mr: number | null;
-        net_mr: number | null;
-        lp_matches: number;
-      }>(),
-    db
-      .prepare(
-        `SELECT m.my_rank_code
-         FROM matches m
-         JOIN phases p ON p.phase_id = m.phase_id
-         ${whereSql}
-         ORDER BY m.played_at DESC, m.replay_id DESC
-         LIMIT 1`,
-      )
-      .bind(...params)
-      .first<{ my_rank_code: number }>(),
+  // Latest /play profile snapshot for the scoped character (and phase when selected).
+  const snapCharId = filters.charId === "all" ? config.primaryCharId : filters.charId;
+  const snapQuery =
+    resolvedPhaseId !== "all"
+      ? db
+          .prepare(
+            `SELECT my_char_id, phase_id, master_rating, master_rating_ranking,
+                    league_point, league_rank, captured_at
+             FROM rating_snapshots
+             WHERE my_cfn_id = ? AND my_char_id = ? AND phase_id = ? AND master_rating > 0
+             ORDER BY captured_at DESC
+             LIMIT 1`,
+          )
+          .bind(config.trackedCfnId, snapCharId, resolvedPhaseId)
+      : db
+          .prepare(
+            `SELECT my_char_id, phase_id, master_rating, master_rating_ranking,
+                    league_point, league_rank, captured_at
+             FROM rating_snapshots
+             WHERE my_cfn_id = ? AND my_char_id = ? AND master_rating > 0
+             ORDER BY captured_at DESC
+             LIMIT 1`,
+          )
+          .bind(config.trackedCfnId, snapCharId);
+
+  const [matchesRes, latestSnap] = await Promise.all([
     db
       .prepare(
         `SELECT
@@ -419,6 +410,15 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
       )
       .bind(...params)
       .all<TrajectoryMatchRow>(),
+    snapQuery.first<{
+      my_char_id: string;
+      phase_id: number;
+      master_rating: number;
+      master_rating_ranking: number;
+      league_point: number | null;
+      league_rank: number;
+      captured_at: number;
+    }>(),
   ]);
 
   const points: Array<{
@@ -453,11 +453,39 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
     oppLp: number | null;
   }> = [];
 
+  const totalMatches = matchesRes.results.length;
+  let wins = 0;
+  let losses = 0;
+  let draws = 0;
   let startingMr: number | null = null;
   let currentMr: number | null = null;
+  let peakMr: number | null = null;
+  let lowMr: number | null = null;
+  let netMr: number | null = null;
+  let lpMatches = 0;
 
   for (const row of matchesRes.results) {
+    if (row.result === 1) {
+      wins += 1;
+    } else if (row.result === 0) {
+      losses += 1;
+    } else if (row.result === 2) {
+      draws += 1;
+    }
+
     if (row.rating_type === "MR") {
+      if (row.my_mr_before !== null) {
+        peakMr = peakMr === null ? row.my_mr_before : Math.max(peakMr, row.my_mr_before);
+        lowMr = lowMr === null ? row.my_mr_before : Math.min(lowMr, row.my_mr_before);
+      }
+      if (row.my_mr_after !== null) {
+        peakMr = peakMr === null ? row.my_mr_after : Math.max(peakMr, row.my_mr_after);
+        lowMr = lowMr === null ? row.my_mr_after : Math.min(lowMr, row.my_mr_after);
+      }
+      if (row.mr_delta !== null) {
+        netMr = (netMr ?? 0) + row.mr_delta;
+      }
+
       const mr = row.my_mr_after ?? row.my_mr_before;
       if (mr !== null) {
         if (startingMr === null) {
@@ -481,6 +509,7 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
         });
       }
     } else if (row.rating_type === "LP") {
+      lpMatches += 1;
       const lp = row.my_lp_after ?? row.my_lp_before;
       if (lp !== null) {
         lpPoints.push({
@@ -502,40 +531,8 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
     }
   }
 
-  // Latest /play profile snapshot for the scoped character (and phase when selected).
-  const snapCharId = filters.charId === "all" ? config.primaryCharId : filters.charId;
-  const snapQuery =
-    resolvedPhaseId !== "all"
-      ? db
-          .prepare(
-            `SELECT my_char_id, phase_id, master_rating, master_rating_ranking,
-                    league_point, league_rank, captured_at
-             FROM rating_snapshots
-             WHERE my_cfn_id = ? AND my_char_id = ? AND phase_id = ? AND master_rating > 0
-             ORDER BY captured_at DESC
-             LIMIT 1`,
-          )
-          .bind(config.trackedCfnId, snapCharId, resolvedPhaseId)
-      : db
-          .prepare(
-            `SELECT my_char_id, phase_id, master_rating, master_rating_ranking,
-                    league_point, league_rank, captured_at
-             FROM rating_snapshots
-             WHERE my_cfn_id = ? AND my_char_id = ? AND master_rating > 0
-             ORDER BY captured_at DESC
-             LIMIT 1`,
-          )
-          .bind(config.trackedCfnId, snapCharId);
-
-  const latestSnap = await snapQuery.first<{
-    my_char_id: string;
-    phase_id: number;
-    master_rating: number;
-    master_rating_ranking: number;
-    league_point: number | null;
-    league_rank: number;
-    captured_at: number;
-  }>();
+  const currentRankCode =
+    totalMatches > 0 ? matchesRes.results[totalMatches - 1]!.my_rank_code : null;
 
   let latestProfileMr: {
     charId: string;
@@ -579,14 +576,6 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
     };
   }
 
-  const totalMatches = aggRow?.matches ?? 0;
-  const wins = aggRow?.wins ?? 0;
-  const peakMr = aggRow?.peak_mr !== null && aggRow?.peak_mr !== undefined && aggRow.peak_mr >= 0 ? aggRow.peak_mr : null;
-  const lowMr =
-    aggRow?.low_mr !== null && aggRow?.low_mr !== undefined && aggRow.low_mr < 999999
-      ? aggRow.low_mr
-      : null;
-
   return {
     scope: {
       charId: filters.charId,
@@ -596,16 +585,16 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
     kpis: {
       matches: totalMatches,
       wins,
-      losses: aggRow?.losses ?? 0,
-      draws: aggRow?.draws ?? 0,
+      losses,
+      draws,
       winRatePct: calcPct(wins, totalMatches),
       startingMr,
       currentMr,
-      currentRankCode: latestRow?.my_rank_code ?? null,
+      currentRankCode,
       peakMr,
       lowMr,
-      netMr: aggRow?.net_mr ?? null,
-      lpMatches: aggRow?.lp_matches ?? 0,
+      netMr,
+      lpMatches,
     },
     latestProfileMr,
     points,

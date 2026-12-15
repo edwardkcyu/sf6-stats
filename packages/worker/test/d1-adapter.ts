@@ -1,13 +1,14 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type {
   D1DatabaseLike,
   D1PreparedStatementLike,
   D1ResultLike,
 } from "../src/env";
 
-const MIGRATION_0001_PATH = Bun.fileURLToPath(
-  new URL("../migrations/0001_init.sql", import.meta.url),
+export const MIGRATIONS_DIR = Bun.fileURLToPath(
+  new URL("../migrations", import.meta.url),
 );
 
 class SqliteD1PreparedStatement implements D1PreparedStatementLike {
@@ -117,10 +118,20 @@ export class SqliteD1Adapter implements D1DatabaseLike {
   }
 }
 
-/** Creates an in-memory `SqliteD1Adapter` with `migrations/0001_init.sql` applied. */
+/** Applies a specific SQL migration file from `packages/worker/migrations/` to a test adapter. */
+export function applyMigrationFile(adapter: SqliteD1Adapter, filename: string): void {
+  const sql = readFileSync(join(MIGRATIONS_DIR, filename), "utf8");
+  adapter.db.exec(sql);
+}
+
+/** Creates an in-memory `SqliteD1Adapter` with all sorted `migrations/*.sql` files applied sequentially. */
 export function createMigratedTestDb(): SqliteD1Adapter {
   const adapter = new SqliteD1Adapter();
-  const sql = readFileSync(MIGRATION_0001_PATH, "utf8");
-  adapter.db.exec(sql);
+  const migrationFiles = readdirSync(MIGRATIONS_DIR)
+    .filter((file) => file.endsWith(".sql"))
+    .sort((a, b) => a.localeCompare(b));
+  for (const file of migrationFiles) {
+    applyMigrationFile(adapter, file);
+  }
   return adapter;
 }
