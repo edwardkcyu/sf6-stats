@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   ArchiveMatchSchema,
+  BUCKLER_BASE_URL,
   BucklerRawMatchSchema,
   CHARACTER_DISPLAY_NAMES,
   CHARACTER_ID_TO_SLUG,
@@ -15,6 +16,7 @@ import {
   RANK_CODE_LABELS,
   RatingSnapshotSchema,
   SLUG_TO_CHARACTER_ID,
+  buildBucklerProfileUrl,
   controlTypeFromBucklerInput,
   getCharacterIdBySlug,
   getCharacterSlugById,
@@ -453,5 +455,29 @@ describe("RatingSnapshotSchema & PlaySnapshotPayloadSchema", () => {
     });
     expect(parsed.characters).toHaveLength(1);
     expect(parsed.characters[0]?.league_info.master_rating).toBe(1253);
+  });
+});
+
+describe("buildBucklerProfileUrl", () => {
+  test("builds Buckler profile URLs for valid CFN IDs and locales", () => {
+    expect(BUCKLER_BASE_URL).toBe("https://www.streetfighter.com/6/buckler");
+    expect(buildBucklerProfileUrl(1155748759)).toBe(
+      "https://www.streetfighter.com/6/buckler/en/profile/1155748759",
+    );
+    expect(buildBucklerProfileUrl(2948103741, "JA")).toBe(
+      "https://www.streetfighter.com/6/buckler/ja/profile/2948103741",
+    );
+    expect(buildBucklerProfileUrl(2948103741, "pt-BR")).toBe(
+      "https://www.streetfighter.com/6/buckler/pt-br/profile/2948103741",
+    );
+    expect(buildBucklerProfileUrl(2948103741, "invalid/locale")).toBe(
+      "https://www.streetfighter.com/6/buckler/en/profile/2948103741",
+    );
+  });
+
+  test("returns null for non-positive, non-integer, or unsafe CFN IDs", () => {
+    for (const invalid of [0, -1, 12.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(buildBucklerProfileUrl(invalid)).toBeNull();
+    }
   });
 });

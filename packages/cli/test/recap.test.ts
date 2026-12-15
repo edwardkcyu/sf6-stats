@@ -561,6 +561,7 @@ describe("sf6 rivals", () => {
 
       const card = formatRivalDetailCard(detail!);
       expect(card).toContain("KenMainJP (CFN 2948103741) [RIVAL]");
+      expect(card).toContain("Profile:   https://www.streetfighter.com/6/buckler/en/profile/2948103741");
       expect(card).toContain("Aliases:   OldKenAlias");
       expect(card).toContain("Lifetime:  2-3 (40.0%) | 0 MR [5g]");
       expect(card).toContain("Phase 14:  2-1 (66.7%) | +8 MR [3g]");

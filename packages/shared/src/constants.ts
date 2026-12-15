@@ -1,6 +1,21 @@
 /** Default Capcom Fighters Network (CFN) short ID for the tracked profile. */
 export const DEFAULT_CFN_ID = 1155748759 as const;
 
+/** Base URL for Street Fighter 6 Buckler's Boot Camp. */
+export const BUCKLER_BASE_URL = "https://www.streetfighter.com/6/buckler" as const;
+
+const BUCKLER_LOCALE_RE = /^[a-z]{2}(?:-[a-z]{2})?$/i;
+
+/** Builds a Buckler's Boot Camp player profile URL for a positive safe integer CFN ID. */
+export function buildBucklerProfileUrl(cfnId: number, locale = "en"): string | null {
+  if (!Number.isSafeInteger(cfnId) || cfnId <= 0) {
+    return null;
+  }
+  const trimmedLocale = locale.trim();
+  const safeLocale = BUCKLER_LOCALE_RE.test(trimmedLocale) ? trimmedLocale.toLowerCase() : "en";
+  return `${BUCKLER_BASE_URL}/${safeLocale}/profile/${cfnId}`;
+}
+
 /** Default primary character slug and Buckler numeric ID. */
 export const DEFAULT_MAIN_CHAR = "ryu" as const;
 export const DEFAULT_MAIN_CHAR_ID = 1 as const;

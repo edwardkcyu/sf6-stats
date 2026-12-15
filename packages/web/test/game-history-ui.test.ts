@@ -1,10 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { computePaginationMeta } from "../src/analytics/gameHistoryView";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  computePaginationMeta,
+  formatBucklerProfileSrContext,
+} from "../src/analytics/gameHistoryView";
 import {
   buildDashboardUrl,
   parseDashboardUrlState,
   parseIsoCalendarDate,
 } from "../src/analytics/urlState";
+import type { GameHistoryQueryOptions, GameHistoryRow, GameHistorySummary } from "../src/types";
+import { GameHistory } from "../src/views/GameHistory";
 
 describe("parseIsoCalendarDate", () => {
   test("accepts valid calendar dates including leap days and rejects invalid dates", () => {
@@ -126,5 +133,192 @@ describe("computePaginationMeta", () => {
       hasPrev: true,
       hasNext: false,
     });
+  });
+});
+
+function makeHistoryRow(overrides: Partial<GameHistoryRow> = {}): GameHistoryRow {
+  return {
+    replayId: "REPLAY001",
+    playedAt: 1795591272,
+    phaseId: 14,
+    phaseName: "Phase 14",
+    patchVersion: "4.02",
+    myCharId: "ryu",
+    mySide: 1,
+    result: 1,
+    roundsWon: 2,
+    roundsLost: 0,
+    roundFinishes: '["W:KO","W:SA3"]',
+    ratingType: "MR",
+    myMrBefore: 1500,
+    myMrAfter: 1508,
+    mrDelta: 8,
+    myLpBefore: null,
+    myLpAfter: null,
+    lpDelta: null,
+    oppCfnId: 2948103741,
+    oppNameSnapshot: "KenMainJP",
+    oppLatestName: "KenMainJP",
+    oppCharId: "ken",
+    oppControlType: "classic",
+    oppMr: 1500,
+    oppLp: null,
+    oppLifeGames: 3,
+    oppLifeWins: 2,
+    oppLifeLosses: 1,
+    oppLifeDraws: 0,
+    oppLifeNetMr: 8,
+    oppAliasCount: 1,
+    ...overrides,
+  };
+}
+
+function makeHistoryOptions(
+  overrides: Partial<GameHistoryQueryOptions> = {},
+): GameHistoryQueryOptions {
+  return {
+    searchQuery: "",
+    resultFilter: "all",
+    rivalCfnId: null,
+    recurringOnly: false,
+    selectedDay: null,
+    sortKey: "playedAt",
+    sortDirection: "descending",
+    page: 1,
+    pageSize: 25,
+    ...overrides,
+  };
+}
+
+const NOOP = () => {};
+
+describe("opponent Buckler profile links", () => {
+  test("formatBucklerProfileSrContext formats named rivals and CFN-only fallbacks", () => {
+    expect(formatBucklerProfileSrContext("KenMainJP", 2948103741)).toBe(
+      "for KenMainJP, CFN 2948103741 (opens in new tab)",
+    );
+    expect(formatBucklerProfileSrContext("CFN 2948103741", 2948103741)).toBe(
+      "for CFN 2948103741 (opens in new tab)",
+    );
+    expect(formatBucklerProfileSrContext("   ", 2948103741)).toBe(
+      "for CFN 2948103741 (opens in new tab)",
+    );
+  });
+
+  test("renders Buckler profile links in GameHistory rows and omits invalid CFN IDs", () => {
+    const html = renderToStaticMarkup(
+      createElement(GameHistory, {
+        summary: {
+          totalMatches: 2,
+          wins: 1,
+          losses: 1,
+          draws: 0,
+          netMr: 0,
+          pinnedRival: null,
+        },
+        rows: [
+          makeHistoryRow({ replayId: "R1", oppCfnId: 2948103741, oppLatestName: "KenMainJP" }),
+          makeHistoryRow({ replayId: "R2", oppCfnId: 0, oppLatestName: "InvalidCfn" }),
+        ],
+        pagination: { page: 1, pageSize: 25, totalMatches: 2, totalPages: 1 },
+        options: makeHistoryOptions(),
+        searchInput: "",
+        loading: false,
+        initialLoaded: true,
+        onSearchInputChange: NOOP,
+        onResultFilterChange: NOOP,
+        onRecurringOnlyChange: NOOP,
+        onPageSizeChange: NOOP,
+        onSortChange: NOOP,
+        onPageChange: NOOP,
+        onSelectRival: NOOP,
+        onClearRival: NOOP,
+        onClearDay: NOOP,
+        onResetAll: NOOP,
+      }),
+    );
+
+    expect(html).toContain(
+      'href="https://www.streetfighter.com/6/buckler/en/profile/2948103741" target="_blank" rel="noopener noreferrer"',
+    );
+    expect(html).toContain("for KenMainJP, CFN 2948103741 (opens in new tab)");
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).not.toContain("/profile/0");
+  });
+
+  test("renders Buckler Profile link in pinned rival banner with and without summary metadata", () => {
+    const summaryWithRival: GameHistorySummary = {
+      totalMatches: 3,
+      wins: 2,
+      losses: 1,
+      draws: 0,
+      netMr: 8,
+      pinnedRival: {
+        cfnId: 2948103741,
+        latestName: "KenMainJP",
+        primaryCharId: "ken",
+        primaryControlType: "classic",
+        lifeGames: 3,
+        lifeWins: 2,
+        lifeLosses: 1,
+        lifeDraws: 0,
+        lifeNetMr: 8,
+      },
+    };
+
+    const htmlWithSummary = renderToStaticMarkup(
+      createElement(GameHistory, {
+        summary: summaryWithRival,
+        rows: [makeHistoryRow()],
+        pagination: { page: 1, pageSize: 25, totalMatches: 3, totalPages: 1 },
+        options: makeHistoryOptions({ rivalCfnId: 2948103741 }),
+        searchInput: "",
+        loading: false,
+        initialLoaded: true,
+        onSearchInputChange: NOOP,
+        onResultFilterChange: NOOP,
+        onRecurringOnlyChange: NOOP,
+        onPageSizeChange: NOOP,
+        onSortChange: NOOP,
+        onPageChange: NOOP,
+        onSelectRival: NOOP,
+        onClearRival: NOOP,
+        onClearDay: NOOP,
+        onResetAll: NOOP,
+      }),
+    );
+
+    expect(htmlWithSummary).toContain("<span>Buckler Profile</span>");
+    expect(htmlWithSummary).toContain(
+      'href="https://www.streetfighter.com/6/buckler/en/profile/2948103741" target="_blank" rel="noopener noreferrer"',
+    );
+    expect(htmlWithSummary).toContain("for KenMainJP, CFN 2948103741 (opens in new tab)");
+
+    const htmlWithoutSummary = renderToStaticMarkup(
+      createElement(GameHistory, {
+        summary: null,
+        rows: [],
+        pagination: null,
+        options: makeHistoryOptions({ rivalCfnId: 3333333333 }),
+        searchInput: "",
+        loading: true,
+        initialLoaded: false,
+        onSearchInputChange: NOOP,
+        onResultFilterChange: NOOP,
+        onRecurringOnlyChange: NOOP,
+        onPageSizeChange: NOOP,
+        onSortChange: NOOP,
+        onPageChange: NOOP,
+        onSelectRival: NOOP,
+        onClearRival: NOOP,
+        onClearDay: NOOP,
+        onResetAll: NOOP,
+      }),
+    );
+
+    expect(htmlWithoutSummary).toContain(
+      'href="https://www.streetfighter.com/6/buckler/en/profile/3333333333" target="_blank" rel="noopener noreferrer"',
+    );
+    expect(htmlWithoutSummary).toContain("for CFN 3333333333 (opens in new tab)");
   });
 });

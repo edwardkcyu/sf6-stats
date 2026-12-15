@@ -1,8 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { MATCH_RESULT } from "@sf6-stats/shared/constants";
+import { buildBucklerProfileUrl, MATCH_RESULT } from "@sf6-stats/shared/constants";
 import type { DailyPerformanceRow } from "@sf6-stats/shared/daily";
 import { formatSignedDecimal, formatWeekdayLocalDate } from "../analytics/dailyPerformanceView";
-import { computePaginationMeta } from "../analytics/gameHistoryView";
+import { computePaginationMeta, formatBucklerProfileSrContext } from "../analytics/gameHistoryView";
 import {
   formatCharacterName,
   formatExpectedMrDeltaTooltip,
@@ -160,6 +160,27 @@ function formatResultBadge(result: GameHistoryRow["result"]): {
   return { label: "DRAW", className: "result-pill result-draw" };
 }
 
+function ExternalLinkIcon() {
+  return (
+    <svg
+      className="external-link-icon"
+      width="11"
+      height="11"
+      viewBox="0 0 12 12"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M5 2.5H2.5v7h7V7m-3-4.5h3v3m0-3L5.5 6.5"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function scrollPanelIntoView(el: HTMLElement | null): void {
   if (!el) {
     return;
@@ -278,6 +299,10 @@ export function GameHistory({
   };
 
   const pinnedRival = summary?.pinnedRival ?? null;
+  const pinnedDisplayName =
+    options.rivalCfnId !== null ? pinnedRival?.latestName || `CFN ${options.rivalCfnId}` : "";
+  const pinnedProfileUrl =
+    options.rivalCfnId !== null ? buildBucklerProfileUrl(options.rivalCfnId) : null;
   const isInitialLoading = !initialLoaded && rows.length === 0 && !hasError;
   const hasSecondaryHistoryFilters =
     options.rivalCfnId !== null ||
@@ -529,16 +554,33 @@ export function GameHistory({
             )}
           </div>
 
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => {
-              onClearRival();
-              setStatusMessage("Cleared rival filter");
-            }}
-          >
-            Clear rival
-          </button>
+          <div className="rival-banner-actions">
+            {pinnedProfileUrl !== null && options.rivalCfnId !== null && (
+              <a
+                href={pinnedProfileUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-secondary external-action-link"
+              >
+                <span>Buckler Profile</span>
+                <span className="sr-only">
+                  {" "}
+                  {formatBucklerProfileSrContext(pinnedDisplayName, options.rivalCfnId)}
+                </span>
+                <ExternalLinkIcon />
+              </a>
+            )}
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                onClearRival();
+                setStatusMessage("Cleared rival filter");
+              }}
+            >
+              Clear rival
+            </button>
+          </div>
         </div>
       )}
 
@@ -611,6 +653,7 @@ export function GameHistory({
                   const resultBadge = formatResultBadge(row.result);
                   const finishesSummary = formatRoundFinishesSummary(row.roundFinishes);
                   const oppDisplayName = row.oppLatestName || `CFN ${row.oppCfnId}`;
+                  const oppProfileUrl = buildBucklerProfileUrl(row.oppCfnId);
                   const nameChanged =
                     row.oppNameSnapshot.length > 0 && row.oppNameSnapshot !== row.oppLatestName;
                   const isCopied = copiedReplayId === row.replayId;
@@ -658,6 +701,22 @@ export function GameHistory({
                         </div>
                         <div className="rival-cell-sub tabular-nums">
                           <span className="cfn-sub">CFN {row.oppCfnId}</span>
+                          {oppProfileUrl !== null && (
+                            <a
+                              href={oppProfileUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="rival-buckler-link"
+                              title={`Open ${oppDisplayName}'s Buckler profile`}
+                            >
+                              <span>Buckler</span>
+                              <span className="sr-only">
+                                {" "}
+                                Profile {formatBucklerProfileSrContext(oppDisplayName, row.oppCfnId)}
+                              </span>
+                              <ExternalLinkIcon />
+                            </a>
+                          )}
                           {row.oppLifeGames >= 2 && (
                             <span className="h2h-badge">
                               H2H {row.oppLifeWins}W–{row.oppLifeLosses}L

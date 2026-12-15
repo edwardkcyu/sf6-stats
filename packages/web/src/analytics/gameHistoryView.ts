@@ -43,3 +43,12 @@ export function computePaginationMeta(
     hasNext: currentPage < totalPages,
   };
 }
+
+/** Formats screen-reader context disambiguating a Buckler profile link for an opponent. */
+export function formatBucklerProfileSrContext(displayName: string, cfnId: number): string {
+  const trimmed = displayName.trim();
+  if (trimmed.length === 0 || trimmed === `CFN ${cfnId}`) {
+    return `for CFN ${cfnId} (opens in new tab)`;
+  }
+  return `for ${trimmed}, CFN ${cfnId} (opens in new tab)`;
+}
