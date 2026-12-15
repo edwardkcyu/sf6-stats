@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import {
+  buildBucklerProfileUrl,
   CHARACTER_DISPLAY_NAMES,
   MATCH_RESULT,
   normalizeCharacterSlug,
@@ -581,8 +582,10 @@ export function formatRivalDetailCard(detail: RivalDetail): string {
   const phasePct =
     detail.currentPhase.winRatePct !== null ? `${detail.currentPhase.winRatePct.toFixed(1)}%` : "N/A";
 
+  const profileUrl = buildBucklerProfileUrl(detail.cfnId);
   const lines: string[] = [
     `=== Rival H2H: ${detail.latestName} (CFN ${detail.cfnId})${rivalBadge} ===`,
+    ...(profileUrl !== null ? [`Profile:   ${profileUrl}`] : []),
     `Seen:      ${formatUtcDate(detail.firstSeenAt)} -> ${formatUtcDate(detail.lastSeenAt)}`,
   ];
 
