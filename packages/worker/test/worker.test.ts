@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { ArchiveMatchSchema, DEFAULT_CFN_ID, RatingSnapshotSchema } from "@sf6-stats/shared";
-import type { WorkerEnv } from "../src/env";
+import type { ExecutionContextLike, WorkerCachePurgeOptions, WorkerCachePurgeResult, WorkerEnv } from "../src/env";
 import { handleWorkerRequest } from "../src/index";
 import { MAX_D1_BATCH_STATEMENTS } from "../src/ingest";
 import { loadPhases } from "../src/phases";
@@ -842,6 +842,9 @@ describe("Cloudflare Worker API", () => {
     const raw = await Bun.file(new URL("../wrangler.jsonc", import.meta.url)).text();
     const stripped = raw.replace(/^\s*\/\/.*$/gm, "");
     const config = JSON.parse(stripped) as {
+      cache?: {
+        enabled?: boolean;
+      };
       observability?: {
         enabled?: boolean;
         logs?: {
@@ -858,6 +861,7 @@ describe("Cloudflare Worker API", () => {
       };
     };
 
+    expect(config.cache?.enabled).toBe(true);
     expect(config.observability?.enabled).toBe(true);
     expect(config.observability?.logs?.enabled).toBe(true);
     expect(config.observability?.logs?.invocation_logs).toBe(true);
@@ -931,6 +935,348 @@ describe("Cloudflare Worker API", () => {
       logSpy.mockRestore();
       warnSpy.mockRestore();
       errorSpy.mockRestore();
+      db.close();
+    }
+  });
+
+  test("emits Workers Caching headers and Vary: Origin only on 200 public GET routes", async () => {
+    const { db, env } = createTestEnv({
+      ALLOWED_EXTENSION_IDS: "abcdefghijklmnopabcdefghijklmnop",
+    });
+    try {
+      const publicEndpoints = [
+        { path: "/api/health", tag: "sf6-read, sf6-health" },
+        { path: "/api/trajectory", tag: "sf6-read, sf6-trajectory" },
+        { path: "/api/history", tag: "sf6-read, sf6-history" },
+      ];
+
+      for (const ep of publicEndpoints) {
+        // Without Origin header
+        const resNoOrigin = await handleWorkerRequest(
+          new Request(`https://sf6-stats.example.workers.dev${ep.path}`),
+          env,
+        );
+        expect(resNoOrigin.status).toBe(200);
+        expect(resNoOrigin.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+        expect(resNoOrigin.headers.get("CDN-Cache-Control")).toBe("public, max-age=3600");
+        expect(resNoOrigin.headers.get("Cache-Tag")).toBe(ep.tag);
+        expect(resNoOrigin.headers.get("Vary")).toBe("Origin");
+        expect(resNoOrigin.headers.get("Access-Control-Allow-Origin")).toBeNull();
+
+        // With allowed extension Origin header
+        const resWithOrigin = await handleWorkerRequest(
+          new Request(`https://sf6-stats.example.workers.dev${ep.path}`, {
+            headers: { Origin: VALID_EXT_ORIGIN },
+          }),
+          env,
+        );
+        expect(resWithOrigin.status).toBe(200);
+        expect(resWithOrigin.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+        expect(resWithOrigin.headers.get("CDN-Cache-Control")).toBe("public, max-age=3600");
+        expect(resWithOrigin.headers.get("Cache-Tag")).toBe(ep.tag);
+        expect(resWithOrigin.headers.get("Vary")).toBe("Origin");
+        expect(resWithOrigin.headers.get("Access-Control-Allow-Origin")).toBe(VALID_EXT_ORIGIN);
+      }
+
+      // Auth routes, OPTIONS, and 4xx/5xx responses remain strictly no-store
+      const noStoreResponses: Response[] = [
+        await handleWorkerRequest(
+          new Request("https://sf6-stats.example.workers.dev/api/known-replays", {
+            headers: { Authorization: `Bearer ${VALID_TOKEN}` },
+          }),
+          env,
+        ),
+        await handleWorkerRequest(
+          new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${VALID_TOKEN}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ matches: [] }),
+          }),
+          env,
+        ),
+        await handleWorkerRequest(
+          new Request("https://sf6-stats.example.workers.dev/api/export.jsonl?type=matches", {
+            headers: { Authorization: `Bearer ${VALID_TOKEN}` },
+          }),
+          env,
+        ),
+        await handleWorkerRequest(
+          new Request("https://sf6-stats.example.workers.dev/api/health", {
+            method: "OPTIONS",
+            headers: { Origin: VALID_EXT_ORIGIN },
+          }),
+          env,
+        ),
+        await handleWorkerRequest(
+          new Request("https://sf6-stats.example.workers.dev/api/health", {
+            method: "POST",
+          }),
+          env,
+        ),
+        await handleWorkerRequest(
+          new Request("https://sf6-stats.example.workers.dev/api/trajectory?phase=-1"),
+          env,
+        ),
+        await handleWorkerRequest(
+          new Request("https://sf6-stats.example.workers.dev/api/known-replays", {
+            headers: {
+              Authorization: `Bearer ${VALID_TOKEN}`,
+              Origin: "https://evil.example.com",
+            },
+          }),
+          env,
+        ),
+        await handleWorkerRequest(
+          new Request("https://sf6-stats.example.workers.dev/api/unknown-route"),
+          env,
+        ),
+      ];
+
+      // 500 on DB failure
+      db.close();
+      noStoreResponses.push(
+        await handleWorkerRequest(
+          new Request("https://sf6-stats.example.workers.dev/api/health"),
+          env,
+        ),
+      );
+
+      for (const res of noStoreResponses) {
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        expect(res.headers.get("CDN-Cache-Control")).toBeNull();
+        expect(res.headers.get("Cache-Tag")).toBeNull();
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  test("purges sf6-read tag conditionally on POST /api/ingest and respects ?purge=false|force", async () => {
+    const { db, env } = createTestEnv();
+    const purgeCalls: WorkerCachePurgeOptions[] = [];
+    const ctx: ExecutionContextLike = {
+      waitUntil() {},
+      passThroughOnException() {},
+      cache: {
+        async purge(options): Promise<WorkerCachePurgeResult> {
+          purgeCalls.push(options);
+          return { success: true, errors: [] };
+        },
+      },
+    };
+
+    try {
+      // Invalid ?purge param returns 400 without mutating D1 or purging
+      const badPurgeRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest?purge=bogus", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            matches: [makeRawMatch({ replayId: "BAD_PURGE_1", uploadedAt: 1796000010 })],
+          }),
+        }),
+        env,
+        ctx,
+      );
+      expect(badPurgeRes.status).toBe(400);
+      expect(purgeCalls).toHaveLength(0);
+      const countAfterBad = await db
+        .prepare("SELECT COUNT(*) AS c FROM matches")
+        .first<{ c: number }>();
+      expect(countAfterBad?.c).toBe(0);
+
+      // ?purge=false skips purge even when matches are inserted
+      const skipRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest?purge=false", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            matches: [makeRawMatch({ replayId: "CACHE_1", uploadedAt: 1796000100 })],
+          }),
+        }),
+        env,
+        ctx,
+      );
+      expect(skipRes.status).toBe(200);
+      expect(purgeCalls).toHaveLength(0);
+
+      // Duplicate no-op ingest does not purge
+      const dupRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            matches: [makeRawMatch({ replayId: "CACHE_1", uploadedAt: 1796000100 })],
+          }),
+        }),
+        env,
+        ctx,
+      );
+      expect(dupRes.status).toBe(200);
+      expect(purgeCalls).toHaveLength(0);
+
+      // New match triggers sf6-read tag purge
+      const insertRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            matches: [makeRawMatch({ replayId: "CACHE_2", uploadedAt: 1796000200 })],
+          }),
+        }),
+        env,
+        ctx,
+      );
+      expect(insertRes.status).toBe(200);
+      expect(purgeCalls).toEqual([{ tags: ["sf6-read"] }]);
+
+      // Snapshot-only ingest triggers purge
+      const snapRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            playSnapshot: {
+              capturedAt: 1796000300,
+              cfnId: DEFAULT_CFN_ID,
+              seasonId: 14,
+              characters: [
+                {
+                  character_id: 1,
+                  character_tool_name: "ryu",
+                  league_info: {
+                    league_point: 35000,
+                    league_rank: 36,
+                    master_rating: 1508,
+                    master_rating_ranking: 0,
+                  },
+                },
+              ],
+            },
+          }),
+        }),
+        env,
+        ctx,
+      );
+      expect(snapRes.status).toBe(200);
+      expect(purgeCalls).toHaveLength(2);
+
+      // ?purge=force purges even on duplicate/empty ingest
+      const forceRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest?purge=force", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ matches: [] }),
+        }),
+        env,
+        ctx,
+      );
+      expect(forceRes.status).toBe(200);
+      expect(purgeCalls).toHaveLength(3);
+      expect(purgeCalls[2]).toEqual({ tags: ["sf6-read"] });
+    } finally {
+      db.close();
+    }
+  });
+
+  test("handles ctx.cache.purge failures non-fatally and logs cachePurged: false", async () => {
+    const { db, env } = createTestEnv();
+    const logSpy = spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      // Case 1: purge resolves with { success: false, errors }
+      const rateLimitedCtx: ExecutionContextLike = {
+        waitUntil() {},
+        passThroughOnException() {},
+        cache: {
+          async purge() {
+            return {
+              success: false,
+              errors: [{ code: 1001, message: "Rate limit exceeded" }],
+            };
+          },
+        },
+      };
+
+      const res1 = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            matches: [makeRawMatch({ replayId: "PURGE_FAIL_1", uploadedAt: 1796000400 })],
+          }),
+        }),
+        env,
+        rateLimitedCtx,
+      );
+      expect(res1.status).toBe(200);
+      const warn1 = JSON.parse(String(warnSpy.mock.calls[0]?.[0] ?? "{}")) as Record<string, unknown>;
+      expect(warn1.event).toBe("api.cache_purge_failed");
+      expect(warn1.errors).toEqual([{ code: 1001, message: "Rate limit exceeded" }]);
+      const info1 = JSON.parse(String(logSpy.mock.calls[0]?.[0] ?? "{}")) as Record<string, unknown>;
+      expect(info1.event).toBe("api.ingest");
+      expect(info1.cachePurged).toBe(false);
+
+      // Case 2: purge throws
+      const throwingCtx: ExecutionContextLike = {
+        waitUntil() {},
+        passThroughOnException() {},
+        cache: {
+          async purge() {
+            throw new Error("cache service unavailable");
+          },
+        },
+      };
+
+      const res2 = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            matches: [makeRawMatch({ replayId: "PURGE_FAIL_2", uploadedAt: 1796000500 })],
+          }),
+        }),
+        env,
+        throwingCtx,
+      );
+      expect(res2.status).toBe(200);
+      const warn2 = JSON.parse(String(warnSpy.mock.calls[1]?.[0] ?? "{}")) as Record<string, unknown>;
+      expect(warn2.event).toBe("api.cache_purge_failed");
+      expect(warn2.errorMessage).toBe("cache service unavailable");
+      const info2 = JSON.parse(String(logSpy.mock.calls[1]?.[0] ?? "{}")) as Record<string, unknown>;
+      expect(info2.event).toBe("api.ingest");
+      expect(info2.cachePurged).toBe(false);
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
       db.close();
     }
   });

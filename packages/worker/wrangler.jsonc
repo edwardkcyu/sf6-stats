@@ -3,6 +3,9 @@
   "name": "sf6-stats",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  "cache": {
+    "enabled": true
+  },
   "observability": {
     "enabled": true,
     "logs": {
