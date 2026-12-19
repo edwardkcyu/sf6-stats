@@ -1,19 +1,21 @@
 ---
 name: coderabbit-triage
 description: >-
-  Use this skill when monitoring, fetching, triaging, auto-addressing, or
-  replying to CodeRabbit AI review comments on pull requests in edwardkcyu/sf6-stats
-  until CI and CodeRabbit are green for final human review.
+  Opt-in/manual-only skill for fetching, triaging, addressing, or replying to
+  CodeRabbit AI review comments in edwardkcyu/sf6-stats when the user
+  explicitly requests a one-off second opinion. Primary PR review is pr-review.
 ---
 
-# CodeRabbit PR Monitor & Triage (`edwardkcyu/sf6-stats`)
+# CodeRabbit PR Monitor & Triage (`edwardkcyu/sf6-stats` — Opt-In / Manual-Only)
 
-Monitor GitHub Actions CI and CodeRabbit (`coderabbitai[bot]`) reviews, triage and auto-address high-signal feedback in the PR worktree while enforcing `AGENTS.md` and `spec/` (`spec/README.md`, `spec/PLAN.md`) constraints, and hand off to the user within a strict 2-round budget (never auto-merge).
+> **Opt-in only**: Local multi-agent review ([pr-review](../pr-review/SKILL.md)) is the primary automated PR reviewer. Never auto-trigger `@coderabbitai review` on PR open or pushes — CodeRabbit's free tier is capped at 1 review/hour. Use this skill only when the user explicitly requests a one-off CodeRabbit second opinion.
+
+Monitor GitHub Actions CI and manually triggered CodeRabbit (`coderabbitai[bot]`) reviews, triage and auto-address high-signal feedback in the PR worktree while enforcing `AGENTS.md` and `spec/` (`spec/README.md`, `spec/PLAN.md`) constraints, and hand off to the user within a strict 2-round budget (never auto-merge).
 
 ## Steps
 
-1. **Trigger, Monitor CI & CodeRabbit Until Complete**:
-   - **Mandatory Post-PR / Post-Push Review Trigger & Timer**: Immediately after opening a PR (`gh pr create`) or pushing a fix commit to an open PR (unless CodeRabbit has auto-paused under `auto_pause_after_reviewed_commits: 3`), trigger CodeRabbit via `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr comment <pr_number> --repo edwardkcyu/sf6-stats --body "@coderabbitai review"` (required because public repos with `< 10` stars skip automatic triggers), then call Antigravity's `schedule` tool (`DurationSeconds: 90`) in the **same turn** before ending the turn, and re-schedule every 90s (bounded retries up to ~10 minutes) until CI and CodeRabbit settle (never shell `sleep`).
+1. **Optional Manual Trigger & Monitor Until Complete**:
+   - **Only when explicitly requested by the user** (ideally once on the final candidate commit after [pr-review](../pr-review/SKILL.md) and CI are clean, unless CodeRabbit has auto-paused under `auto_pause_after_reviewed_commits: 3`), trigger CodeRabbit via `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr comment <pr_number> --repo edwardkcyu/sf6-stats --body "@coderabbitai review"`, then call Antigravity's `schedule` tool (`DurationSeconds: 90`) in the **same turn** before ending the turn, and re-schedule every 90s (bounded retries up to ~10 minutes) until CI and CodeRabbit settle (never shell `sleep`).
    From a **trusted `main` checkout**, inspect check runs and CodeRabbit feedback:
    - `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr checks <pr_number> --repo edwardkcyu/sf6-stats`
    - [fetch-coderabbit-reviews.sh](./scripts/fetch-coderabbit-reviews.sh) (`./.agents/skills/coderabbit-triage/scripts/fetch-coderabbit-reviews.sh <pr_number>`) — outputs check status, the latest review summary only, and unresolved GraphQL review threads.
