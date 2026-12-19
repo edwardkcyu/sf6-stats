@@ -24,7 +24,9 @@ reviews:
     Only /api/ingest mutates D1 state and is gated by INGEST_TOKEN Bearer authentication and CORS origin checks.
     Critical security risks: leaking INGEST_TOKEN, Capcom ID cookies/session tokens, work emails, .env/.dev.vars, .wrangler/, data/ or .db files, or personal notes into git or logs; auth/CORS bypasses on /api/ingest; SQL injection in D1 queries; or unsafe GitHub Actions permissions/workflows.
   auto_review:
-    enabled: true
+    # Disabled to preserve the 1 review/hour free-tier quota; local multi-agent pr-review is primary.
+    # Trigger manually on-demand with `@coderabbitai review` when a one-off second opinion is desired.
+    enabled: false
     drafts: false
     auto_pause_after_reviewed_commits: 3
     ignore_title_keywords:

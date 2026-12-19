@@ -133,6 +133,30 @@ describe("PR #1 workspace bootstrap", () => {
     ).toBe(true);
   });
 
+  test("local multi-agent pr-review is primary and CodeRabbit auto-review is disabled", async () => {
+    const coderabbitCfg = await Bun.file(new URL(".coderabbit.yaml", WORKTREE_ROOT)).text();
+    expect(coderabbitCfg).toMatch(/auto_review:[\s\S]*?enabled:\s*false/);
+
+    const rubric = await Bun.file(
+      new URL(".agents/skills/pr-review/references/review-rubric.md", WORKTREE_ROOT),
+    ).text();
+    expect(rubric).toContain("<!-- sf6-antigravity-pr-review -->");
+    expect(rubric).toContain("Public-Repo Privacy & Log Safety");
+    expect(rubric).toContain("Pure Bun & Cloudflare `workerd` Stack");
+    expect(rubric).toContain("SF6 Domain Invariants");
+    expect(rubric).toContain("D1 Migration & Query Safety");
+
+    expect(
+      existsSync(
+        new URL(".agents/skills/pr-review/references/multi-review-workflow.md", WORKTREE_ROOT),
+      ),
+    ).toBe(true);
+
+    const agentsMd = await Bun.file(new URL("AGENTS.md", WORKTREE_ROOT)).text();
+    expect(agentsMd).toContain("pr-review/SKILL.md");
+    expect(agentsMd).not.toContain('--body "@coderabbitai review"');
+  });
+
   test("skill shell scripts pass bash -n without Python dependencies", async () => {
     const scripts = [
       ".agents/skills/git-pr-workflow/scripts/ensure-git-identity.sh",
