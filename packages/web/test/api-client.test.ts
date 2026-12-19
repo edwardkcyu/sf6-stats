@@ -27,7 +27,6 @@ import type { GameHistoryQueryOptions } from "../src/types";
 const BASE_FILTERS: ApiFilterQuery = {
   charId: "ryu",
   phaseId: null,
-  patchVersion: "all",
   oppControlType: "all",
   dateFrom: "",
   dateTo: "",
@@ -55,7 +54,6 @@ describe("Worker API client URL builders", () => {
       {
         charId: "all",
         phaseId: 14,
-        patchVersion: "4.02",
         oppControlType: "modern",
         dateFrom: "2026-12-01",
         dateTo: "2026-12-10",
@@ -64,7 +62,7 @@ describe("Worker API client URL builders", () => {
       "Pacific/Auckland",
     );
     expect(aucklandUrl).toBe(
-      `https://sf6-stats.example.workers.dev/api/trajectory?char=all&phase=14&patch=4.02&control=modern&fromTs=${fromExpected}&toTs=${toExpected}`,
+      `https://sf6-stats.example.workers.dev/api/trajectory?char=all&phase=14&control=modern&fromTs=${fromExpected}&toTs=${toExpected}`,
     );
 
     const localFrom = localDayEpochBounds("2026-12-01").fromTs;

@@ -185,11 +185,10 @@ export function MrTrajectory({ points, lpPoints, loading, initialLoaded }: MrTra
                 : "DRAW";
           const myChar = escapeHtml(formatCharacterName(pt.myCharId));
           const phaseName = escapeHtml(pt.phaseName);
-          const patchVersion = escapeHtml(pt.patchVersion);
           const oppLabel = `${escapeHtml(formatCharacterName(pt.oppCharId))} (${escapeHtml(pt.oppControlType)})`;
           return [
             `<strong>Match #${pt.matchIndex}</strong> · ${escapeHtml(formatUnixDateTime(pt.playedAt))}`,
-            `${myChar} · ${phaseName} (Patch ${patchVersion})`,
+            `${myChar} · ${phaseName}`,
             `MR: <strong>${pt.mr}</strong> (${escapeHtml(formatSigned(pt.mrDelta))}) · ${resLabel}`,
             `vs ${oppLabel}${pt.oppMr !== null ? ` · ${pt.oppMr} MR` : ""}`,
             `25-EMA: ${pt.ema25.toFixed(1)} · 100-EMA: ${pt.ema100.toFixed(1)}`,
@@ -319,11 +318,10 @@ export function MrTrajectory({ points, lpPoints, loading, initialLoaded }: MrTra
                 : "DRAW";
           const myChar = escapeHtml(formatCharacterName(pt.myCharId));
           const phaseName = escapeHtml(pt.phaseName);
-          const patchVersion = escapeHtml(pt.patchVersion);
           const oppLabel = `${escapeHtml(formatCharacterName(pt.oppCharId))} (${escapeHtml(pt.oppControlType)})`;
           return [
             `<strong>Match #${pt.matchIndex}</strong> · ${escapeHtml(formatUnixDateTime(pt.playedAt))}`,
-            `${myChar} · ${phaseName} (Patch ${patchVersion})`,
+            `${myChar} · ${phaseName}`,
             `LP: <strong>${pt.lp.toLocaleString()}</strong> (${escapeHtml(formatSigned(pt.lpDelta))}) · ${resLabel}`,
             `vs ${oppLabel}${pt.oppLp !== null ? ` · ${pt.oppLp.toLocaleString()} LP` : ""}`,
             `25-EMA: ${pt.ema25.toLocaleString(undefined, { maximumFractionDigits: 1 })}`,

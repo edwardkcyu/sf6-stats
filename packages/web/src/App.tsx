@@ -36,7 +36,6 @@ import { MrTrajectory } from "./views/MrTrajectory";
 const INITIAL_FILTER_QUERY: ApiFilterQuery = {
   charId: "",
   phaseId: null,
-  patchVersion: "all",
   oppControlType: "all",
   dateFrom: "",
   dateTo: "",
@@ -44,7 +43,6 @@ const INITIAL_FILTER_QUERY: ApiFilterQuery = {
 
 const EMPTY_OPTIONS: FilterOptions = {
   phases: [],
-  patches: [],
   characters: [DEFAULT_MAIN_CHAR],
   minPlayedAt: null,
   maxPlayedAt: null,
@@ -276,7 +274,6 @@ export function App() {
     () => ({
       charId: resolvedCharId,
       phaseId: resolvedPhaseId,
-      patchVersion: filterQuery.patchVersion,
       oppControlType: filterQuery.oppControlType,
       dateFrom: filterQuery.dateFrom,
       dateTo: filterQuery.dateTo,
@@ -288,7 +285,6 @@ export function App() {
     () => ({
       charId: defaultCharId,
       phaseId: defaultPhaseId,
-      patchVersion: "all",
       oppControlType: "all",
       dateFrom: "",
       dateTo: "",

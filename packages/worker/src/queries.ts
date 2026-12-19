@@ -72,7 +72,6 @@ function escapeSqlLikePattern(raw: string): string {
 interface ParsedCommonFilters {
   charId: string;
   phaseId: number | "all" | null;
-  patchVersion: string | "all";
   oppControlType: "all" | "classic" | "modern";
   fromSec: number | null;
   toSec: number | null;
@@ -97,10 +96,6 @@ function parseCommonFilters(url: URL, config: WorkerConfig): ParsedCommonFilters
       phaseId = parsed;
     }
   }
-
-  const rawPatch = url.searchParams.get("patch");
-  const patchVersion =
-    rawPatch === null || rawPatch.trim().length === 0 ? "all" : rawPatch.trim();
 
   const rawControl = url.searchParams.get("control");
   let oppControlType: "all" | "classic" | "modern" = "all";
@@ -143,7 +138,6 @@ function parseCommonFilters(url: URL, config: WorkerConfig): ParsedCommonFilters
   return {
     charId,
     phaseId,
-    patchVersion,
     oppControlType,
     fromSec,
     toSec,
@@ -166,10 +160,6 @@ function buildMatchFilterWhere(
   if (resolvedPhaseId !== "all") {
     clauses.push(`${p}phase_id = ?`);
     params.push(resolvedPhaseId);
-  }
-  if (filters.patchVersion !== "all") {
-    clauses.push("p.patch_version = ?");
-    params.push(filters.patchVersion);
   }
   if (filters.oppControlType !== "all") {
     clauses.push(`${p}opp_control_type = ?`);
@@ -221,14 +211,13 @@ async function loadFilterOptions(db: D1DatabaseLike) {
         `SELECT
            p.phase_id,
            p.name AS phase_name,
-           p.season,
-           p.patch_version
+           p.season
          FROM match_phase_stats mps
          JOIN phases p ON p.phase_id = mps.phase_id
          WHERE mps.games > 0
          ORDER BY p.phase_id DESC`,
       )
-      .all<{ phase_id: number; phase_name: string; season: number; patch_version: string }>(),
+      .all<{ phase_id: number; phase_name: string; season: number }>(),
     db
       .prepare(
         `SELECT my_char_id, games
@@ -245,20 +234,14 @@ async function loadFilterOptions(db: D1DatabaseLike) {
       .first<{ max_played_at: number | null }>(),
   ]);
 
-  const patchesSet = new Set<string>();
-  const phases = phasesRes.results.map((r) => {
-    patchesSet.add(r.patch_version);
-    return {
-      phaseId: r.phase_id,
-      phaseName: r.phase_name,
-      season: r.season,
-      patchVersion: r.patch_version,
-    };
-  });
+  const phases = phasesRes.results.map((r) => ({
+    phaseId: r.phase_id,
+    phaseName: r.phase_name,
+    season: r.season,
+  }));
 
   return {
     phases,
-    patches: Array.from(patchesSet).sort((a, b) => b.localeCompare(a)),
     characters: charsRes.results.map((r) => r.my_char_id),
     minPlayedAt: minRow?.min_played_at ?? null,
     maxPlayedAt: maxRow?.max_played_at ?? null,
@@ -328,7 +311,6 @@ interface TrajectoryMatchRow {
   played_at: number;
   phase_id: number;
   phase_name: string;
-  patch_version: string;
   my_char_id: string;
   result: number;
   rating_type: "MR" | "LP";
@@ -388,7 +370,6 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
            m.played_at,
            m.phase_id,
            p.name AS phase_name,
-           p.patch_version,
            m.my_char_id,
            m.result,
            m.rating_type,
@@ -426,7 +407,6 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
     playedAt: number;
     phaseId: number;
     phaseName: string;
-    patchVersion: string;
     myCharId: string;
     mr: number;
     mrBefore: number | null;
@@ -442,7 +422,6 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
     playedAt: number;
     phaseId: number;
     phaseName: string;
-    patchVersion: string;
     myCharId: string;
     lp: number;
     lpBefore: number | null;
@@ -497,7 +476,6 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
           playedAt: row.played_at,
           phaseId: row.phase_id,
           phaseName: row.phase_name,
-          patchVersion: row.patch_version,
           myCharId: row.my_char_id,
           mr,
           mrBefore: row.my_mr_before,
@@ -517,7 +495,6 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
           playedAt: row.played_at,
           phaseId: row.phase_id,
           phaseName: row.phase_name,
-          patchVersion: row.patch_version,
           myCharId: row.my_char_id,
           lp,
           lpBefore: row.my_lp_before,
@@ -629,7 +606,6 @@ interface HistorySqlRow {
   played_at: number;
   phase_id: number;
   phase_name: string;
-  patch_version: string;
   my_char_id: string;
   my_side: number | null;
   result: number;
@@ -830,7 +806,6 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
            COALESCE(SUM(CASE WHEN m.result = 2 THEN 1 ELSE 0 END), 0) AS draws,
            COALESCE(SUM(m.mr_delta), 0) AS net_mr
          FROM matches m
-         JOIN phases p ON p.phase_id = m.phase_id
          JOIN opp_lifetime ol ON ol.opp_cfn_id = m.opp_cfn_id
          ${fullWhereSql}`,
       )
@@ -845,7 +820,6 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
            m.played_at,
            m.phase_id,
            p.name AS phase_name,
-           p.patch_version,
            m.my_char_id,
            m.my_side,
            m.result,
@@ -891,7 +865,6 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
            COALESCE(SUM(CASE WHEN m.result = 2 THEN 1 ELSE 0 END), 0) AS draws,
            COALESCE(SUM(m.mr_delta), 0) AS net_mr
          FROM matches m
-         JOIN phases p ON p.phase_id = m.phase_id
          ${fullWhereSql}`,
       )
       .bind(...filterParams)
@@ -911,7 +884,6 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
              m.played_at,
              m.phase_id,
              p.name AS phase_name,
-             p.patch_version,
              m.my_char_id,
              m.my_side,
              m.result,
@@ -967,7 +939,6 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
            pm.played_at,
            pm.phase_id,
            pm.phase_name,
-           pm.patch_version,
            pm.my_char_id,
            pm.my_side,
            pm.result,
@@ -1097,7 +1068,6 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
       playedAt: r.played_at,
       phaseId: r.phase_id,
       phaseName: r.phase_name,
-      patchVersion: r.patch_version,
       myCharId: r.my_char_id,
       mySide: r.my_side,
       result: r.result,

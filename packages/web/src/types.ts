@@ -4,7 +4,6 @@ import type { ControlType, MatchResult } from "@sf6-stats/shared/constants";
 export interface DashboardFilters {
   charId: string;
   phaseId: number | "all";
-  patchVersion: string | "all";
   oppControlType: "all" | "classic" | "modern";
   dateFrom: string;
   dateTo: string;
@@ -15,13 +14,11 @@ export interface PhaseOption {
   phaseId: number;
   phaseName: string;
   season: number;
-  patchVersion: string;
 }
 
 /** Available filter options derived from the Worker D1 dataset. */
 export interface FilterOptions {
   phases: PhaseOption[];
-  patches: string[];
   characters: string[];
   minPlayedAt: number | null;
   maxPlayedAt: number | null;
@@ -72,7 +69,6 @@ export interface MrTrajectoryPoint {
   playedAt: number;
   phaseId: number;
   phaseName: string;
-  patchVersion: string;
   myCharId: string;
   mr: number;
   mrBefore: number | null;
@@ -96,7 +92,6 @@ export interface LpTrajectoryPoint {
   playedAt: number;
   phaseId: number;
   phaseName: string;
-  patchVersion: string;
   myCharId: string;
   lp: number;
   lpBefore: number | null;
@@ -157,7 +152,6 @@ export interface GameHistoryRow {
   playedAt: number;
   phaseId: number;
   phaseName: string;
-  patchVersion: string;
   myCharId: string;
   mySide: number | null;
   result: MatchResult;
