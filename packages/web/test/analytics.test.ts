@@ -19,7 +19,6 @@ function makeMrPoint(overrides: Partial<MrTrajectoryPoint>): MrTrajectoryPoint {
     playedAt: 1795591272,
     phaseId: 14,
     phaseName: "Phase 14",
-    patchVersion: "4.02",
     myCharId: "ryu",
     mr: 1500,
     mrBefore: 1492,
@@ -38,7 +37,6 @@ function makeLpPoint(overrides: Partial<LpTrajectoryPoint>): LpTrajectoryPoint {
     playedAt: 1795591272,
     phaseId: 14,
     phaseName: "Phase 14",
-    patchVersion: "4.02",
     myCharId: "ryu",
     lp: 20000,
     lpBefore: 19950,
@@ -180,7 +178,6 @@ describe("selectUnlinkedProfileMr", () => {
     const baseFilters: DashboardFilters = {
       charId: "ryu",
       phaseId: 14,
-      patchVersion: "all",
       oppControlType: "all",
       dateFrom: "",
       dateTo: "",

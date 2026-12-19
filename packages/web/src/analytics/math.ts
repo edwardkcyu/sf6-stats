@@ -267,7 +267,6 @@ export function selectUnlinkedProfileMr(
     return null;
   }
   if (
-    filters.patchVersion !== "all" ||
     filters.oppControlType !== "all" ||
     filters.dateFrom !== "" ||
     filters.dateTo !== ""

@@ -119,9 +119,6 @@ function appendCommonFilterParams(
   if (filters.phaseId !== null) {
     params.set("phase", String(filters.phaseId));
   }
-  if (filters.patchVersion !== "all" && filters.patchVersion.trim().length > 0) {
-    params.set("patch", filters.patchVersion.trim());
-  }
   if (filters.oppControlType !== "all") {
     params.set("control", filters.oppControlType);
   }

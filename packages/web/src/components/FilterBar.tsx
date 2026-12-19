@@ -22,7 +22,6 @@ export function FilterBar({
 }: FilterBarProps) {
   const charIdInput = useId();
   const phaseInput = useId();
-  const patchInput = useId();
   const dateFromInput = useId();
   const dateToInput = useId();
 
@@ -32,7 +31,6 @@ export function FilterBar({
   const isDirty =
     filters.charId !== defaultFilters.charId ||
     filters.phaseId !== defaultFilters.phaseId ||
-    filters.patchVersion !== defaultFilters.patchVersion ||
     filters.oppControlType !== defaultFilters.oppControlType ||
     filters.dateFrom !== defaultFilters.dateFrom ||
     filters.dateTo !== defaultFilters.dateTo;
@@ -75,24 +73,7 @@ export function FilterBar({
           <option value="all">All Phases</option>
           {options.phases.map((ph) => (
             <option key={ph.phaseId} value={String(ph.phaseId)}>
-              {ph.phaseName} (S{ph.season} · {ph.patchVersion})
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="filter-group">
-        <label htmlFor={patchInput}>Patch</label>
-        <select
-          id={patchInput}
-          disabled={disabled}
-          value={filters.patchVersion}
-          onChange={(e) => onChange({ ...filters, patchVersion: e.target.value })}
-        >
-          <option value="all">All Patches</option>
-          {options.patches.map((patch) => (
-            <option key={patch} value={patch}>
-              Patch {patch}
+              {ph.phaseName} (S{ph.season})
             </option>
           ))}
         </select>

@@ -142,7 +142,6 @@ function makeHistoryRow(overrides: Partial<GameHistoryRow> = {}): GameHistoryRow
     playedAt: 1795591272,
     phaseId: 14,
     phaseName: "Phase 14",
-    patchVersion: "4.02",
     myCharId: "ryu",
     mySide: 1,
     result: 1,

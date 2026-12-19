@@ -411,7 +411,7 @@ describe("D1 read optimization (0002_read_stats, query plans, triggers, single-p
 
       const filterPhasesPlan = explainQueryPlan(
         db,
-        "SELECT p.phase_id, p.name AS phase_name, p.season, p.patch_version FROM match_phase_stats mps JOIN phases p ON p.phase_id = mps.phase_id WHERE mps.games > 0 ORDER BY p.phase_id DESC",
+        "SELECT p.phase_id, p.name AS phase_name, p.season FROM match_phase_stats mps JOIN phases p ON p.phase_id = mps.phase_id WHERE mps.games > 0 ORDER BY p.phase_id DESC",
       );
       expect(filterPhasesPlan.join(" ")).toContain("mps");
       expect(filterPhasesPlan.join(" ")).not.toContain("matches");
@@ -648,6 +648,8 @@ describe("D1 read optimization (0002_read_stats, query plans, triggers, single-p
       expect(mixBody.filterOptions.minPlayedAt).toBe(1796000100);
       expect(mixBody.filterOptions.maxPlayedAt).toBe(1796000300);
       expect(mixBody.filterOptions.phases.map((p) => p.phaseId)).toEqual([14, 13]);
+      expect("patches" in mixBody.filterOptions).toBe(false);
+      expect(mixBody.filterOptions.phases.every((p) => !("patchVersion" in p))).toBe(true);
 
       // 5. char=all resolves latest phase via match_phase_stats
       const allCharRes = await handleWorkerRequest(
