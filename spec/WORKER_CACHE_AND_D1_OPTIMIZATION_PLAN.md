@@ -1,7 +1,7 @@
 # Worker Edge Caching & D1 Read Optimization — Design, Spec & Implementation Plan
 
-> **Spec Status**: ⬜ Not Started  
-> **Spec Progress**: 0 / 2 PRs merged (PR A & PR B scoped) · Last updated: 2026-12-15  
+> **Spec Status**: 🚧 In Progress  
+> **Spec Progress**: 1 / 2 PRs merged (PR A done; PR B pending) · Last updated: 2026-12-16  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [AUTOMATED_SYNC_PLAN.md](./AUTOMATED_SYNC_PLAN.md), [DAILY_PERFORMANCE_PLAN.md](./DAILY_PERFORMANCE_PLAN.md)
 
 > **Target Profile**: CFN `1155748759` · Primary Character: `ryu` (`character_id: 1`)
@@ -222,7 +222,7 @@ flowchart LR
 
 | PR | Scope | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| PR A | Worker (D1 + Queries) | `perf(worker): eliminate D1 full-table and double-slice scans via metadata counters, indexes, and single-pass trajectory KPIs` | ⬜ Not Started | — | Pending implementation. |
+| PR A | Worker (D1 + Queries) | `perf(worker): eliminate D1 full-table and double-slice scans via metadata counters, indexes, and single-pass trajectory KPIs` | ✅ Done | `pr-a-worker-d1-read-optimization` | Migration `0002_read_stats.sql`, trigger-maintained counters, indexed `MIN`/`MAX`, `match_phase_stats` for `char=all` phase lookup, and single-pass trajectory KPIs. |
 | PR B | Worker (Edge Cache) | `perf(worker): enable Workers Caching for public read endpoints with tag purge on ingest` | ⬜ Not Started | — | Pending implementation; requires Wrangler >= 4.69.0. |
 
 ### PR Scope Breakdown

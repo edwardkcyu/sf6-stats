@@ -658,7 +658,7 @@ export async function ingestIntoD1(
 
   if (newMatches.length === 0 && newSnapshots.length === 0) {
     const totalRow = await db
-      .prepare("SELECT COUNT(*) AS c FROM matches")
+      .prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats")
       .first<{ c: number }>();
     return {
       status: "ok",
@@ -1002,7 +1002,9 @@ export async function ingestIntoD1(
 
   await executeSingleAtomicBatch(db, statements);
 
-  const totalRow = await db.prepare("SELECT COUNT(*) AS c FROM matches").first<{ c: number }>();
+  const totalRow = await db
+    .prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats")
+    .first<{ c: number }>();
 
   return {
     status: "ok",

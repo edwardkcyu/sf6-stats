@@ -119,6 +119,16 @@ describe("D1 backfill script", () => {
         .prepare("SELECT COUNT(*) AS c FROM rating_snapshots")
         .first<{ c: number }>();
       expect(snapCount?.c).toBe(1);
+
+      const charStats = await adapter
+        .prepare("SELECT games FROM match_char_stats WHERE my_char_id = 'ryu'")
+        .first<{ games: number }>();
+      expect(charStats?.games).toBe(2);
+
+      const phaseStats = await adapter
+        .prepare("SELECT games FROM match_phase_stats WHERE phase_id = 14")
+        .first<{ games: number }>();
+      expect(phaseStats?.games).toBe(2);
     } finally {
       adapter.close();
     }
