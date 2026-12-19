@@ -293,7 +293,14 @@ export async function runBackfillHttp(
       ratingSnapshots: isLast ? options.snapshots : [],
     };
 
-    const res = await fetchImpl(`${baseUrl}/api/ingest`, {
+    const priorMutations = insertedCount > 0 || snapshotsInserted > 0;
+    const ingestUrl = !isLast
+      ? `${baseUrl}/api/ingest?purge=false`
+      : priorMutations
+        ? `${baseUrl}/api/ingest?purge=force`
+        : `${baseUrl}/api/ingest`;
+
+    const res = await fetchImpl(ingestUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -305,7 +312,7 @@ export async function runBackfillHttp(
 
     if (res.status >= 300 && res.status < 400) {
       throw new Error(
-        `Refusing HTTP redirect (${res.status}) on credentialed backfill request to ${baseUrl}/api/ingest`,
+        `Refusing HTTP redirect (${res.status}) on credentialed backfill request to ${ingestUrl}`,
       );
     }
 

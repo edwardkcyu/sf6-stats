@@ -13,6 +13,42 @@ import {
 } from "./queries";
 
 const AUTH_API_PATHS = new Set(["/api/known-replays", "/api/ingest", "/api/export.jsonl"]);
+const PUBLIC_BROWSER_CACHE_CONTROL = "public, max-age=0, must-revalidate";
+const PUBLIC_CDN_CACHE_CONTROL = "public, max-age=3600";
+const READ_CACHE_TAG = "sf6-read";
+
+type IngestPurgeMode = "auto" | "skip" | "force";
+
+function publicReadHeaders(
+  endpointTag: string,
+  corsHeaders: Record<string, string>,
+): Record<string, string> {
+  return {
+    ...corsHeaders,
+    "Cache-Control": PUBLIC_BROWSER_CACHE_CONTROL,
+    "CDN-Cache-Control": PUBLIC_CDN_CACHE_CONTROL,
+    "Cache-Tag": `${READ_CACHE_TAG}, ${endpointTag}`,
+    Vary: "Origin",
+  };
+}
+
+function parseIngestPurgeMode(url: URL): IngestPurgeMode {
+  const raw = url.searchParams.get("purge");
+  if (raw === null || raw.trim().length === 0) {
+    return "auto";
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true") {
+    return "auto";
+  }
+  if (normalized === "false") {
+    return "skip";
+  }
+  if (normalized === "force") {
+    return "force";
+  }
+  throw new QueryParamError("Query parameter 'purge' must be 'true', 'false', or 'force'");
+}
 
 function logEvent(
   level: "info" | "warn" | "error",
@@ -56,7 +92,7 @@ function methodNotAllowed(allowed: string, corsHeaders: Record<string, string>):
 export async function handleWorkerRequest(
   request: Request,
   env: WorkerEnv,
-  _ctx?: ExecutionContextLike,
+  ctx?: ExecutionContextLike,
 ): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname;
@@ -96,7 +132,7 @@ export async function handleWorkerRequest(
         return methodNotAllowed("GET, OPTIONS", cors.headers);
       }
       const health = await handleHealth(env.DB, config);
-      return jsonResponse(health, 200, cors.headers);
+      return jsonResponse(health, 200, publicReadHeaders("sf6-health", cors.headers));
     }
 
     if (pathname === "/api/trajectory") {
@@ -104,7 +140,7 @@ export async function handleWorkerRequest(
         return methodNotAllowed("GET, OPTIONS", cors.headers);
       }
       const trajectory = await handleTrajectory(env.DB, url, config);
-      return jsonResponse(trajectory, 200, cors.headers);
+      return jsonResponse(trajectory, 200, publicReadHeaders("sf6-trajectory", cors.headers));
     }
 
     if (pathname === "/api/history") {
@@ -112,7 +148,7 @@ export async function handleWorkerRequest(
         return methodNotAllowed("GET, OPTIONS", cors.headers);
       }
       const history = await handleHistory(env.DB, url, config);
-      return jsonResponse(history, 200, cors.headers);
+      return jsonResponse(history, 200, publicReadHeaders("sf6-history", cors.headers));
     }
 
     if (pathname === "/api/known-replays") {
@@ -148,6 +184,8 @@ export async function handleWorkerRequest(
         return jsonResponse({ error: auth.error }, auth.status, cors.headers);
       }
 
+      const purgeMode = parseIngestPurgeMode(url);
+
       const bodyResult = await readJsonBodyWithLimit(request);
       if (!bodyResult.ok) {
         logEvent("warn", "api.client_error", {
@@ -166,6 +204,34 @@ export async function handleWorkerRequest(
         trackedCfnId: config.trackedCfnId,
         primaryCharId: config.primaryCharId,
       });
+
+      const hasMutations = result.insertedCount > 0 || result.snapshotsInserted > 0;
+      const shouldPurge = purgeMode === "force" || (purgeMode === "auto" && hasMutations);
+      let cachePurged = false;
+      if (shouldPurge && ctx?.cache) {
+        try {
+          const purgeResult = await ctx.cache.purge({ tags: [READ_CACHE_TAG] });
+          if (purgeResult.success) {
+            cachePurged = true;
+          } else {
+            logEvent("warn", "api.cache_purge_failed", {
+              method,
+              path: pathname,
+              tags: [READ_CACHE_TAG],
+              errors: purgeResult.errors,
+            });
+          }
+        } catch (purgeError) {
+          logEvent("warn", "api.cache_purge_failed", {
+            method,
+            path: pathname,
+            tags: [READ_CACHE_TAG],
+            errorName: purgeError instanceof Error ? purgeError.name : "UnknownError",
+            errorMessage: purgeError instanceof Error ? purgeError.message : String(purgeError),
+          });
+        }
+      }
+
       logEvent("info", "api.ingest", {
         method,
         path: pathname,
@@ -177,6 +243,7 @@ export async function handleWorkerRequest(
         snapshotsReceived: result.snapshotsReceived,
         snapshotsInserted: result.snapshotsInserted,
         tailSettlementsCount: result.tailSettlements.length,
+        cachePurged,
       });
       return jsonResponse(result, 200, cors.headers);
     }

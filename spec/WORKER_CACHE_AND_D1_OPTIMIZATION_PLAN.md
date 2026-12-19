@@ -1,7 +1,7 @@
 # Worker Edge Caching & D1 Read Optimization — Design, Spec & Implementation Plan
 
-> **Spec Status**: 🚧 In Progress  
-> **Spec Progress**: 1 / 2 PRs merged (PR A done; PR B pending) · Last updated: 2026-12-16  
+> **Spec Status**: ✅ Done  
+> **Spec Progress**: 2 / 2 PRs merged (PR A & PR B done) · Last updated: 2026-12-19  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [AUTOMATED_SYNC_PLAN.md](./AUTOMATED_SYNC_PLAN.md), [DAILY_PERFORMANCE_PLAN.md](./DAILY_PERFORMANCE_PLAN.md)
 
 > **Target Profile**: CFN `1155748759` · Primary Character: `ryu` (`character_id: 1`)
@@ -153,11 +153,17 @@ flowchart LR
 #### 2. Execution Context Types (`packages/worker/src/env.ts`)
 - Extend `ExecutionContextLike` with optional Workers Cache interface:
   ```ts
-  export interface WorkerCachePurgeOptions {
-    tags?: string[];
-    prefixes?: string[];
-    everything?: boolean;
-  }
+  export type WorkerCachePurgeOptions =
+    | {
+        tags?: string[];
+        pathPrefixes?: string[];
+        purgeEverything?: never;
+      }
+    | {
+        purgeEverything: true;
+        tags?: never;
+        pathPrefixes?: never;
+      };
 
   export interface WorkerCachePurgeError {
     code: number;
@@ -210,8 +216,9 @@ flowchart LR
   - `src/ingest.ts` — use `match_char_stats` for `totalMatches` count.
   - `src/env.ts` — optional `WorkerCacheLike` on `ExecutionContextLike`.
   - `src/index.ts` — public GET cache headers (`CDN-Cache-Control`, `Cache-Tag`, `Vary: Origin`, `Cache-Control`) and tag purge on `POST /api/ingest`.
+  - `src/scripts/backfill.ts` — send `?purge=false` on non-final chunks and `?purge=force` on the final chunk when prior chunks mutated D1 so multi-chunk HTTP backfills trigger at most 1 cache purge.
   - `wrangler.jsonc` — enable `"cache": { "enabled": true }`.
-  - `test/d1-adapter.ts`, `test/queries.test.ts`, `test/worker.test.ts` — apply all migrations, assert `EXPLAIN QUERY PLAN` uses indexes/counter tables without full scans, verify KPI parity (including `null` `netMr` / `peakMr` / `lowMr`), and verify cache headers + purge behavior.
+  - `test/d1-adapter.ts`, `test/queries.test.ts`, `test/worker.test.ts`, `test/backfill.test.ts` — apply all migrations, assert `EXPLAIN QUERY PLAN` uses indexes/counter tables without full scans, verify KPI parity (including `null` `netMr` / `peakMr` / `lowMr`), and verify cache headers + purge behavior.
 - **`packages/shared`**, **`packages/web`**, **`packages/extension`**, **`packages/cli`**: No changes required.
 
 ---
@@ -223,7 +230,7 @@ flowchart LR
 | PR | Scope | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PR A | Worker (D1 + Queries) | `perf(worker): eliminate D1 full-table and double-slice scans via metadata counters, indexes, and single-pass trajectory KPIs` | ✅ Done | `pr-a-worker-d1-read-optimization` | Migration `0002_read_stats.sql`, trigger-maintained counters, indexed `MIN`/`MAX`, `match_phase_stats` for `char=all` phase lookup, and single-pass trajectory KPIs. |
-| PR B | Worker (Edge Cache) | `perf(worker): enable Workers Caching for public read endpoints with tag purge on ingest` | ⬜ Not Started | — | Pending implementation; requires Wrangler >= 4.69.0. |
+| PR B | Worker (Edge Cache) | `perf(worker): enable Workers Caching for public read endpoints with tag purge on ingest` | ✅ Done | `pr-b-worker-edge-caching` | Enabled Workers Caching in `wrangler.jsonc`, public GET cache headers with `Vary: Origin`, conditional `sf6-read` tag purge on `POST /api/ingest` (`?purge=false\|force` + single-purge backfill), and aligned `WorkerCachePurgeOptions` with Cloudflare's `pathPrefixes`/`purgeEverything` API. |
 
 ### PR Scope Breakdown
 

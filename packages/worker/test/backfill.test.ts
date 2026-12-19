@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { DEFAULT_CFN_ID, type ArchiveMatch, type RatingSnapshot } from "@sf6-stats/shared";
+import type { ExecutionContextLike, WorkerCachePurgeOptions } from "../src/env";
 import { handleWorkerRequest } from "../src/index";
 import { DEFAULT_PHASES } from "../src/phases";
 import {
@@ -253,6 +254,77 @@ describe("D1 backfill script", () => {
       expect(res2.insertedCount).toBe(0);
       expect(res2.duplicateCount).toBe(2);
       expect(res2.snapshotsInserted).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("runBackfillHttp triggers at most one cache purge on multi-chunk backfills", async () => {
+    const db = createMigratedTestDb();
+    const env = {
+      DB: db,
+      INGEST_TOKEN: "backfill-token",
+      TRACKED_CFN_ID: String(DEFAULT_CFN_ID),
+      PRIMARY_CHAR_ID: "ryu",
+    };
+    const purgeCalls: WorkerCachePurgeOptions[] = [];
+    const ctx: ExecutionContextLike = {
+      waitUntil() {},
+      passThroughOnException() {},
+      cache: {
+        async purge(options) {
+          purgeCalls.push(options);
+          return { success: true, errors: [] };
+        },
+      },
+    };
+
+    try {
+      const fetchImpl: FetchLike = (input, init) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        return handleWorkerRequest(req, env, ctx);
+      };
+
+      // Fresh 2-chunk backfill -> exactly 1 purge on final chunk
+      await runBackfillHttp({
+        url: "https://sf6-stats.example.workers.dev",
+        token: "backfill-token",
+        matches: SAMPLE_MATCHES,
+        snapshots: [],
+        batchSize: 1,
+        fetchImpl,
+      });
+      expect(purgeCalls).toEqual([{ tags: ["sf6-read"] }]);
+
+      // Duplicate re-run -> 0 purges
+      purgeCalls.length = 0;
+      await runBackfillHttp({
+        url: "https://sf6-stats.example.workers.dev",
+        token: "backfill-token",
+        matches: SAMPLE_MATCHES,
+        snapshots: [],
+        batchSize: 1,
+        fetchImpl,
+      });
+      expect(purgeCalls).toHaveLength(0);
+
+      // Chunk 1 inserts a new match, chunk 2 is duplicate -> final chunk uses ?purge=force -> 1 purge
+      const mixedMatches: ArchiveMatch[] = [
+        { ...SAMPLE_MATCHES[0]!, replay_id: "BF_MIX_NEW", played_at: 1796000050 },
+        SAMPLE_MATCHES[1]!,
+      ];
+      purgeCalls.length = 0;
+      const mixedRes = await runBackfillHttp({
+        url: "https://sf6-stats.example.workers.dev",
+        token: "backfill-token",
+        matches: mixedMatches,
+        snapshots: [],
+        batchSize: 1,
+        fetchImpl,
+      });
+      expect(mixedRes.insertedCount).toBe(1);
+      expect(mixedRes.duplicateCount).toBe(1);
+      expect(purgeCalls).toEqual([{ tags: ["sf6-read"] }]);
     } finally {
       db.close();
     }

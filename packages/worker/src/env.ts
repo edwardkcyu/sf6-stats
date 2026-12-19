@@ -28,10 +28,41 @@ export interface AssetsFetcherLike {
   fetch(request: Request): Promise<Response>;
 }
 
+/** Options accepted by Cloudflare Workers Caching `ctx.cache.purge(...)`. */
+export type WorkerCachePurgeOptions =
+  | {
+      tags?: string[];
+      pathPrefixes?: string[];
+      purgeEverything?: never;
+    }
+  | {
+      purgeEverything: true;
+      tags?: never;
+      pathPrefixes?: never;
+    };
+
+/** Structured error entry returned when `ctx.cache.purge(...)` fails. */
+export interface WorkerCachePurgeError {
+  code: number;
+  message: string;
+}
+
+/** Result returned by Cloudflare Workers Caching `ctx.cache.purge(...)`. */
+export interface WorkerCachePurgeResult {
+  success: boolean;
+  errors: WorkerCachePurgeError[];
+}
+
+/** Cloudflare Workers Caching purge interface exposed on `ExecutionContext.cache`. */
+export interface WorkerCacheLike {
+  purge(options: WorkerCachePurgeOptions): Promise<WorkerCachePurgeResult>;
+}
+
 /** Cloudflare Workers execution context interface. */
 export interface ExecutionContextLike {
   waitUntil(promise: Promise<unknown>): void;
   passThroughOnException(): void;
+  cache?: WorkerCacheLike;
 }
 
 /** Cloudflare Worker environment bindings and variables. */
