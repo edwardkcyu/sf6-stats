@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { DEFAULT_CFN_ID, localDayEpochBounds } from "@sf6-stats/shared";
 import type { WorkerEnv } from "../src/env";
 import { handleWorkerRequest } from "../src/index";
+import { DEFAULT_PATCHES } from "../src/patches";
 import { applyMigrationFile, createMigratedTestDb, SqliteD1Adapter } from "./d1-adapter";
 
 const VALID_TOKEN = "test-secret-ingest-token-123456";
@@ -174,6 +175,200 @@ describe("Worker epoch-bounded query filters (fromTs / toTs)", () => {
         expect(typeof body.error).toBe("string");
         expect(body.error.length).toBeGreaterThan(0);
       }
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("Decoupled balance patch filtering (patches table)", () => {
+  test("0003_patches.sql seeds patches matching DEFAULT_PATCHES row-for-row", async () => {
+    const { db } = createSeededEnv();
+    try {
+      const rows = await db
+        .prepare(
+          "SELECT patch_version, season, name, starts_at, ends_at FROM patches ORDER BY starts_at ASC",
+        )
+        .all<{
+          patch_version: string;
+          season: number;
+          name: string;
+          starts_at: number;
+          ends_at: number | null;
+        }>();
+
+      expect(rows.results).toEqual(
+        DEFAULT_PATCHES.map((p) => ({
+          patch_version: p.patchVersion,
+          season: p.season,
+          name: p.name,
+          starts_at: p.startsAt,
+          ends_at: p.endsAt,
+        })),
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test("filters mid-phase balance patches across Dec 17 2026 08:00 UTC without splitting phase 14 MR deltas", async () => {
+    const DEC_17_UTC = 1797494400; // 2026-12-17T08:00:00Z
+    const { db, env } = createSeededEnv();
+    try {
+      const ingestRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            matches: [
+              makeMatch("PRE_PATCH", DEC_17_UTC - 1, true, 1500),
+              makeMatch("POST_PATCH_1", DEC_17_UTC, false, 1508),
+              makeMatch("POST_PATCH_2", DEC_17_UTC + 600, true, 1500),
+            ],
+          }),
+        }),
+        env,
+      );
+      expect(ingestRes.status).toBe(200);
+
+      // Phase 14 stays unbroken with continuous intra-phase MR deltas across the patch boundary.
+      const trajAllRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/trajectory?char=ryu&phase=14"),
+        env,
+      );
+      expect(trajAllRes.status).toBe(200);
+      const trajAll = (await trajAllRes.json()) as {
+        filterOptions: {
+          patches: string[];
+          patchDetails: Array<{
+            patchVersion: string;
+            name: string;
+            season: number;
+            startsAt: number;
+            endsAt: number | null;
+          }>;
+        };
+        points: Array<{
+          replayId: string;
+          phaseId: number;
+          patchVersion: string;
+          mrDelta: number | null;
+        }>;
+      };
+
+      expect(trajAll.filterOptions.patches).toEqual(["4.02.1", "4.02"]);
+      expect(trajAll.filterOptions.patchDetails).toEqual([
+        {
+          patchVersion: "4.02.1",
+          name: "Dec 17, 2026 Balance",
+          season: 4,
+          startsAt: DEC_17_UTC,
+          endsAt: null,
+        },
+        {
+          patchVersion: "4.02",
+          name: "Phase 14 Launch",
+          season: 4,
+          startsAt: 1793491200,
+          endsAt: DEC_17_UTC,
+        },
+      ]);
+      expect(trajAll.points.map((p) => [p.replayId, p.phaseId, p.patchVersion, p.mrDelta])).toEqual([
+        ["PRE_PATCH", 14, "4.02", 8],
+        ["POST_PATCH_1", 14, "4.02.1", -8],
+        ["POST_PATCH_2", 14, "4.02.1", null],
+      ]);
+
+      // /api/trajectory filtered by patch=4.02 and patch=4.02.1
+      const trajPreRes = await handleWorkerRequest(
+        new Request(
+          "https://sf6-stats.example.workers.dev/api/trajectory?char=ryu&phase=14&patch=4.02",
+        ),
+        env,
+      );
+      const trajPre = (await trajPreRes.json()) as {
+        kpis: { matches: number };
+        points: Array<{ replayId: string }>;
+      };
+      expect(trajPre.kpis.matches).toBe(1);
+      expect(trajPre.points.map((p) => p.replayId)).toEqual(["PRE_PATCH"]);
+
+      const trajPostRes = await handleWorkerRequest(
+        new Request(
+          "https://sf6-stats.example.workers.dev/api/trajectory?char=ryu&phase=14&patch=4.02.1",
+        ),
+        env,
+      );
+      const trajPost = (await trajPostRes.json()) as {
+        kpis: { matches: number };
+        points: Array<{ replayId: string }>;
+      };
+      expect(trajPost.kpis.matches).toBe(2);
+      expect(trajPost.points.map((p) => p.replayId)).toEqual(["POST_PATCH_1", "POST_PATCH_2"]);
+
+      // /api/history standard path and needsFullOppCte (q=) path
+      const histPreRes = await handleWorkerRequest(
+        new Request(
+          "https://sf6-stats.example.workers.dev/api/history?char=ryu&phase=14&patch=4.02",
+        ),
+        env,
+      );
+      const histPre = (await histPreRes.json()) as {
+        summary: { totalMatches: number };
+        rows: Array<{ replayId: string; patchVersion: string }>;
+      };
+      expect(histPre.summary.totalMatches).toBe(1);
+      expect(histPre.rows.map((r) => [r.replayId, r.patchVersion])).toEqual([
+        ["PRE_PATCH", "4.02"],
+      ]);
+
+      const histPostSearchRes = await handleWorkerRequest(
+        new Request(
+          "https://sf6-stats.example.workers.dev/api/history?char=ryu&phase=14&patch=4.02.1&q=RivalOne",
+        ),
+        env,
+      );
+      const histPostSearch = (await histPostSearchRes.json()) as {
+        summary: { totalMatches: number };
+        rows: Array<{ replayId: string; patchVersion: string }>;
+      };
+      expect(histPostSearch.summary.totalMatches).toBe(2);
+      expect(histPostSearch.rows.map((r) => [r.replayId, r.patchVersion])).toEqual([
+        ["POST_PATCH_2", "4.02.1"],
+        ["POST_PATCH_1", "4.02.1"],
+      ]);
+
+      // Unknown patch returns HTTP 200 with 0 matches cleanly.
+      const unknownPatchRes = await handleWorkerRequest(
+        new Request(
+          "https://sf6-stats.example.workers.dev/api/history?char=ryu&phase=14&patch=9.99",
+        ),
+        env,
+      );
+      expect(unknownPatchRes.status).toBe(200);
+      const unknownPatch = (await unknownPatchRes.json()) as {
+        summary: { totalMatches: number };
+        rows: unknown[];
+      };
+      expect(unknownPatch.summary.totalMatches).toBe(0);
+      expect(unknownPatch.rows).toEqual([]);
+
+      // Intersection of patch=4.02.1 and fromTs/toTs narrows to the matching subset.
+      const intersectedRes = await handleWorkerRequest(
+        new Request(
+          `https://sf6-stats.example.workers.dev/api/history?char=ryu&phase=14&patch=4.02.1&fromTs=${DEC_17_UTC + 100}&toTs=${DEC_17_UTC + 1000}`,
+        ),
+        env,
+      );
+      const intersected = (await intersectedRes.json()) as {
+        summary: { totalMatches: number };
+        rows: Array<{ replayId: string }>;
+      };
+      expect(intersected.summary.totalMatches).toBe(1);
+      expect(intersected.rows.map((r) => r.replayId)).toEqual(["POST_PATCH_2"]);
     } finally {
       db.close();
     }
@@ -605,8 +800,8 @@ describe("D1 read optimization (0002_read_stats, query plans, triggers, single-p
         env,
       );
       expect(mixRes.status).toBe(200);
-      // 4 loadFilterOptions queries + 2 (matchesRes + snapQuery) = 6 (aggRow & latestRow removed)
-      expect(db.queryCount).toBe(6);
+      // 5 loadFilterOptions queries (includes indexed patches EXISTS) + 1 loadPatches + 2 (matchesRes + snapQuery) = 8
+      expect(db.queryCount).toBe(8);
 
       const mixBody = (await mixRes.json()) as {
         filterOptions: {

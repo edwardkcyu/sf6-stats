@@ -2,6 +2,7 @@ import { NormalizationError } from "@sf6-stats/shared";
 import { evaluateCors, verifyBearerAuth } from "./auth";
 import { resolveWorkerConfig, type ExecutionContextLike, type WorkerEnv } from "./env";
 import { IngestValidationError, ingestIntoD1, readJsonBodyWithLimit } from "./ingest";
+import { loadPatches } from "./patches";
 import { loadPhases } from "./phases";
 import {
   QueryParamError,
@@ -160,9 +161,10 @@ export async function handleWorkerRequest(
         return jsonResponse({ error: bodyResult.error }, bodyResult.status, cors.headers);
       }
 
-      const phases = await loadPhases(env.DB);
+      const [phases, patches] = await Promise.all([loadPhases(env.DB), loadPatches(env.DB)]);
       const result = await ingestIntoD1(env.DB, bodyResult.value, {
         phases,
+        patches,
         trackedCfnId: config.trackedCfnId,
         primaryCharId: config.primaryCharId,
       });

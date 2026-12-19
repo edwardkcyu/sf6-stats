@@ -75,7 +75,7 @@ export function FilterBar({
           <option value="all">All Phases</option>
           {options.phases.map((ph) => (
             <option key={ph.phaseId} value={String(ph.phaseId)}>
-              {ph.phaseName} (S{ph.season} · {ph.patchVersion})
+              {ph.phaseName} (S{ph.season})
             </option>
           ))}
         </select>
@@ -90,11 +90,17 @@ export function FilterBar({
           onChange={(e) => onChange({ ...filters, patchVersion: e.target.value })}
         >
           <option value="all">All Patches</option>
-          {options.patches.map((patch) => (
-            <option key={patch} value={patch}>
-              Patch {patch}
-            </option>
-          ))}
+          {options.patchDetails && options.patchDetails.length > 0
+            ? options.patchDetails.map((pt) => (
+                <option key={pt.patchVersion} value={pt.patchVersion}>
+                  Patch {pt.patchVersion} · {pt.name}
+                </option>
+              ))
+            : options.patches.map((patch) => (
+                <option key={patch} value={patch}>
+                  Patch {patch}
+                </option>
+              ))}
         </select>
       </div>
 

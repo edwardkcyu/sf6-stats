@@ -8,15 +8,20 @@ import {
   computeMatchRatings,
   sortMatchesChronologically,
   type ArchiveMatch,
+  type PatchDefinition,
   type PhaseDefinition,
   type RatingSnapshot,
 } from "@sf6-stats/shared";
+import { DEFAULT_PATCHES } from "../patches";
 
 const DEFAULT_ARCHIVE_DIR = Bun.fileURLToPath(
   new URL("../../../../data/archive", import.meta.url),
 );
 const DEFAULT_PHASES_PATH = Bun.fileURLToPath(
   new URL("../../../../config/phases.json", import.meta.url),
+);
+const DEFAULT_PATCHES_PATH = Bun.fileURLToPath(
+  new URL("../../../../config/patches.json", import.meta.url),
 );
 const PHASE_ARCHIVE_RE = /^phase_(\d+)\.jsonl$/;
 
@@ -103,6 +108,7 @@ export async function loadArchiveForBackfill(
 
 export interface BuildBackfillSqlOptions {
   phases: readonly PhaseDefinition[];
+  patches?: readonly PatchDefinition[];
   matches: readonly ArchiveMatch[];
   snapshots: readonly RatingSnapshot[];
   trackedCfnId?: number;
@@ -135,6 +141,13 @@ export function buildBackfillSql(options: BuildBackfillSqlOptions): string {
   for (const p of options.phases) {
     lines.push(
       `INSERT INTO phases (phase_id, season, name, patch_version, starts_at, ends_at) VALUES (${sqlLiteral(p.phaseId)}, ${sqlLiteral(p.season)}, ${sqlLiteral(p.name)}, ${sqlLiteral(p.patchVersion)}, ${sqlLiteral(p.startsAt)}, ${sqlLiteral(p.endsAt)}) ON CONFLICT(phase_id) DO UPDATE SET season = excluded.season, name = excluded.name, patch_version = excluded.patch_version, starts_at = excluded.starts_at, ends_at = excluded.ends_at;`,
+    );
+  }
+
+  const patches = options.patches ?? DEFAULT_PATCHES;
+  for (const pt of patches) {
+    lines.push(
+      `INSERT INTO patches (patch_version, season, name, starts_at, ends_at) VALUES (${sqlLiteral(pt.patchVersion)}, ${sqlLiteral(pt.season)}, ${sqlLiteral(pt.name)}, ${sqlLiteral(pt.startsAt)}, ${sqlLiteral(pt.endsAt)}) ON CONFLICT(patch_version) DO UPDATE SET season = excluded.season, name = excluded.name, starts_at = excluded.starts_at, ends_at = excluded.ends_at;`,
     );
   }
 
@@ -342,6 +355,7 @@ export async function runBackfillCli(args: readonly string[]): Promise<number> {
   let mode: "sql" | "http" = "sql";
   let archiveDir = DEFAULT_ARCHIVE_DIR;
   let phasesPath = DEFAULT_PHASES_PATH;
+  let patchesPath = DEFAULT_PATCHES_PATH;
   let outPath: string | null = null;
   let workerUrl: string | null = null;
   let batchSize = 100;
@@ -372,6 +386,14 @@ export async function runBackfillCli(args: readonly string[]): Promise<number> {
           return 1;
         }
         phasesPath = value;
+        i += 1;
+        break;
+      case "--patches":
+        if (!value) {
+          console.error("Missing value for --patches");
+          return 1;
+        }
+        patchesPath = value;
         i += 1;
         break;
       case "--out":
@@ -409,8 +431,10 @@ export async function runBackfillCli(args: readonly string[]): Promise<number> {
   const loaded = await loadArchiveForBackfill(archiveDir, phasesPath);
 
   if (mode === "sql") {
+    const patches = (await Bun.file(patchesPath).json()) as PatchDefinition[];
     const sql = buildBackfillSql({
       phases: loaded.phases,
+      patches,
       matches: loaded.matches,
       snapshots: loaded.snapshots,
     });

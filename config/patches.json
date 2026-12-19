@@ -1,0 +1,137 @@
+[
+  {
+    "patchVersion": "1.00",
+    "season": 1,
+    "name": "Launch (Phase 0–1)",
+    "startsAt": 1685664000,
+    "endsAt": 1698822000,
+    "startsAtIso": "2023-06-02T00:00:00Z",
+    "endsAtIso": "2023-11-01T07:00:00Z"
+  },
+  {
+    "patchVersion": "1.02",
+    "season": 1,
+    "name": "Phase 2",
+    "startsAt": 1698822000,
+    "endsAt": 1706745600,
+    "startsAtIso": "2023-11-01T07:00:00Z",
+    "endsAtIso": "2024-02-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "1.03",
+    "season": 1,
+    "name": "Phase 3",
+    "startsAt": 1706745600,
+    "endsAt": 1714521600,
+    "startsAtIso": "2024-02-01T00:00:00Z",
+    "endsAtIso": "2024-05-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "2.00",
+    "season": 2,
+    "name": "Season 2 Launch",
+    "startsAt": 1714521600,
+    "endsAt": 1722470400,
+    "startsAtIso": "2024-05-01T00:00:00Z",
+    "endsAtIso": "2024-08-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "2.01",
+    "season": 2,
+    "name": "Phase 5",
+    "startsAt": 1722470400,
+    "endsAt": 1730419200,
+    "startsAtIso": "2024-08-01T00:00:00Z",
+    "endsAtIso": "2024-11-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "2.02",
+    "season": 2,
+    "name": "Phase 6",
+    "startsAt": 1730419200,
+    "endsAt": 1738713600,
+    "startsAtIso": "2024-11-01T00:00:00Z",
+    "endsAtIso": "2025-02-05T00:00:00Z"
+  },
+  {
+    "patchVersion": "2.03",
+    "season": 2,
+    "name": "Phase 7",
+    "startsAt": 1738713600,
+    "endsAt": 1746057600,
+    "startsAtIso": "2025-02-05T00:00:00Z",
+    "endsAtIso": "2025-05-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "3.00",
+    "season": 3,
+    "name": "Season 3 Launch",
+    "startsAt": 1746057600,
+    "endsAt": 1754006400,
+    "startsAtIso": "2025-05-01T00:00:00Z",
+    "endsAtIso": "2025-08-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "3.01",
+    "season": 3,
+    "name": "Phase 9",
+    "startsAt": 1754006400,
+    "endsAt": 1761955200,
+    "startsAtIso": "2025-08-01T00:00:00Z",
+    "endsAtIso": "2025-11-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "3.02",
+    "season": 3,
+    "name": "Phase 10",
+    "startsAt": 1761955200,
+    "endsAt": 1769904000,
+    "startsAtIso": "2025-11-01T00:00:00Z",
+    "endsAtIso": "2026-02-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "3.03",
+    "season": 3,
+    "name": "Phase 11",
+    "startsAt": 1769904000,
+    "endsAt": 1777593600,
+    "startsAtIso": "2026-02-01T00:00:00Z",
+    "endsAtIso": "2026-05-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "4.00",
+    "season": 4,
+    "name": "Season 4 Launch",
+    "startsAt": 1777593600,
+    "endsAt": 1785542400,
+    "startsAtIso": "2026-05-01T00:00:00Z",
+    "endsAtIso": "2026-08-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "4.01",
+    "season": 4,
+    "name": "Phase 13",
+    "startsAt": 1785542400,
+    "endsAt": 1793491200,
+    "startsAtIso": "2026-08-01T00:00:00Z",
+    "endsAtIso": "2026-11-01T00:00:00Z"
+  },
+  {
+    "patchVersion": "4.02",
+    "season": 4,
+    "name": "Phase 14 Launch",
+    "startsAt": 1793491200,
+    "endsAt": 1797494400,
+    "startsAtIso": "2026-11-01T00:00:00Z",
+    "endsAtIso": "2026-12-17T08:00:00Z"
+  },
+  {
+    "patchVersion": "4.02.1",
+    "season": 4,
+    "name": "Dec 17, 2026 Balance",
+    "startsAt": 1797494400,
+    "endsAt": null,
+    "startsAtIso": "2026-12-17T08:00:00Z",
+    "endsAtIso": null
+  }
+]

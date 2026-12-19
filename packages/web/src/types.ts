@@ -18,10 +18,20 @@ export interface PhaseOption {
   patchVersion: string;
 }
 
+/** Balance patch dropdown option returned by `GET /api/trajectory`. */
+export interface PatchOption {
+  patchVersion: string;
+  name: string;
+  season: number;
+  startsAt: number;
+  endsAt: number | null;
+}
+
 /** Available filter options derived from the Worker D1 dataset. */
 export interface FilterOptions {
   phases: PhaseOption[];
   patches: string[];
+  patchDetails?: PatchOption[];
   characters: string[];
   minPlayedAt: number | null;
   maxPlayedAt: number | null;

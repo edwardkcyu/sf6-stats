@@ -129,6 +129,15 @@ describe("D1 backfill script", () => {
         .prepare("SELECT games FROM match_phase_stats WHERE phase_id = 14")
         .first<{ games: number }>();
       expect(phaseStats?.games).toBe(2);
+
+      const patch4021 = await adapter
+        .prepare("SELECT name, starts_at, ends_at FROM patches WHERE patch_version = '4.02.1'")
+        .first<{ name: string; starts_at: number; ends_at: number | null }>();
+      expect(patch4021).toEqual({
+        name: "Dec 17, 2026 Balance",
+        starts_at: 1797494400,
+        ends_at: null,
+      });
     } finally {
       adapter.close();
     }

@@ -2,10 +2,13 @@ import {
   ArchiveMatchSchema,
   RatingSnapshotSchema,
   SF6_STATS_VERSION,
+  resolvePatchForTimestamp,
   type ArchiveMatch,
+  type PatchDefinition,
   type RatingSnapshot,
 } from "@sf6-stats/shared";
 import type { D1DatabaseLike, WorkerConfig } from "./env";
+import { loadPatches } from "./patches";
 
 const DATE_YYYY_MM_DD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -153,6 +156,7 @@ function parseCommonFilters(url: URL, config: WorkerConfig): ParsedCommonFilters
 function buildMatchFilterWhere(
   filters: ParsedCommonFilters,
   resolvedPhaseId: number | "all",
+  patches: readonly PatchDefinition[],
   tableAlias = "m",
 ): { whereSql: string; params: Array<string | number> } {
   const p = tableAlias ? `${tableAlias}.` : "";
@@ -168,8 +172,17 @@ function buildMatchFilterWhere(
     params.push(resolvedPhaseId);
   }
   if (filters.patchVersion !== "all") {
-    clauses.push("p.patch_version = ?");
-    params.push(filters.patchVersion);
+    const targetPatch = patches.find((pt) => pt.patchVersion === filters.patchVersion);
+    if (!targetPatch) {
+      clauses.push("1 = 0");
+    } else {
+      clauses.push(`${p}played_at >= ?`);
+      params.push(targetPatch.startsAt);
+      if (targetPatch.endsAt !== null) {
+        clauses.push(`${p}played_at < ?`);
+        params.push(targetPatch.endsAt);
+      }
+    }
   }
   if (filters.oppControlType !== "all") {
     clauses.push(`${p}opp_control_type = ?`);
@@ -215,7 +228,7 @@ async function resolveEffectivePhaseId(
 }
 
 async function loadFilterOptions(db: D1DatabaseLike) {
-  const [phasesRes, charsRes, minRow, maxRow] = await Promise.all([
+  const [phasesRes, patchesRes, charsRes, minRow, maxRow] = await Promise.all([
     db
       .prepare(
         `SELECT
@@ -229,6 +242,25 @@ async function loadFilterOptions(db: D1DatabaseLike) {
          ORDER BY p.phase_id DESC`,
       )
       .all<{ phase_id: number; phase_name: string; season: number; patch_version: string }>(),
+    db
+      .prepare(
+        `SELECT pt.patch_version, pt.name, pt.season, pt.starts_at, pt.ends_at
+         FROM patches pt
+         WHERE EXISTS (
+           SELECT 1
+           FROM matches m
+           WHERE m.played_at >= pt.starts_at
+             AND m.played_at < COALESCE(pt.ends_at, 9223372036854775807)
+         )
+         ORDER BY pt.starts_at DESC`,
+      )
+      .all<{
+        patch_version: string;
+        name: string;
+        season: number;
+        starts_at: number;
+        ends_at: number | null;
+      }>(),
     db
       .prepare(
         `SELECT my_char_id, games
@@ -245,20 +277,25 @@ async function loadFilterOptions(db: D1DatabaseLike) {
       .first<{ max_played_at: number | null }>(),
   ]);
 
-  const patchesSet = new Set<string>();
-  const phases = phasesRes.results.map((r) => {
-    patchesSet.add(r.patch_version);
-    return {
-      phaseId: r.phase_id,
-      phaseName: r.phase_name,
-      season: r.season,
-      patchVersion: r.patch_version,
-    };
-  });
+  const phases = phasesRes.results.map((r) => ({
+    phaseId: r.phase_id,
+    phaseName: r.phase_name,
+    season: r.season,
+    patchVersion: r.patch_version,
+  }));
+
+  const patchDetails = patchesRes.results.map((r) => ({
+    patchVersion: r.patch_version,
+    name: r.name,
+    season: r.season,
+    startsAt: r.starts_at,
+    endsAt: r.ends_at,
+  }));
 
   return {
     phases,
-    patches: Array.from(patchesSet).sort((a, b) => b.localeCompare(a)),
+    patches: patchesRes.results.map((r) => r.patch_version),
+    patchDetails,
     characters: charsRes.results.map((r) => r.my_char_id),
     minPlayedAt: minRow?.min_played_at ?? null,
     maxPlayedAt: maxRow?.max_played_at ?? null,
@@ -348,12 +385,13 @@ interface TrajectoryMatchRow {
 /** Handles `GET /api/trajectory`. */
 export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: WorkerConfig) {
   const filters = parseCommonFilters(url, config);
-  const [filterOptions, resolvedPhaseId] = await Promise.all([
+  const [filterOptions, resolvedPhaseId, patches] = await Promise.all([
     loadFilterOptions(db),
     resolveEffectivePhaseId(db, filters),
+    loadPatches(db),
   ]);
 
-  const { whereSql, params } = buildMatchFilterWhere(filters, resolvedPhaseId, "m");
+  const { whereSql, params } = buildMatchFilterWhere(filters, resolvedPhaseId, patches, "m");
 
   // Latest /play profile snapshot for the scoped character (and phase when selected).
   const snapCharId = filters.charId === "all" ? config.primaryCharId : filters.charId;
@@ -497,7 +535,8 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
           playedAt: row.played_at,
           phaseId: row.phase_id,
           phaseName: row.phase_name,
-          patchVersion: row.patch_version,
+          patchVersion:
+            resolvePatchForTimestamp(patches, row.played_at)?.patchVersion ?? row.patch_version,
           myCharId: row.my_char_id,
           mr,
           mrBefore: row.my_mr_before,
@@ -517,7 +556,8 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
           playedAt: row.played_at,
           phaseId: row.phase_id,
           phaseName: row.phase_name,
-          patchVersion: row.patch_version,
+          patchVersion:
+            resolvePatchForTimestamp(patches, row.played_at)?.patchVersion ?? row.patch_version,
           myCharId: row.my_char_id,
           lp,
           lpBefore: row.my_lp_before,
@@ -661,7 +701,10 @@ interface HistorySqlRow {
 /** Handles `GET /api/history`. */
 export async function handleHistory(db: D1DatabaseLike, url: URL, config: WorkerConfig) {
   const filters = parseCommonFilters(url, config);
-  const resolvedPhaseId = await resolveEffectivePhaseId(db, filters);
+  const [resolvedPhaseId, patches] = await Promise.all([
+    resolveEffectivePhaseId(db, filters),
+    loadPatches(db),
+  ]);
 
   const rawResult = url.searchParams.get("result");
   let resultFilter: "all" | "win" | "loss" | "draw" = "all";
@@ -740,7 +783,7 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
 
   const searchQuery = url.searchParams.get("q")?.trim() ?? "";
 
-  const baseWhere = buildMatchFilterWhere(filters, resolvedPhaseId, "m");
+  const baseWhere = buildMatchFilterWhere(filters, resolvedPhaseId, patches, "m");
   const clauses = baseWhere.whereSql
     ? [baseWhere.whereSql.replace(/^WHERE\s+/, "")]
     : [];
@@ -1097,7 +1140,8 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
       playedAt: r.played_at,
       phaseId: r.phase_id,
       phaseName: r.phase_name,
-      patchVersion: r.patch_version,
+      patchVersion:
+        resolvePatchForTimestamp(patches, r.played_at)?.patchVersion ?? r.patch_version,
       myCharId: r.my_char_id,
       mySide: r.my_side,
       result: r.result,

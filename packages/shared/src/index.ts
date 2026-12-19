@@ -2,6 +2,7 @@
 export const SF6_STATS_VERSION = "0.1.0";
 
 export * from "./phases";
+export * from "./patches";
 export * from "./constants";
 export * from "./schemas";
 export * from "./elo";

@@ -8,6 +8,7 @@ on:
       - bun.lock
       - tsconfig.json
       - config/phases.json
+      - config/patches.json
       - packages/shared/**
       - packages/web/**
       - packages/worker/**

@@ -7,11 +7,13 @@ import {
   extractPlaySnapshotFromPayload,
   normalizeBucklerPayload,
   normalizePlaySnapshot,
+  resolvePatchForTimestamp,
   sortMatchesChronologically,
   type ArchiveMatch,
   type MatchRatingDelta,
   type MatchResult,
   type NormalizationItemError,
+  type PatchDefinition,
   type PhaseDefinition,
   type PlayerSide,
   type RankedControlType,
@@ -20,6 +22,7 @@ import {
   type TailSettlementDiagnostic,
 } from "@sf6-stats/shared";
 import type { D1DatabaseLike, D1PreparedStatementLike } from "./env";
+import { DEFAULT_PATCHES } from "./patches";
 
 /** Maximum accepted HTTP request body size (5 MiB). */
 export const MAX_INGEST_BODY_BYTES = 5 * 1024 * 1024;
@@ -89,6 +92,7 @@ export interface D1SnapshotRow {
 
 export interface IngestD1Options {
   phases: readonly PhaseDefinition[];
+  patches?: readonly PatchDefinition[];
   trackedCfnId?: number;
   primaryCharId?: string;
   rawSource?: RawSource;
@@ -874,6 +878,30 @@ export async function ingestIntoD1(
           ),
       );
     }
+  }
+
+  const patchDefs = options.patches ?? DEFAULT_PATCHES;
+  const referencedPatches = new Map<string, PatchDefinition>();
+  for (const m of newMatches) {
+    const patch = resolvePatchForTimestamp(patchDefs, m.played_at);
+    if (patch) {
+      referencedPatches.set(patch.patchVersion, patch);
+    }
+  }
+  for (const patch of referencedPatches.values()) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO patches (patch_version, season, name, starts_at, ends_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(patch_version) DO UPDATE SET
+             season = excluded.season,
+             name = excluded.name,
+             starts_at = excluded.starts_at,
+             ends_at = excluded.ends_at`,
+        )
+        .bind(patch.patchVersion, patch.season, patch.name, patch.startsAt, patch.endsAt),
+    );
   }
 
   for (const m of newMatches) {

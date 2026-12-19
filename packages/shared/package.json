@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./phases": "./src/phases.ts",
+    "./patches": "./src/patches.ts",
     "./constants": "./src/constants.ts",
     "./elo": "./src/elo.ts",
     "./ratings": "./src/ratings.ts",
