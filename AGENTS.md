@@ -14,7 +14,7 @@
 ## 2. Public Repository Privacy Invariants (`edwardkcyu/sf6-stats`)
 - This is a **Public GitHub repository** (`https://github.com/edwardkcyu/sf6-stats`). Treat every committed file as world-readable.
 - **Never commit**: Capcom ID cookies/session tokens, `INGEST_TOKEN`, `.env*` / `.dev.vars*` files, `.wrangler/`, or `data/` (local backups, SQLite `.db*` files, `inbox/`, or `private/` personal rival/tilt notes).
-- Live match telemetry is stored in Cloudflare D1 (not committed to git). Optional local JSONL backups pulled via `bun run sf6 pull` stay gitignored under `data/` and must remain strictly free of personal `notes` or credentials.
+- Live match telemetry is stored in Cloudflare D1 (not committed to git), backed up automatically by D1 Time Travel. Optional offline SQL dumps exported via `bunx wrangler d1 export` stay gitignored under `data/` and must remain strictly free of personal `notes` or credentials.
 
 ## 3. Architecture, Stack & SF6 Domain Rules
 - **Source of Truth**: Consult `spec/README.md` (the Spec Index & status registry) alongside `spec/PLAN.md` and active feature specs under `spec/`. Every spec under `spec/` must maintain standardized status tracking validated by `./.agents/skills/spec-status/scripts/check-spec-status.sh`.

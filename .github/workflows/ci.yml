@@ -45,9 +45,6 @@ jobs:
       - name: Build web dashboard
         run: bun run --cwd packages/web build
 
-      - name: Smoke-test CLI entrypoint
-        run: bun run sf6 --version
-
       - name: Verify spec status trackers
         run: ./.agents/skills/spec-status/scripts/check-spec-status.sh --ci
 

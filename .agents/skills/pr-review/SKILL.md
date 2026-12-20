@@ -10,7 +10,7 @@ description: >-
 
 # Primary Multi-Agent PR Review (`sf6-stats`)
 
-Run an independent, zero-bias code review on every pull request using Antigravity's read-only `research` subagent (or a 3-specialist parallel `run_workflow` fan-out for larger/high-risk PRs) and publish the structured report onto GitHub via [post-pr-review.sh](./scripts/post-pr-review.sh).
+Run an independent, zero-bias code review on every pull request using Antigravity's read-only `research` subagent (or a 3-specialist parallel `research` subagent fan-out for larger/high-risk PRs) and publish the structured report onto GitHub via [post-pr-review.sh](./scripts/post-pr-review.sh).
 
 This is the **primary automated PR reviewer** for `edwardkcyu/sf6-stats` (CodeRabbit is opt-in/manual-only to conserve its 1 review/hour free-tier limit).
 
@@ -32,8 +32,8 @@ This is the **primary automated PR reviewer** for `edwardkcyu/sf6-stats` (CodeRa
      - Read `AGENTS.md`, `spec/README.md`, the matching spec in `spec/`, and [review-rubric.md](./references/review-rubric.md).
      - Inspect the PR diff (`gh pr diff` output or local diff) and read all added/modified files in full.
      - Return a complete Markdown review following the exact template in [review-rubric.md](./references/review-rubric.md) (starting with `<!-- sf6-antigravity-pr-review -->`).
-   - **3-specialist parallel `run_workflow` fan-out** — use for multi-package PRs, PRs `> 200` changed LOC, or any PR touching high-risk paths (`packages/worker/migrations/**`, `packages/worker/src/**`, `packages/extension/**`, SF6 `mr_delta`/phase logic, `.github/workflows/**`, or `.agents/skills/git-pr-workflow/scripts/**`):
-     Follow [multi-review-workflow.md](./references/multi-review-workflow.md) to run **Spec & SF6 Domain**, **Worker, D1 & Bun Stack**, and **Security, Privacy & CI** reviewers in parallel with `type_name="research"` and synthesize their findings into the [review-rubric.md](./references/review-rubric.md) template.
+   - **3-specialist parallel `research` subagent fan-out** — use for multi-package PRs, PRs `> 200` changed LOC, or any PR touching high-risk paths (`packages/worker/migrations/**`, `packages/worker/src/**`, `packages/extension/**`, SF6 `mr_delta`/phase logic, `.github/workflows/**`, or `.agents/skills/git-pr-workflow/scripts/**`):
+     Follow [multi-review-workflow.md](./references/multi-review-workflow.md) to launch **Spec & SF6 Domain**, **Worker, D1 & Bun Stack**, and **Security, Privacy & CI** reviewers in parallel via `invoke_subagent` (`TypeName: "research"`, `Model: "inherit"`) in a single turn and synthesize their findings into the [review-rubric.md](./references/review-rubric.md) template.
 
 3. **Apply Severity Gate, Fix-on-Fix Rule & 2-Round Autonomous Budget**:
    - Verify every finding against the actual codebase, `AGENTS.md`, and `spec/`.

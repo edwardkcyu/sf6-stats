@@ -8,7 +8,7 @@ description: >-
 
 # SF6 & Buckler's Boot Camp Domain Runbook (`1155748759`)
 
-Enforce Street Fighter 6 ranked semantics and Buckler's Boot Camp constraints across `packages/shared`, `packages/worker`, `packages/cli`, `packages/extension`, and `packages/web`. See [buckler-field-map.md](./references/buckler-field-map.md) for payload routes, tiers, and grouping formulas.
+Enforce Street Fighter 6 ranked semantics and Buckler's Boot Camp constraints across `packages/shared`, `packages/worker`, `packages/extension`, and `packages/web`. See [buckler-field-map.md](./references/buckler-field-map.md) for payload routes, tiers, and grouping formulas.
 
 ## Key Invariants
 

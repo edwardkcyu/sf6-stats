@@ -23,7 +23,7 @@ Turn a rough idea, vague UX request, or architectural hunch into a sharp, reposi
 Before proposing any term or rewrite, inspect the files that touch the request:
 
 - Read `AGENTS.md`, [spec/README.md](../../../spec/README.md), and any related specs under `spec/`.
-- Inspect the relevant implementation files under `packages/shared`, `packages/worker`, `packages/web`, `packages/extension`, or `packages/cli`.
+- Inspect the relevant implementation files under `packages/shared`, `packages/worker`, `packages/web`, or `packages/extension`.
 - Ground every concept in actual `sf6-stats` files, D1 tables/indexes, API routes, and invariants rather than generic textbook advice.
 
 ### 2. Surface 8–12 Ranked Domain & Systems Terms

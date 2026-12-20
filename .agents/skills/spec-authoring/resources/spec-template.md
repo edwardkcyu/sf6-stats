@@ -22,7 +22,7 @@ Describe the concrete problem, user/player need, and measurable success criteria
 
 ## 2. Architecture & Data Flow
 
-Explain how data flows across `packages/shared`, `packages/worker`, `packages/cli`, `packages/extension`, and `packages/web`, and include a Mermaid diagram if helpful.
+Explain how data flows across `packages/shared`, `packages/worker`, `packages/extension`, and `packages/web`, and include a Mermaid diagram if helpful.
 
 ---
 
@@ -51,7 +51,6 @@ Confirm compliance with `AGENTS.md`:
 
 - **`packages/shared`**: ...
 - **`packages/worker`**: ...
-- **`packages/cli`**: ...
 - **`packages/extension`**: ...
 - **`packages/web`**: ...
 

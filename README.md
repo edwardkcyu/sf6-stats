@@ -12,7 +12,6 @@ bun run typecheck
 bun test
 bun run build:extension
 bun run build:web
-bun run sf6 --help
 ```
 
 ## Architecture (v2)
@@ -20,7 +19,7 @@ bun run sf6 --help
 1. **Chrome MV3 Extension (`packages/extension`)**: Uses Chrome's authenticated Buckler's Boot Camp session (`credentials: "include"` + `host_permissions`, no open Buckler tab required) with a 60-minute `chrome.alarms` heartbeat for daily catch-up syncs, an `AUTH` icon badge overlay on session expiry, `Alt+Shift+S` shortcut, and `externally_connectable` support for the dashboard's **Sync Now** button.
 2. **Cloudflare Worker + D1 (`packages/worker`)**: Same-origin deployment via `packages/worker/wrangler.jsonc` serving `packages/web/dist` at `/` (Workers Static Assets) and `/api/*` (`health`, `known-replays`, `ingest`, `trajectory`, `history`, `export.jsonl`) backed by Cloudflare D1 (`$0/month` free tier, no credit card required).
 3. **Web Dashboard (`packages/web`)**: Lean React + ECharts SPA displaying **Match History** (paginated, search/rival filter, H2H stats) and the **MR/LP Score Chart** with a header **Sync Now** button and relative sync status.
-4. **Local CLI & Portable Backups (`packages/cli`)**: `bun run sf6 pull` streams portable NDJSON backups from `/api/export.jsonl` into `data/archive/phase_XX.jsonl` and `rating_snapshots.jsonl`, with optional `--rebuild` into local `bun:sqlite`.
+4. **Built-in D1 Backups**: Cloudflare D1 Time Travel provides automatic point-in-time recovery (7 days on Workers Free, 30 days on Paid). For portable offline backups outside Cloudflare, use `bunx wrangler@4 d1 export` (or query `/api/export.jsonl` for raw NDJSON).
 
 ## Cloudflare Worker & Extension Setup (v2)
 
@@ -47,18 +46,22 @@ bun run sf6 --help
 4. **Automated Code-Only Deploys (`.github/workflows/deploy-worker.yml`)**:
    Configure GitHub repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (plus optional repository variable `VITE_EXTENSION_ID` so the dashboard's **Sync Now** button auto-connects). Pushes to `main` touching `packages/shared/**`, `packages/web/**`, or `packages/worker/**` automatically apply D1 migrations and deploy via `wrangler`.
 
-## Portable JSONL Backup (`sf6 pull`)
+## Database Backups (D1 Time Travel & SQL Export)
 
-Pull matches and rating snapshots from your deployed Worker into `data/archive/`:
+Cloudflare D1 automatically tracks point-in-time recovery bookmarks with **Time Travel** (7-day retention on Workers Free, 30 days on Paid):
 
 ```bash
-export SF6_WORKER_URL="https://sf6-stats.<subdomain>.workers.dev"
-export SF6_INGEST_TOKEN="<token>"
-
-bun run sf6 pull --dry-run
-bun run sf6 pull
-bun run sf6 pull --rebuild
+bunx wrangler@4 d1 time-travel info sf6-stats
+bunx wrangler@4 d1 time-travel restore sf6-stats --timestamp=<ISO-8601-timestamp>
 ```
+
+For portable offline backups beyond the Time Travel retention window, export the remote database to a gitignored SQL dump under `data/`:
+
+```bash
+bunx wrangler@4 d1 export sf6-stats --remote --output=./data/backup.sql
+```
+
+*(Authenticated raw NDJSON export also remains available at `GET /api/export.jsonl?type=matches|snapshots`.)*
 
 ## Documentation
 
