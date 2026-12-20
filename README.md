@@ -70,6 +70,7 @@ bunx wrangler@4 d1 export sf6-stats --remote --output=./data/backup.sql
 - [Daily Performance Analytics Plan](./spec/DAILY_PERFORMANCE_PLAN.md) — browser-local daily Net MR/LP, Elo-adjusted edge, implied Performance Rating, and day drill-down
 - [Worker Edge Caching & D1 Read Optimization Plan](./spec/WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md) — zoneless Workers Caching with `Cache-Tag` purge on ingest, D1 metadata counters, and single-pass trajectory KPIs
 - [AI Workflow, Alignment & Self-Verification Plan](./spec/AI_WORKFLOW_VERIFICATION_PLAN.md) — Trust Pyramid guardrails, `reframe` + `/grill-me` upstream alignment skills, and `verify-sf6-stats` local `workerd`/D1/browser runtime verification
+- [Corner Pressure Tracking Plan (`/play` Battle Stats)](./spec/CORNER_PRESSURE_TRACKING_PLAN.md) — piggybacked rolling 100-match Corner Pressure (`corner_time` vs. `cornered_time`), mode play-count watermarks, cached `GET /api/play-stats`, and ECharts trend tracking
 - [Architecture & 12-PR Implementation Plan](./spec/PLAN.md) — foundational v1 system design, SQLite schema, 100k-match scale targets, and PR history
 - [Buckler `/play` Stats Page — Latest MR Settlement Plan](./spec/PLAY_STATS_MR_PLAN.md) — using `/profile/{cfnId}/play` per-character ratings to settle the newest match's MR safely
 - [Full Game History View (First Page) — Design, Spec & Implementation Plan](./spec/GAME_HISTORY_PLAN.md) — chronological match-by-match history tracking rivals and MR transitions

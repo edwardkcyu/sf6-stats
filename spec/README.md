@@ -1,6 +1,6 @@
 # SF6 Stats — Specification Index & Status Registry
 
-> **Spec Registry**: 7 / 7 active specs done (29 / 29 tracked PRs merged) · Last updated: 2026-12-20
+> **Spec Registry**: 7 / 8 active specs done (29 / 32 tracked PRs merged) · Last updated: 2026-12-20
 
 This registry gives AI agents and contributors a single entry point to see all architectural and feature specifications in `sf6-stats`, their current implementation status, and shipped post-roadmap PRs on `main`.
 
@@ -15,6 +15,7 @@ This registry gives AI agents and contributors a single entry point to see all a
 | [`DAILY_PERFORMANCE_PLAN.md`](./DAILY_PERFORMANCE_PLAN.md) | Daily Performance Analytics | ✅ Done | 3 / 3 PRs | 2026-12-13 | Browser-local daily performance engine (`Net MR`/`LP`, W-L/Win%, Elo-adjusted edge, and implied Elo Performance Rating) in `@sf6-stats/shared`, epoch-bounded date filtering in `packages/worker`, and a dedicated Daily Performance dashboard section + Today KPI card + click-to-filter day drill-down in `packages/web`. |
 | [`WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md`](./WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md) | Worker Caching & D1 Read Optimization | ✅ Done | 2 / 2 PRs | 2026-12-19 | Eliminates D1 full-table/index scans and double trajectory scans via trigger-maintained counter tables, `MIN`/`MAX` indexes, and single-pass KPI aggregation, and adds zoneless Cloudflare Workers Caching (`cache.enabled`) with `Cache-Tag` purge on `/api/ingest`. |
 | [`AI_WORKFLOW_VERIFICATION_PLAN.md`](./AI_WORKFLOW_VERIFICATION_PLAN.md) | AI Workflow, Alignment & Self-Verification | ✅ Done | 3 / 3 PRs | 2026-12-20 | Adopts poteto/pstack principles: Trust Pyramid guardrails (pre-commit + CI privacy scan, architecture invariant tests, linter), `reframe` + `grill-me` upstream alignment skills, and `verify-sf6-stats` local `workerd`/D1/browser runtime verification with feature maps. |
+| [`CORNER_PRESSURE_TRACKING_PLAN.md`](./CORNER_PRESSURE_TRACKING_PLAN.md) | Corner Pressure Tracking (`/play` Battle Stats) | ⬜ Not Started | 0 / 3 PRs | 2026-12-20 | Piggybacks `pageProps.play.battle_stats` onto existing `/play.json` syncs to persist rolling 100-match Corner Pressure (`corner_time` vs. `cornered_time`), 4 mode play-count watermarks, and strict-validated `extra_stats_json` in D1, served via cached `GET /api/play-stats` and visualized in a `KpiStrip` card + dedicated `CornerPressure` ECharts section. |
 
 ## Shipped Post-Roadmap & Workflow PRs
 
