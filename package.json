@@ -7,7 +7,6 @@
     "packages/*"
   ],
   "scripts": {
-    "sf6": "bun run packages/cli/src/index.ts",
     "build:extension": "bun run --cwd packages/extension build",
     "dev:web": "bun run --cwd packages/web dev",
     "build:web": "bun run --cwd packages/web build",

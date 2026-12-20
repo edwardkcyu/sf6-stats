@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-const REPO_ROOT = dirname(dirname(dirname(dirname(Bun.fileURLToPath(import.meta.url)))));
+const REPO_ROOT = dirname(dirname(Bun.fileURLToPath(import.meta.url)));
 const WORKTREE_COMMIT_SH = join(
   REPO_ROOT,
   ".agents/skills/git-pr-workflow/scripts/worktree-commit.sh",

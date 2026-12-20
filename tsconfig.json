@@ -20,6 +20,7 @@
     "packages/*/src/**/*.tsx",
     "packages/*/test/**/*.ts",
     "packages/*/test/**/*.tsx",
+    "test/**/*.ts",
     "packages/*/build.ts",
     "packages/*/dev.ts",
     ".agents/skills/*/scripts/*.ts"

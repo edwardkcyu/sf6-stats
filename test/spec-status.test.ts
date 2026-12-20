@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkSpecs } from "../../../.agents/skills/spec-status/scripts/check-spec-status";
+import { checkSpecs } from "../.agents/skills/spec-status/scripts/check-spec-status";
 
-const WORKTREE_ROOT = new URL("../../../", import.meta.url);
+const WORKTREE_ROOT = new URL("../", import.meta.url);
 const WORKTREE_CWD = Bun.fileURLToPath(WORKTREE_ROOT);
 
 function withTempWorkspace(setup: (rootDir: string) => void, fn: (rootDir: string) => void): void {

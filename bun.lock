@@ -8,20 +8,6 @@
         "@types/bun": "^1.5.0",
       },
     },
-    "packages/cli": {
-      "name": "@sf6-stats/cli",
-      "version": "0.1.0",
-      "bin": {
-        "sf6": "./src/index.ts",
-      },
-      "dependencies": {
-        "@sf6-stats/shared": "workspace:*",
-        "hyparquet-writer": "^0.18.2",
-      },
-      "devDependencies": {
-        "hyparquet": "^1.34.0",
-      },
-    },
     "packages/extension": {
       "name": "@sf6-stats/extension",
       "version": "0.1.0",
@@ -59,8 +45,6 @@
     },
   },
   "packages": {
-    "@sf6-stats/cli": ["@sf6-stats/cli@workspace:packages/cli"],
-
     "@sf6-stats/extension": ["@sf6-stats/extension@workspace:packages/extension"],
 
     "@sf6-stats/shared": ["@sf6-stats/shared@workspace:packages/shared"],
@@ -82,10 +66,6 @@
     "csstype": ["csstype@3.2.4", "", {}, "sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ=="],
 
     "echarts": ["echarts@5.6.0", "", { "dependencies": { "tslib": "2.3.0", "zrender": "5.6.1" } }, "sha512-oTbVTsXfKuEhxftHqL5xprgLoc0k7uScAwtryCgWF6hPYFLRwOUHiFmHGCBKP5NPFNkDVopOieyUqYGH8Fa3kA=="],
-
-    "hyparquet": ["hyparquet@1.34.0", "", {}, "sha512-2LZjPgPbv4/rsqbGbhOzFKDSwM2SnvV9gBF99tmTU60wAp51vgq4V2tuUJvFFtUGp4z7zTVctX1i/Cw/2OsJaw=="],
-
-    "hyparquet-writer": ["hyparquet-writer@0.18.2", "", { "dependencies": { "hyparquet": "1.34.0" } }, "sha512-oR/40y0EFl6e25A07wyc/oVtQWzSEG+xpHHhH1brYHvGaf+LrmWGniXzEw+oVY2LEQZns3hQha09KzyNNVK1og=="],
 
     "react": ["react@19.3.1", "", {}, "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw=="],
 

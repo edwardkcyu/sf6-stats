@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const REPO_ROOT = Bun.fileURLToPath(new URL("../../../", import.meta.url));
+const REPO_ROOT = Bun.fileURLToPath(new URL("../", import.meta.url));
 const BANNED_LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"] as const;
 const BANNED_DEPENDENCIES = ["better-sqlite3", "express"] as const;
 const DEP_SECTIONS = [

@@ -38,16 +38,13 @@ Artifacts are written to `packages/extension/dist/`:
   3. The MV3 service worker fetches Buckler directly using Chrome's cookie jar (`credentials: "include"`) — **no open Buckler tab is required**.
   4. A 60-minute `chrome.alarms` heartbeat runs an automatic catch-up sync once every 24 hours (resilient to Mac sleep), or you can trigger an instant sync from the popup, via `Alt+Shift+S`, or from the web dashboard's **Sync Now** button (`externally_connectable`).
   5. If your Capcom ID session expires, the extension overlays an amber `AUTH` badge on the extension icon; open the popup and click **Open Battlelog** (or visit Buckler directly) to sign in and auto-resume.
-- **Direct Local CLI Ingest**:
-  1. Start the local listener in a terminal: `bun run sf6 listen` (`http://127.0.0.1:47654`).
-  2. Keep **Ingest Server URL** as `http://127.0.0.1:47654` and click **Sync Ranked Matches**.
-- **Offline JSON Fallback**:
-  If `sf6 listen` is not running (or you click **Download Batch JSON**), the extension downloads `buckler_batch_<timestamp>.json`. Move it into `data/inbox/` and run `bun run sf6 ingest`.
+- **Manual JSON Download**:
+  Click **Download Batch JSON** in the popup to save `buckler_batch_<timestamp>.json` locally for ad-hoc inspection or backup.
 - **Bookmarklet Alternative**:
   Create a browser bookmark whose URL is the contents of `packages/extension/dist/bookmarklet.url.txt`, then click it while viewing your Buckler Ranked Battlelog.
 
 ## Live Calibration Checklist (`1155748759`)
 
 Verified against a live 100-match capture of `1155748759` (`2026-12-03`):
-- **Snapshot Timing**: Buckler's `master_rating` is **`pre-match`** (`99/99` intra-phase transitions consistent, `0` Elo anomalies). `@sf6-stats/cli` defaults to `DEFAULT_SNAPSHOT_TIMING = "pre-match"`.
+- **Snapshot Timing**: Buckler's `master_rating` is **`pre-match`** (`99/99` intra-phase transitions consistent, `0` Elo anomalies). `@sf6-stats/shared` defaults to `DEFAULT_SNAPSHOT_TIMING = "pre-match"`.
 - **Character IDs**: Verified `25=sagat`, `26=bison` (`vega`), `27=terry`, `28=mai`, `29=elena`, `30=cviper`, `31=alex`, `32=ingrid`, `33=yasmine`, `34=arjun` in `@sf6-stats/shared`.

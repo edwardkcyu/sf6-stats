@@ -9,7 +9,7 @@ ignorePatterns = [
 ]
 
 [[lint.overrides]]
-files = ["packages/*/test/**"]
+files = ["packages/*/test/**", "test/**"]
 rules = { "@typescript-eslint/require-await" = "off", "@typescript-eslint/no-base-to-string" = "off" }
 
 [fmt]
