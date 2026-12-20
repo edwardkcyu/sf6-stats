@@ -73,6 +73,7 @@ Use the `chrome-devtools` skill against `http://127.0.0.1:8787/`:
 3. **Exercise affected feature maps**:
    - [dashboard-filters.md](./features/dashboard-filters.md) — Character (`ryu`/`ken`/`all`), Phase (`14`/`13`/`all`), Opponent Control (`all`/`classic`/`modern`), local `From`/`To` dates, and `Reset Filters`.
    - [daily-performance.md](./features/daily-performance.md) — `Today` KPI card, metric toggles (`Net MR`, `Perf Rating`, `Elo Edge`), `7-day avg`, click-to-filter day drill-down, and LP-only view (`char=ken`).
+   - [corner-pressure.md](./features/corner-pressure.md) — `Corner Pressure` KPI card + click-to-scroll, `Profile-wide · Last 100 matches (all modes)` badge, 5 summary pills, dual-line ECharts trend, FilterBar `char`/`control` isolation, and 0/1-snapshot states.
    - [game-history-rivals.md](./features/game-history-rivals.md) — Debounced search, result filter, `Recurring rivals (2+)`, `Rows`, sort headers, pagination (`totalPages >= 2`), rival pin banner + alias badge (`BOT_KEN_ALPHA` -> `BOT_KEN_PRIME`), Buckler profile links, replay copy button, and `?rival=&day=` URL round-trip on reload.
 4. **Responsive viewports**: Check both mobile (`390x844`) and desktop (`1280x800`) viewports for zero horizontal overflow (`document.documentElement.scrollWidth <= window.innerWidth`).
 

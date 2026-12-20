@@ -7,7 +7,13 @@ import {
   parseDashboardUrlState,
   type DashboardUrlState,
 } from "./analytics/urlState";
-import { fetchHealth, fetchHistory, fetchTrajectory, type ApiFilterQuery } from "./api/client";
+import {
+  fetchHealth,
+  fetchHistory,
+  fetchPlayStats,
+  fetchTrajectory,
+  type ApiFilterQuery,
+} from "./api/client";
 import { FilterBar } from "./components/FilterBar";
 import { KpiStrip } from "./components/KpiStrip";
 import { SyncHeader } from "./components/SyncHeader";
@@ -21,9 +27,11 @@ import type {
   GameHistorySortKey,
   HealthResponse,
   HistoryResponse,
+  PlayStatsResponse,
   SortDirection,
   TrajectoryResponse,
 } from "./types";
+import { CornerPressure } from "./views/CornerPressure";
 import { DailyPerformance } from "./views/DailyPerformance";
 import { GameHistory } from "./views/GameHistory";
 import { MrTrajectory } from "./views/MrTrajectory";
@@ -87,6 +95,7 @@ export function App() {
   const [healthError, setHealthError] = useState<string | null>(null);
   const [trajectoryError, setTrajectoryError] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [playStatsError, setPlayStatsError] = useState<string | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
 
   const [filterQuery, setFilterQuery] = useState<ApiFilterQuery>(INITIAL_FILTER_QUERY);
@@ -99,6 +108,10 @@ export function App() {
 
   const [historyData, setHistoryData] = useState<HistoryResponse | null>(null);
   const [historyLoading, setHistoryLoading] = useState(true);
+
+  const [playStatsData, setPlayStatsData] = useState<PlayStatsResponse | null>(null);
+  const [playStatsLoading, setPlayStatsLoading] = useState(true);
+  const [cornerPressureScrollNonce, setCornerPressureScrollNonce] = useState(0);
 
   const [historySearchInput, setHistorySearchInput] = useState("");
   const [debouncedHistorySearch, setDebouncedHistorySearch] = useState("");
@@ -257,6 +270,36 @@ export function App() {
     };
   }, [filterQuery, historyQueryOptions, refreshNonce]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    setPlayStatsLoading(true);
+    fetchPlayStats(
+      {
+        phaseId: filterQuery.phaseId,
+        dateFrom: filterQuery.dateFrom,
+        dateTo: filterQuery.dateTo,
+      },
+      { signal: controller.signal },
+    )
+      .then((res) => {
+        setPlayStatsData(res);
+        setPlayStatsError(null);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setPlayStatsError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setPlayStatsLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [filterQuery.phaseId, filterQuery.dateFrom, filterQuery.dateTo, refreshNonce]);
+
   const resolvedCharId = filterQuery.charId || trajectoryData?.scope.charId || defaultCharId;
   const resolvedPhaseId = filterQuery.phaseId ?? trajectoryData?.scope.phaseId ?? defaultPhaseId;
 
@@ -283,7 +326,10 @@ export function App() {
   );
 
   const handleFiltersChange = (next: DashboardFilters) => {
-    setFilterQuery(next);
+    setFilterQuery((prev) => ({
+      ...next,
+      phaseId: prev.phaseId === null && next.phaseId === defaultPhaseId ? null : next.phaseId,
+    }));
     setHistoryOptions((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
   };
 
@@ -364,7 +410,7 @@ export function App() {
     syncBrowserUrl({ rivalCfnId: null, selectedDay: null }, "push");
   };
 
-  const apiError = healthError ?? trajectoryError ?? historyError;
+  const apiError = healthError ?? trajectoryError ?? historyError ?? playStatsError;
   const playerCfn = health?.cfnId ?? DEFAULT_CFN_ID;
   const mainChar = health?.mainChar ?? DEFAULT_MAIN_CHAR;
   const activeCharLabel =
@@ -404,7 +450,7 @@ export function App() {
         activeCharLabel={activeCharLabel}
         health={health}
         apiError={apiError}
-        loading={trajectoryLoading || historyLoading}
+        loading={trajectoryLoading || historyLoading || playStatsLoading}
         onSyncComplete={() => setRefreshNonce((n) => n + 1)}
       />
 
@@ -432,6 +478,9 @@ export function App() {
           latestDayIsToday={dailyData.latestDayIsToday}
           selectedDay={historyOptions.selectedDay}
           onSelectDay={handlePinDayAndScroll}
+          latestPlayStats={playStatsData?.latest ?? null}
+          playStatsLoading={playStatsLoading}
+          onFocusCornerPressure={() => setCornerPressureScrollNonce((n) => n + 1)}
         />
 
         <MrTrajectory
@@ -447,6 +496,13 @@ export function App() {
           initialLoaded={trajectoryLoaded}
           selectedDay={historyOptions.selectedDay}
           onSelectDay={handleToggleDay}
+        />
+
+        <CornerPressure
+          data={playStatsData}
+          loading={playStatsLoading}
+          initialLoaded={playStatsData !== null}
+          scrollSignal={cornerPressureScrollNonce}
         />
 
         <GameHistory

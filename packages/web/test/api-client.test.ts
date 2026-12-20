@@ -3,9 +3,11 @@ import { localDayEpochBounds } from "@sf6-stats/shared/daily";
 import {
   ApiRequestError,
   buildHistoryUrl,
+  buildPlayStatsUrl,
   buildTrajectoryUrl,
   fetchHealth,
   fetchHistory,
+  fetchPlayStats,
   fetchTrajectory,
   resolveEpochDateBounds,
   type ApiFilterQuery,
@@ -149,10 +151,31 @@ describe("Worker API client URL builders", () => {
       isEmptyIntersection: false,
     });
   });
+
+  test("buildPlayStatsUrl sends only phase, fromTs, and toTs (omitting char and control)", () => {
+    expect(
+      buildPlayStatsUrl({ phaseId: null, dateFrom: "", dateTo: "" }, "", "Pacific/Auckland"),
+    ).toBe("/api/play-stats");
+
+    const fromExpected = localDayEpochBounds("2026-12-01", "Pacific/Auckland").fromTs;
+    const toExpected = localDayEpochBounds("2026-12-10", "Pacific/Auckland").toTs;
+    const url = buildPlayStatsUrl(
+      { phaseId: 14, dateFrom: "2026-12-01", dateTo: "2026-12-10" },
+      "https://sf6-stats.example.workers.dev/",
+      "Pacific/Auckland",
+    );
+    expect(url).toBe(
+      `https://sf6-stats.example.workers.dev/api/play-stats?phase=14&fromTs=${fromExpected}&toTs=${toExpected}`,
+    );
+
+    expect(
+      buildPlayStatsUrl({ phaseId: "all", dateFrom: "", dateTo: "" }, "", "Pacific/Auckland"),
+    ).toBe("/api/play-stats?phase=all");
+  });
 });
 
 describe("Worker API fetch helpers", () => {
-  test("fetchHealth, fetchTrajectory, and fetchHistory parse JSON responses and forward AbortSignal", async () => {
+  test("fetchHealth, fetchTrajectory, fetchHistory, and fetchPlayStats parse JSON responses and forward AbortSignal", async () => {
     const seenUrls: string[] = [];
     const seenSignals: Array<AbortSignal | undefined> = [];
 
@@ -178,13 +201,23 @@ describe("Worker API fetch helpers", () => {
       signal: controller.signal,
       baseUrl: "",
     });
+    await fetchPlayStats(
+      { phaseId: 14, dateFrom: "", dateTo: "" },
+      { fetchImpl: mockFetch, signal: controller.signal, baseUrl: "" },
+    );
 
     expect(seenUrls).toEqual([
       "/api/health",
       "/api/trajectory?char=ryu",
       "/api/history?char=ryu&sort=playedAt&dir=descending&page=1&pageSize=25",
+      "/api/play-stats?phase=14",
     ]);
-    expect(seenSignals).toEqual([controller.signal, controller.signal, controller.signal]);
+    expect(seenSignals).toEqual([
+      controller.signal,
+      controller.signal,
+      controller.signal,
+      controller.signal,
+    ]);
   });
 
   test("throws ApiRequestError with server error message on non-2xx JSON and fallback on non-JSON", async () => {

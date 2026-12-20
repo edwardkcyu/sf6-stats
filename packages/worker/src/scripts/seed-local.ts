@@ -3,17 +3,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ArchiveMatchSchema,
+  BATTLE_STATS_EXTRA_KEYS,
+  BattleStatsSnapshotSchema,
   DEFAULT_CFN_ID,
   DEFAULT_MAIN_CHAR,
   MATCH_RESULT,
   RANK_CODE,
   RatingSnapshotSchema,
+  canonicalizeBattleStatsExtra,
   computeMatchRatings,
   estimatedMrDelta,
   formatLocalDateKey,
   localDayEpochBounds,
   sortMatchesChronologically,
   type ArchiveMatch,
+  type BattleStatsExtra,
+  type BattleStatsSnapshot,
   type ControlType,
   type MatchResult,
   type PhaseDefinition,
@@ -79,7 +84,20 @@ export interface LocalSeedDataset {
   phases: readonly PhaseDefinition[];
   matches: ArchiveMatch[];
   snapshots: RatingSnapshot[];
+  battleStatsSnapshots: BattleStatsSnapshot[];
   todayDate: string;
+}
+
+function buildSyntheticBattleStatsExtra(step: number): BattleStatsExtra {
+  const extra = {} as BattleStatsExtra;
+  for (const key of BATTLE_STATS_EXTRA_KEYS) {
+    if (key.startsWith("gauge_rate_")) {
+      extra[key] = Math.round((4.0 + (step % 3) * 0.2) * 10) / 10;
+    } else {
+      extra[key] = 10 + step * 2;
+    }
+  }
+  return extra;
 }
 
 function sqlLiteral(value: string | number | null | undefined): string {
@@ -792,6 +810,92 @@ export function buildLocalSeedDataset(options: LocalSeedOptions = {}): LocalSeed
     }),
   ];
 
+  // 6. Synthetic profile-wide battle_stats snapshots (1 Phase 13 + 5 Phase 14 across local days).
+  const battleStatsSnapshots: BattleStatsSnapshot[] = [
+    {
+      capturedAt: 1793301020,
+      phaseId: 13,
+      cornerTimeSec: 4.1,
+      corneredTimeSec: 13.4,
+      rank: 3320,
+      casual: 3260,
+      hub: 105,
+      custom: 42,
+      seasonId: 13,
+    },
+    {
+      capturedAt: dayMatchTimestamp(dayMinus4, 4, timeZone) + 120,
+      phaseId: 14,
+      cornerTimeSec: 4.3,
+      corneredTimeSec: 13.1,
+      rank: 3328,
+      casual: 3270,
+      hub: 107,
+      custom: 43,
+      seasonId: 14,
+    },
+    {
+      capturedAt: dayMatchTimestamp(dayMinus3, 4, timeZone) + 120,
+      phaseId: 14,
+      cornerTimeSec: 4.4,
+      corneredTimeSec: 13.2,
+      rank: 3333,
+      casual: 3278,
+      hub: 108,
+      custom: 44,
+      seasonId: 14,
+    },
+    {
+      capturedAt: dayMatchTimestamp(dayMinus2, 5, timeZone) + 120,
+      phaseId: 14,
+      cornerTimeSec: 4.6,
+      corneredTimeSec: 12.9,
+      rank: 3339,
+      casual: 3284,
+      hub: 109,
+      custom: 45,
+      seasonId: 14,
+    },
+    {
+      capturedAt: dayMatchTimestamp(dayMinus1, 4, timeZone) + 120,
+      phaseId: 14,
+      cornerTimeSec: 4.7,
+      corneredTimeSec: 12.7,
+      rank: 3345,
+      casual: 3289,
+      hub: 110,
+      custom: 45,
+      seasonId: 14,
+    },
+    {
+      capturedAt: lastP14Ryu.played_at + 120,
+      phaseId: 14,
+      cornerTimeSec: 4.8,
+      corneredTimeSec: 12.5,
+      rank: 3350,
+      casual: 3294,
+      hub: 111,
+      custom: 46,
+      seasonId: 14,
+    },
+  ].map((spec, idx) =>
+    BattleStatsSnapshotSchema.parse({
+      v: 1,
+      captured_at: spec.capturedAt,
+      phase_id: spec.phaseId,
+      my_cfn_id: trackedCfnId,
+      season_id: spec.seasonId,
+      corner_time_sec: spec.cornerTimeSec,
+      cornered_time_sec: spec.corneredTimeSec,
+      rank_match_play_count: spec.rank,
+      casual_match_play_count: spec.casual,
+      battle_hub_match_play_count: spec.hub,
+      custom_room_match_play_count: spec.custom,
+      extra: buildSyntheticBattleStatsExtra(idx),
+      raw_source: "buckler-play",
+    }),
+  );
+
   const matches = sortMatchesChronologically([
     ...phase13LpMatches,
     ...p13MrResult.matches,
@@ -803,6 +907,7 @@ export function buildLocalSeedDataset(options: LocalSeedOptions = {}): LocalSeed
     phases: DEFAULT_PHASES,
     matches,
     snapshots,
+    battleStatsSnapshots,
     todayDate,
   };
 }
@@ -901,6 +1006,30 @@ export function buildLocalSeedSql(options: LocalSeedOptions = {}): string {
   }
 
   lines.push("");
+
+  for (const bs of dataset.battleStatsSnapshots) {
+    const extraJson = canonicalizeBattleStatsExtra(bs.extra);
+    lines.push(
+      `INSERT INTO battle_stats_snapshots (captured_at, phase_id, my_cfn_id, season_id, corner_time_sec, cornered_time_sec, rank_match_play_count, casual_match_play_count, battle_hub_match_play_count, custom_room_match_play_count, extra_stats_json, raw_source) SELECT ${[
+        sqlLiteral(bs.captured_at),
+        sqlLiteral(bs.phase_id),
+        sqlLiteral(bs.my_cfn_id),
+        sqlLiteral(bs.season_id ?? null),
+        sqlLiteral(bs.corner_time_sec),
+        sqlLiteral(bs.cornered_time_sec),
+        sqlLiteral(bs.rank_match_play_count),
+        sqlLiteral(bs.casual_match_play_count),
+        sqlLiteral(bs.battle_hub_match_play_count),
+        sqlLiteral(bs.custom_room_match_play_count),
+        sqlLiteral(extraJson),
+        sqlLiteral(bs.raw_source),
+      ].join(
+        ", ",
+      )} WHERE NOT EXISTS (SELECT 1 FROM battle_stats_snapshots WHERE phase_id = ${sqlLiteral(bs.phase_id)} AND my_cfn_id = ${sqlLiteral(bs.my_cfn_id)} AND corner_time_sec = ${sqlLiteral(bs.corner_time_sec)} AND cornered_time_sec = ${sqlLiteral(bs.cornered_time_sec)} AND rank_match_play_count = ${sqlLiteral(bs.rank_match_play_count)} AND casual_match_play_count = ${sqlLiteral(bs.casual_match_play_count)} AND battle_hub_match_play_count = ${sqlLiteral(bs.battle_hub_match_play_count)} AND custom_room_match_play_count = ${sqlLiteral(bs.custom_room_match_play_count)} AND raw_source = ${sqlLiteral(bs.raw_source)});`,
+    );
+  }
+
+  lines.push("");
   return lines.join("\n");
 }
 
@@ -990,7 +1119,7 @@ export async function runSeedLocalCli(args: readonly string[]): Promise<number> 
 
   if (dryRun) {
     console.log(
-      `Dry run OK: ${dataset.matches.length} synthetic matches, ${dataset.snapshots.length} rating snapshot(s), anchor day ${dataset.todayDate}`,
+      `Dry run OK: ${dataset.matches.length} synthetic matches, ${dataset.snapshots.length} rating snapshot(s), ${dataset.battleStatsSnapshots.length} battle_stats snapshot(s), anchor day ${dataset.todayDate}`,
     );
     return 0;
   }
@@ -998,7 +1127,7 @@ export async function runSeedLocalCli(args: readonly string[]): Promise<number> 
   if (outPath !== null) {
     await Bun.write(outPath, sql);
     console.log(
-      `Wrote local D1 seed SQL (${dataset.matches.length} matches, ${dataset.snapshots.length} snapshot(s), anchor day ${dataset.todayDate}) to ${outPath}`,
+      `Wrote local D1 seed SQL (${dataset.matches.length} matches, ${dataset.snapshots.length} snapshot(s), ${dataset.battleStatsSnapshots.length} battle_stats snapshot(s), anchor day ${dataset.todayDate}) to ${outPath}`,
     );
     return 0;
   }
@@ -1039,7 +1168,7 @@ export async function runSeedLocalCli(args: readonly string[]): Promise<number> 
     }
 
     console.log(
-      `Seeded local D1 '${database}' with ${dataset.matches.length} synthetic matches, ${dataset.snapshots.length} rating snapshot(s) (anchor day ${dataset.todayDate}).`,
+      `Seeded local D1 '${database}' with ${dataset.matches.length} synthetic matches, ${dataset.snapshots.length} rating snapshot(s), ${dataset.battleStatsSnapshots.length} battle_stats snapshot(s) (anchor day ${dataset.todayDate}).`,
     );
     return 0;
   } finally {

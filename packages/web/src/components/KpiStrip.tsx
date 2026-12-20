@@ -1,8 +1,9 @@
 import { getRankLabel } from "@sf6-stats/shared/constants";
 import type { DailyPerformanceRow } from "@sf6-stats/shared/daily";
+import { formatSeconds, formatSignedSeconds } from "../analytics/cornerPressureView";
 import { formatShortLocalDate, formatSignedDecimal } from "../analytics/dailyPerformanceView";
 import { formatPct, formatSigned, formatUnixDateTime, getNextMilestone } from "../analytics/math";
-import type { LatestProfileRating, OverviewKpis } from "../types";
+import type { LatestProfileRating, OverviewKpis, PlayStatsPoint } from "../types";
 
 export interface KpiStripProps {
   kpis: OverviewKpis | null;
@@ -12,6 +13,9 @@ export interface KpiStripProps {
   latestDayIsToday?: boolean;
   selectedDay?: string | null;
   onSelectDay?: (date: string) => void;
+  latestPlayStats?: PlayStatsPoint | null;
+  playStatsLoading?: boolean;
+  onFocusCornerPressure?: () => void;
 }
 
 export function KpiStrip({
@@ -22,6 +26,9 @@ export function KpiStrip({
   latestDayIsToday = false,
   selectedDay = null,
   onSelectDay,
+  latestPlayStats = null,
+  playStatsLoading = false,
+  onFocusCornerPressure,
 }: KpiStripProps) {
   const milestone = getNextMilestone(kpis?.currentMr ?? null);
   const rankLabel =
@@ -184,6 +191,51 @@ export function KpiStrip({
         </div>
         <div className="kpi-sub tabular-nums">
           {latestDay ? latestDayParts.join(" · ") : "No daily matches in filter"}
+        </div>
+      </article>
+
+      <article className="kpi-card">
+        <div className="kpi-label">Corner Pressure</div>
+        <div
+          className={`kpi-value tabular-nums ${
+            latestPlayStats
+              ? latestPlayStats.cornerDiffSec > 0
+                ? "tone-win"
+                : latestPlayStats.cornerDiffSec < 0
+                  ? "tone-loss"
+                  : ""
+              : ""
+          }`}
+        >
+          {latestPlayStats ? (
+            <a
+              href="#corner-pressure"
+              className="kpi-day-btn"
+              onClick={(e) => {
+                if (onFocusCornerPressure) {
+                  e.preventDefault();
+                  onFocusCornerPressure();
+                }
+              }}
+              aria-label={`${formatSignedSeconds(latestPlayStats.cornerDiffSec)} — jump to Corner Pressure section`}
+              title="Jump to Corner Pressure trend chart"
+            >
+              {formatSignedSeconds(latestPlayStats.cornerDiffSec)}
+            </a>
+          ) : playStatsLoading ? (
+            "…"
+          ) : (
+            "—"
+          )}
+        </div>
+        <div className="kpi-sub tabular-nums">
+          {latestPlayStats
+            ? `${formatSeconds(latestPlayStats.cornerTimeSec)} cornering · ${formatSeconds(latestPlayStats.corneredTimeSec)} cornered${
+                latestPlayStats.cornerSharePct !== null
+                  ? ` · ${formatPct(latestPlayStats.cornerSharePct)} share`
+                  : ""
+              }`
+            : "Profile-wide · Last 100 matches"}
         </div>
       </article>
     </section>

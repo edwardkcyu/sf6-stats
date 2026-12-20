@@ -1,4 +1,5 @@
 import type { ControlType, MatchResult } from "@sf6-stats/shared/constants";
+import type { SnapshotModeDeltas } from "@sf6-stats/shared/playStats";
 
 /** Global dashboard filter state applied to Worker API queries. */
 export interface DashboardFilters {
@@ -220,4 +221,32 @@ export interface HistoryResponse {
   summary: GameHistorySummary;
   pagination: GameHistoryPagination;
   rows: GameHistoryRow[];
+}
+
+/** Single rolling 100-match Corner Pressure snapshot returned by `GET /api/play-stats`. */
+export interface PlayStatsPoint {
+  snapshotId: number;
+  capturedAt: number;
+  phaseId: number;
+  seasonId: number | null;
+  cornerTimeSec: number;
+  corneredTimeSec: number;
+  cornerDiffSec: number;
+  cornerSharePct: number | null;
+  rankMatchPlayCount: number;
+  casualMatchPlayCount: number;
+  battleHubMatchPlayCount: number;
+  customRoomMatchPlayCount: number;
+  deltas: SnapshotModeDeltas;
+}
+
+/** Payload returned by `GET /api/play-stats` (profile-wide across all characters and modes). */
+export interface PlayStatsResponse {
+  scope: {
+    cfnId: number;
+    phaseId: number | "all";
+    profileWide: true;
+  };
+  latest: PlayStatsPoint | null;
+  snapshots: PlayStatsPoint[];
 }

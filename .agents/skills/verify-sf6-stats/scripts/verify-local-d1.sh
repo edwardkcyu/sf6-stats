@@ -88,4 +88,4 @@ cd "$WORKER_DIR"
 printf 'y\n' | bunx wrangler d1 migrations apply sf6-stats --local
 bun run seed:local
 bun run seed:local
-bunx wrangler d1 execute sf6-stats --local --command "SELECT (SELECT COUNT(*) FROM matches) AS matches, (SELECT COUNT(*) FROM rating_snapshots) AS snapshots, (SELECT SUM(games) FROM match_char_stats) AS char_games, (SELECT SUM(games) FROM match_phase_stats) AS phase_games;"
+bunx wrangler d1 execute sf6-stats --local --command "SELECT (SELECT COUNT(*) FROM matches) AS matches, (SELECT COUNT(*) FROM rating_snapshots) AS snapshots, (SELECT COUNT(*) FROM battle_stats_snapshots) AS battle_stats_snapshots, (SELECT SUM(games) FROM match_char_stats) AS char_games, (SELECT SUM(games) FROM match_phase_stats) AS phase_games;"
