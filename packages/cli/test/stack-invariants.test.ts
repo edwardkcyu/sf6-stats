@@ -22,7 +22,7 @@ type PackageManifest = {
 };
 
 const FORBIDDEN_CROSS_PKG_PATTERNS: readonly RegExp[] = [
-  /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["'](@sf6-stats\/(?:cli|worker)(?:\/[^"']*)?|\.\.\/(?:\.\.\/)*(?:cli|worker)(?:\/[^"']*)?)["']/g,
+  /\b(?:import|export)\s+(?:type\s+)?(?:[^;"']*?\s+from\s+)?["'](@sf6-stats\/(?:cli|worker)(?:\/[^"']*)?|\.\.\/(?:\.\.\/)*(?:cli|worker)(?:\/[^"']*)?)["']/g,
   /\bimport\s*\(\s*["'](@sf6-stats\/(?:cli|worker)(?:\/[^"']*)?|\.\.\/(?:\.\.\/)*(?:cli|worker)(?:\/[^"']*)?)["']\s*\)/g,
   /\brequire\s*\(\s*["'](@sf6-stats\/(?:cli|worker)(?:\/[^"']*)?|\.\.\/(?:\.\.\/)*(?:cli|worker)(?:\/[^"']*)?)["']\s*\)/g,
 ];
@@ -89,10 +89,15 @@ function initTempSafetyRepo(): { repoDir: string; safetyScript: string; hookScri
   mkdirSync(hooksDir, { recursive: true });
 
   const safetyScript = join(safetyDir, "check-public-safety.sh");
+  const safetyTs = join(safetyDir, "check-public-safety.ts");
   const hookScript = join(hooksDir, "pre-commit");
   cpSync(
     join(REPO_ROOT, ".agents/skills/git-pr-workflow/scripts/check-public-safety.sh"),
     safetyScript,
+  );
+  cpSync(
+    join(REPO_ROOT, ".agents/skills/git-pr-workflow/scripts/check-public-safety.ts"),
+    safetyTs,
   );
   cpSync(join(REPO_ROOT, ".githooks/pre-commit"), hookScript);
 
@@ -101,7 +106,14 @@ function initTempSafetyRepo(): { repoDir: string; safetyScript: string; hookScri
   writeFileSync(join(repoDir, "README.md"), "# temp safety repo\n");
   expect(
     runCommand(
-      ["git", "add", "README.md", ".githooks/pre-commit", ".agents/skills/git-pr-workflow/scripts/check-public-safety.sh"],
+      [
+        "git",
+        "add",
+        "README.md",
+        ".githooks/pre-commit",
+        ".agents/skills/git-pr-workflow/scripts/check-public-safety.sh",
+        ".agents/skills/git-pr-workflow/scripts/check-public-safety.ts",
+      ],
       repoDir,
     ).exitCode,
   ).toBe(0);
@@ -245,6 +257,12 @@ describe("pre-commit hook and check-public-safety.sh --ci", () => {
 
       const badFlag = runCommand(["bash", safetyScript, "--bogus"], repoDir);
       expect(badFlag.exitCode).toBe(1);
+
+      const baseWithoutCi = runCommand(["bash", safetyScript, "--base", "main"], repoDir);
+      expect(baseWithoutCi.exitCode).toBe(1);
+
+      const invalidBase = runCommand(["bash", safetyScript, "--ci", "--base", "nonexistent-ref-xyz"], repoDir);
+      expect(invalidBase.exitCode).toBe(1);
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
     }

@@ -6,7 +6,7 @@ const WORKER_SRC_ROOT = join(WORKER_ROOT, "src");
 
 const DISALLOWED_WORKERD_PATTERNS: readonly RegExp[] = [
   // Static import / export ... from (including `import type` and multiline clauses)
-  /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']((?:node|bun):[^"']+)["']/g,
+  /\b(?:import|export)\s+(?:type\s+)?(?:[^;"']*?\s+from\s+)?["']((?:node|bun):[^"']+)["']/g,
   // Dynamic import("node:..." | "bun:...")
   /\bimport\s*\(\s*["']((?:node|bun):[^"']+)["']\s*\)/g,
   // CommonJS require("node:..." | "bun:...")
@@ -57,9 +57,20 @@ describe("Cloudflare workerd runtime invariants", () => {
       'import { resolvePhaseForTimestamp } from "@sf6-stats/shared/phases";',
       'import { handleIngest } from "./ingest";',
       'const digest = await crypto.subtle.digest("SHA-256", new Uint8Array());',
+      'const doc = \'example from "node:fs"\';',
     ].join("\n");
 
     expect(findDisallowedWorkerdImports(sample)).toEqual([]);
+  });
+
+  test("findDisallowedWorkerdImports detects multiline static imports", () => {
+    const sample = [
+      "import {",
+      "  readFileSync,",
+      '} from "node:fs";',
+    ].join("\n");
+
+    expect(findDisallowedWorkerdImports(sample)).toEqual(["node:fs"]);
   });
 
   test("packages/worker/src (excluding src/scripts/**) contains no node:* or bun:* imports", async () => {

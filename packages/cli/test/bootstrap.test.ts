@@ -207,10 +207,16 @@ describe("PR #1 workspace bootstrap", () => {
     const safetyScript = await Bun.file(
       new URL(".agents/skills/git-pr-workflow/scripts/check-public-safety.sh", WORKTREE_ROOT),
     ).text();
-    expect(safetyScript).toContain("--diff-filter=d");
-    expect(safetyScript).toContain("^data/");
-    expect(safetyScript).toContain("\\.dev\\.vars");
-    expect(safetyScript).toContain("\\.wrangler/");
+    expect(safetyScript).toContain("check-public-safety.ts");
+    expect(safetyScript).not.toContain("python3");
+
+    const safetyTs = await Bun.file(
+      new URL(".agents/skills/git-pr-workflow/scripts/check-public-safety.ts", WORKTREE_ROOT),
+    ).text();
+    expect(safetyTs).toContain("--diff-filter=d");
+    expect(safetyTs).toContain("^data/");
+    expect(safetyTs).toContain("\\\\.dev\\\\.vars");
+    expect(safetyTs).toContain("\\\\.wrangler/");
 
     const scriptPath = ".agents/skills/git-pr-workflow/scripts/create-worktree.sh";
     const createWorktreeScript = await Bun.file(new URL(scriptPath, WORKTREE_ROOT)).text();
