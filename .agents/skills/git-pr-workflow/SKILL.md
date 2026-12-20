@@ -25,7 +25,7 @@ Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alte
    - Push via the fixed-prefix helper [worktree-push.sh](./scripts/worktree-push.sh) (`./.agents/skills/git-pr-workflow/scripts/worktree-push.sh <branch>`).
 5. **Create / Inspect PRs via `edwardkcyu` Token**:
    - **Auto-Open PR on Completion**: Once local verification passes on a feature or spec worktree, proceed directly to committing, pushing, and opening the PR without asking for confirmation first (unless the user explicitly opts out). Always stop before merging for final human review.
-   - Use [gh-edwardkcyu.sh](./scripts/gh-edwardkcyu.sh) (e.g., `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr create --fill`), then immediately run Step 6.
+   - Use [gh-edwardkcyu.sh](./scripts/gh-edwardkcyu.sh) to open PRs with a structured Markdown description following [`.github/pull_request_template.md`](../../../.github/pull_request_template.md) (`## Summary`, `### Changes` grouped by package/file/symbol, and `### Verification` with exact command outputs + runtime verification status): write the description to a temporary/scratch file and pass `--body-file <path>` (avoid bare `--fill` or single-line inline `--body "..."` summaries).
    - Since the PR already marks its spec row `✅ Done` in [spec/README.md](../../../spec/README.md) and the active spec under `spec/`, merging the PR completes the tracker automatically with no post-merge housekeeping PR.
    - Do **not** automatically post `@coderabbitai review` on PR open or follow-up pushes (CodeRabbit's free tier is capped at 1 review/hour).
 6. **Run Primary Local Multi-Agent PR Review & Monitor CI**:
