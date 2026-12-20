@@ -3,7 +3,7 @@ import phasesJson from "../../../config/phases.json";
 import type { D1DatabaseLike } from "./env";
 
 /** Bundled phase boundary definitions from `config/phases.json`. */
-export const DEFAULT_PHASES: readonly PhaseDefinition[] = phasesJson as readonly PhaseDefinition[];
+export const DEFAULT_PHASES: readonly PhaseDefinition[] = phasesJson;
 
 interface PhaseRow {
   phase_id: number;

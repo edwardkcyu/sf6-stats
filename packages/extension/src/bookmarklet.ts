@@ -162,8 +162,9 @@ async function runBookmarklet(): Promise<void> {
     const delivery = await deliverCaptureBatch(batch, {
       mode: "auto",
       serverUrl: DEFAULT_SERVER_URL,
-      downloadBatch: async (filename, jsonText) => {
+      downloadBatch: (filename, jsonText) => {
         triggerBrowserDownload(filename, jsonText);
+        return Promise.resolve();
       },
     });
 

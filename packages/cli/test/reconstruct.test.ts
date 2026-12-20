@@ -86,7 +86,7 @@ describe("engine/sessions.ts", () => {
     const { sessions, matchSessionIds } = clusterSessions(matches, ratings);
 
     expect(sessions).toHaveLength(3);
-    expect(matchSessionIds[0]).toBe(matchSessionIds[1]!);
+    expect(matchSessionIds[0]).toBe(matchSessionIds[1]);
     expect(matchSessionIds[2]).not.toBe(matchSessionIds[1]);
     expect(matchSessionIds[3]).not.toBe(matchSessionIds[2]);
 

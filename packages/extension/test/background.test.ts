@@ -221,7 +221,7 @@ function makeBattlelogHtml(buildId: string, matches: unknown[], totalPages = 2):
 describe("MV3 service worker controller", () => {
   test("syncs directly without any open Buckler tab, using page-1 HTML + _next/data + /play.json + Bearer ingest", async () => {
     const mock = createMockChromeApi();
-    let clock = 1_700_000_000_000;
+    const clock = 1_700_000_000_000;
     const requests: Array<{ url: string; method: string; auth: string | null }> = [];
 
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -1247,7 +1247,7 @@ describe("MV3 service worker controller", () => {
 
     // 2. Integration with controller.buildStatusSnapshot() + describeRunTimestamps()
     const mock = createMockChromeApi();
-    let clock = baseNow;
+    const clock = baseNow;
     let authed = true;
     const controller = createExtensionController({
       api: mock.api,

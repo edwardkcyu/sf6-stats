@@ -18,7 +18,7 @@ export interface TrackerRow {
   pr: string;
   scope: string;
   title: string;
-  status: RowStatus | string;
+  status: string;
   branchOrPr: string;
   notes: string;
 }

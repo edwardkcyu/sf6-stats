@@ -12,7 +12,7 @@
     "dev:web": "bun run --cwd packages/web dev",
     "build:web": "bun run --cwd packages/web build",
     "typecheck": "bun check",
-    "lint": "bun lint --no-script",
+    "lint": "bun lint --no-script --max-warnings=0",
     "fmt": "bun fmt --no-script",
     "fmt:check": "bun fmt --no-script --check",
     "test": "bun test",

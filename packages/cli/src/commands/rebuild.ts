@@ -142,7 +142,7 @@ async function resolveCanonicalPath(targetPath: string): Promise<string> {
       try {
         const info = await lstat(next);
         if (info.isSymbolicLink()) {
-          throw new Error(`Cannot resolve dangling symlink: ${next}`);
+          throw new Error(`Cannot resolve dangling symlink: ${next}`, { cause: error });
         }
         inMissingTail = true;
         current = next;
@@ -171,7 +171,7 @@ function validatePhaseDefinitions(raw: unknown): PhaseDefinition[] {
 
   const validated: PhaseDefinition[] = [];
   for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
+    const item: unknown = raw[i];
     if (typeof item !== "object" || item === null) {
       throw new Error(`Invalid phase definition at index ${i}: expected object`);
     }
@@ -461,7 +461,6 @@ export async function publishStagedDatabase(params: {
         throw restoreWalModeAfterFailure(existingDb, switchedFromWal, publishError);
       } finally {
         existingDb.close();
-        existingDb = null;
       }
     }
     throw publishError;
@@ -473,7 +472,6 @@ export async function publishStagedDatabase(params: {
         // Ignore rollback errors on closed/unlinked inode after successful swap.
       } finally {
         existingDb.close();
-        existingDb = null;
       }
     }
   }
@@ -574,21 +572,17 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
     await assertPathNotDirectory(lockPath, "Rebuild lock path");
   }
 
-  let phasesSeeded = 0;
-  let notesApplied: ApplyPrivateNotesResult = {
-    playersUpdated: 0,
-    sessionsUpdated: 0,
-    matchesUpdated: 0,
-  };
+  let phasesSeeded: number;
+  let notesApplied: ApplyPrivateNotesResult;
   let dbBytes = 0;
   const cleanupWarnings: string[] = [];
-  let playersInserted = 0;
-  let sessionsInserted = 0;
-  let setsInserted = 0;
-  let matchesInserted = 0;
-  let snapshotsInserted = 0;
-  let reconciledSessionNotes: Record<string, string> = {};
-  let unmatchedSessionNotes: string[] = [];
+  let playersInserted: number;
+  let sessionsInserted: number;
+  let setsInserted: number;
+  let matchesInserted: number;
+  let snapshotsInserted: number;
+  let reconciledSessionNotes: Record<string, string>;
+  let unmatchedSessionNotes: string[];
 
   if (!isFileBackedDb) {
     const prepared = await prepareRebuildData({

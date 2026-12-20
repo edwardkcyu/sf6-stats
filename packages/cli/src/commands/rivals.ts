@@ -474,7 +474,7 @@ export function listRivals(db: Database, options: ListRivalsOptions = {}): ListR
     };
   }
 
-  let candidatePlayers: PlayerRow[] = [];
+  let candidatePlayers: PlayerRow[];
 
   if (onlyRivals) {
     candidatePlayers = db

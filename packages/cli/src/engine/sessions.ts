@@ -91,7 +91,7 @@ export function clusterSessions(
   }
 
   const sessions: SessionAggregate[] = [];
-  const matchSessionIds: string[] = new Array(sortedMatches.length);
+  const matchSessionIds: string[] = new Array<string>(sortedMatches.length);
   const activeSessionByChar = new Map<string, SessionAggregate>();
   const usedSessionIds = new Set<string>();
 

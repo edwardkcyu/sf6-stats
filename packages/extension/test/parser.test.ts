@@ -583,7 +583,8 @@ describe("Buckler pagination & delivery engine", () => {
     expect(fallbackResult.delivery).toBe("download");
     expect(fallbackResult.filename).toBe("buckler_batch_20261203T010203Z.json");
     expect(downloads2).toHaveLength(1);
-    expect(JSON.parse(downloads2[0]!.text).matches).toHaveLength(1);
+    const downloadedBatch = JSON.parse(downloads2[0]!.text) as { matches: unknown[] };
+    expect(downloadedBatch.matches).toHaveLength(1);
 
     // 3. Server rejects with HTTP 400 -> saves backup download and reports failure
     const downloads3: Array<{ filename: string; text: string }> = [];
@@ -818,7 +819,10 @@ describe("Buckler pagination & delivery engine", () => {
     expect(delivery.ok).toBe(true);
     expect(delivery.delivery).toBe("server");
     expect(delivery.ingestResponse?.snapshotsArchived).toBe(1);
-    expect(JSON.parse(postedBody).playSnapshot.characters[0].league_info.master_rating).toBe(1253);
+    const postedPayload = JSON.parse(postedBody) as {
+      playSnapshot: { characters: Array<{ league_info: { master_rating: number } }> };
+    };
+    expect(postedPayload.playSnapshot.characters[0]?.league_info.master_rating).toBe(1253);
   });
 });
 

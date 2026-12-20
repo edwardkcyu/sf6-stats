@@ -622,20 +622,23 @@ export function GameHistory({
                         className={thClasses || undefined}
                         aria-sort={isSorted ? options.sortDirection : undefined}
                       >
-                        {col.sortKey ? (
-                          <button
-                            type="button"
-                            className="sort-button"
-                            aria-description="Sortable"
-                            disabled={loading}
-                            onClick={() => handleSortClick(col.sortKey!, col.label)}
-                          >
-                            <span>{col.label}</span>
-                            <span className="sort-icon" aria-hidden="true" />
-                          </button>
-                        ) : (
-                          col.label
-                        )}
+                        {col.sortKey
+                          ? (() => {
+                              const sortKey = col.sortKey;
+                              return (
+                                <button
+                                  type="button"
+                                  className="sort-button"
+                                  aria-description="Sortable"
+                                  disabled={loading}
+                                  onClick={() => handleSortClick(sortKey, col.label)}
+                                >
+                                  <span>{col.label}</span>
+                                  <span className="sort-icon" aria-hidden="true" />
+                                </button>
+                              );
+                            })()
+                          : col.label}
                       </th>
                     );
                   })}

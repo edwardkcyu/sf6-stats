@@ -130,7 +130,7 @@ async function defaultGitRunner(args: readonly string[], cwd: string): Promise<G
   return { exitCode, stdout, stderr };
 }
 
-async function createDefaultPrRunner(ghUser: string): Promise<PrCommandRunner> {
+function createDefaultPrRunner(ghUser: string): PrCommandRunner {
   return async (args: readonly string[], cwd: string): Promise<GitCommandResult> => {
     const tokenProc = Bun.spawn(["gh", "auth", "token", "--user", ghUser], {
       cwd,
@@ -688,7 +688,7 @@ export async function runSyncPipeline(options: SyncOptions = {}): Promise<SyncRe
   const remote = validateGitRefToken(options.remote ?? "origin", "remote");
   const baseBranch = validateGitRefToken(options.baseBranch ?? "main", "base branch");
   const prMode = options.direct !== true;
-  const prRunner = options.prRunner ?? (await createDefaultPrRunner(expectedName));
+  const prRunner = options.prRunner ?? createDefaultPrRunner(expectedName);
 
   const checkedOutBranch = await runGitChecked(
     runner,

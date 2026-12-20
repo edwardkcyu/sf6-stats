@@ -224,7 +224,7 @@ export function reconstructMatches(
     setMaxGapSeconds: options.setMaxGapSeconds,
   });
 
-  const enrichedMatches: EnrichedMatchRow[] = new Array(sorted.length);
+  const enrichedMatches: EnrichedMatchRow[] = new Array<EnrichedMatchRow>(sorted.length);
   for (let i = 0; i < sorted.length; i += 1) {
     const match = sorted[i]!;
     const rating = ratings[i]!;

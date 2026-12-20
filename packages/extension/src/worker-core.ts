@@ -529,10 +529,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
     });
     await setBadge("...", "#2563eb");
 
-    let outcome: { ok: true } | { ok: false; error: string } = {
-      ok: false,
-      error: "Sync failed",
-    };
+    let outcome: { ok: true } | { ok: false; error: string };
 
     try {
       const { pageUrl, context } = await fetchBucklerBattlelogContext({

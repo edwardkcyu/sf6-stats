@@ -141,7 +141,7 @@ export function computeMatchRatings(
     );
   }
 
-  const ratings: MatchRatingDelta[] = new Array(sortedMatches.length);
+  const ratings: MatchRatingDelta[] = new Array<MatchRatingDelta>(sortedMatches.length);
   const anomalies: RatingAnomaly[] = [];
   const tailSettlements: TailSettlementDiagnostic[] = [];
   const lastStreamMatchIdx = new Map<string, number>();

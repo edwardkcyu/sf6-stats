@@ -38,9 +38,9 @@ function formatValidationError(error: unknown): string {
     error !== null &&
     typeof error === "object" &&
     "issues" in error &&
-    Array.isArray((error as { issues: unknown }).issues)
+    Array.isArray(error.issues)
   ) {
-    const issues = (error as { issues: ZodIssueLike[] }).issues;
+    const issues = error.issues as ZodIssueLike[];
     return issues.map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`).join("; ");
   }
   return error instanceof Error ? error.message : String(error);
@@ -484,7 +484,7 @@ function parseCapturedAtSeconds(value: number | string | undefined, fallbackSec:
  * - Next.js `_next/data/.../play.json` `{ pageProps: { play: { character_league_infos, ... } } }`
  * - Full `__NEXT_DATA__` `{ props: { pageProps: { play: { character_league_infos, ... } } } }`
  */
-export function extractPlaySnapshotFromPayload(payload: unknown): unknown | null {
+export function extractPlaySnapshotFromPayload(payload: unknown): unknown {
   const root = asPlainObject(payload);
   if (root === null) {
     return null;

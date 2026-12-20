@@ -413,7 +413,7 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
         }
 
         const serializedRows = JSON.stringify(rows, (_k, v) =>
-          typeof v === "bigint" ? v.toString() : v,
+          typeof v === "bigint" ? v.toString() : (v as unknown),
         );
         const summaryText = await Bun.file(result.summaryPath).text();
 
@@ -560,7 +560,7 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
       console.log = (...args: unknown[]) => {
         captured.push(args.map((a) => String(a)).join(" "));
       };
-      let code = 1;
+      let code: number;
       try {
         code = await runCli([
           "export",
