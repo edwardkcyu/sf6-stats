@@ -92,7 +92,7 @@ chromeApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return;
   }
 
-  (async () => {
+  void (async () => {
     try {
       const response = await handleContentRequest(req);
       sendResponse(response);

@@ -598,7 +598,7 @@ export async function startIngestServer(
       return;
     }
     stopped = true;
-    server.stop(true);
+    await server.stop(true);
     await pendingWrite;
     db.close();
   };

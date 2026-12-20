@@ -1,8 +1,20 @@
 [lint]
+typeAware = true
 ignorePatterns = [
   "**/dist/**",
   "**/node_modules/**",
   "**/.worktrees/**",
   "**/.wrangler/**",
   "data/**",
+]
+
+[fmt]
+printWidth = 100
+ignorePatterns = [
+  "**/dist/**",
+  "**/node_modules/**",
+  "**/.worktrees/**",
+  "**/.wrangler/**",
+  "data/**",
+  "**/*.md",
 ]
