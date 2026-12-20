@@ -29,6 +29,6 @@ Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alte
    - Since the PR already marks its spec row `✅ Done` in [spec/README.md](../../../spec/README.md) and the active spec under `spec/`, merging the PR completes the tracker automatically with no post-merge housekeeping PR.
    - Do **not** automatically post `@coderabbitai review` on PR open or follow-up pushes (CodeRabbit's free tier is capped at 1 review/hour).
 6. **Run Primary Local Multi-Agent PR Review & Monitor CI**:
-   - Run the primary local PR review workflow in [pr-review](../pr-review/SKILL.md) (single blind `research` subagent for small low-risk PRs, or 3-specialist `run_workflow` fan-out for multi-package/large/high-risk PRs).
+   - Run the primary local PR review workflow in [pr-review](../pr-review/SKILL.md) (single blind `research` subagent for small low-risk PRs, or 3-specialist parallel `research` subagent fan-out for multi-package/large/high-risk PRs).
    - Address valid `P0`/`P1` findings within the **2-round auto-fix push budget**, post/update the structured review comment via `post-pr-review.sh`, and monitor GitHub Actions CI (`gh-edwardkcyu.sh pr checks <pr_number> --repo edwardkcyu/sf6-stats`, using `schedule` `DurationSeconds: 90` while pending).
    - [coderabbit-triage](../coderabbit-triage/SKILL.md) is **opt-in / manual-only**: only trigger or triage CodeRabbit when the user explicitly requests a one-off second opinion. Always stop for final human review before merging.
