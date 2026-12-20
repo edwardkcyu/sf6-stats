@@ -8,6 +8,7 @@ import {
   resolveMasterRankCode,
 } from "@sf6-stats/shared/constants";
 import { estimatedMrDelta } from "@sf6-stats/shared/elo";
+import { parseRawBucklerBattleStats, type BattleStatsPayload } from "@sf6-stats/shared/playStats";
 
 export const BUCKLER_ORIGIN = "https://www.streetfighter.com" as const;
 export const BUCKLER_BASE_PATH = "/6/buckler" as const;
@@ -77,6 +78,7 @@ export interface PlaySnapshotPayloadLike {
   cfnId?: number;
   seasonId?: number | null;
   characters: PlayCharacterLeagueLike[];
+  battleStats?: BattleStatsPayload;
 }
 
 /** Parsed Buckler `/play.json` response with normalized snapshot and filter counts. */
@@ -606,12 +608,15 @@ export function parsePlayPagePayload(
       ? rawSeasonId
       : undefined;
 
+  const battleStats = parseRawBucklerBattleStats(play.battle_stats);
+
   return {
     snapshot: {
       capturedAt: (options.now ?? new Date()).toISOString(),
       ...(cfnId !== undefined ? { cfnId } : {}),
       ...(seasonId !== undefined ? { seasonId } : {}),
       characters,
+      ...(battleStats !== null ? { battleStats } : {}),
     },
     favoriteMr: extractProfileCurrentMr(pageProps),
     skippedUnranked,

@@ -232,18 +232,87 @@ export const PlayCharacterLeagueSchema = z.object({
   league_info: PlayLeagueInfoSchema,
 });
 
+const nonNegativeFiniteNumber = z.number().finite().min(0);
+
+/** Strict schema for the 27 numeric sibling telemetry fields in Buckler `battle_stats`. */
+export const BattleStatsExtraSchema = z
+  .object({
+    drive_impact: nonNegativeFiniteNumber,
+    drive_impact_to_drive_impact: nonNegativeFiniteNumber,
+    drive_parry: nonNegativeFiniteNumber,
+    drive_reversal: nonNegativeFiniteNumber,
+    gauge_rate_ca: nonNegativeFiniteNumber,
+    gauge_rate_drive_arts: nonNegativeFiniteNumber,
+    gauge_rate_drive_guard: nonNegativeFiniteNumber,
+    gauge_rate_drive_impact: nonNegativeFiniteNumber,
+    gauge_rate_drive_other: nonNegativeFiniteNumber,
+    gauge_rate_drive_reversal: nonNegativeFiniteNumber,
+    gauge_rate_drive_rush_from_cancel: nonNegativeFiniteNumber,
+    gauge_rate_drive_rush_from_parry: nonNegativeFiniteNumber,
+    gauge_rate_sa_lv1: nonNegativeFiniteNumber,
+    gauge_rate_sa_lv2: nonNegativeFiniteNumber,
+    gauge_rate_sa_lv3: nonNegativeFiniteNumber,
+    just_parry: nonNegativeFiniteNumber,
+    punish_counter: nonNegativeFiniteNumber,
+    received_drive_impact: nonNegativeFiniteNumber,
+    received_drive_impact_to_drive_impact: nonNegativeFiniteNumber,
+    received_punish_counter: nonNegativeFiniteNumber,
+    received_stun: nonNegativeFiniteNumber,
+    received_throw_count: nonNegativeFiniteNumber,
+    received_throw_drive_parry: nonNegativeFiniteNumber,
+    stun: nonNegativeFiniteNumber,
+    throw_count: nonNegativeFiniteNumber,
+    throw_drive_parry: nonNegativeFiniteNumber,
+    throw_tech: nonNegativeFiniteNumber,
+  })
+  .strict();
+
+/** Strict schema for normalized Buckler `battle_stats` attached to `playSnapshot`. */
+export const BattleStatsPayloadSchema = z
+  .object({
+    corner_time_sec: nonNegativeFiniteNumber,
+    cornered_time_sec: nonNegativeFiniteNumber,
+    rank_match_play_count: z.number().int().min(0),
+    casual_match_play_count: z.number().int().min(0),
+    battle_hub_match_play_count: z.number().int().min(0),
+    custom_room_match_play_count: z.number().int().min(0),
+    extra: BattleStatsExtraSchema,
+  })
+  .strict();
+
+/** Strict schema for canonical `battle_stats_snapshots` records exported or stored per capture. */
+export const BattleStatsSnapshotSchema = z
+  .object({
+    v: z.literal(1),
+    captured_at: z.number().int().nonnegative(),
+    phase_id: z.number().int().nonnegative(),
+    my_cfn_id: z.number().int().positive(),
+    season_id: z.number().int().nonnegative().nullable().optional(),
+    corner_time_sec: nonNegativeFiniteNumber,
+    cornered_time_sec: nonNegativeFiniteNumber,
+    rank_match_play_count: z.number().int().min(0),
+    casual_match_play_count: z.number().int().min(0),
+    battle_hub_match_play_count: z.number().int().min(0),
+    custom_room_match_play_count: z.number().int().min(0),
+    extra: BattleStatsExtraSchema,
+    raw_source: z.enum(RATING_SNAPSHOT_SOURCES),
+  })
+  .strict();
+
 /** Schema for the normalized `playSnapshot` object attached to capture batches or standalone payloads. */
 export const PlaySnapshotPayloadSchema = z.object({
   capturedAt: z.union([z.number().int().nonnegative(), z.string().min(1)]),
   cfnId: z.number().int().positive().optional(),
   seasonId: z.number().int().nonnegative().nullish(),
   characters: z.array(PlayCharacterLeagueSchema),
+  battleStats: BattleStatsPayloadSchema.optional(),
 });
 
 export type ArchiveMatch = z.infer<typeof ArchiveMatchSchema>;
 export type BucklerPlayerInfo = z.infer<typeof BucklerPlayerInfoSchema>;
 export type BucklerRawMatch = z.infer<typeof BucklerRawMatchSchema>;
 export type RatingSnapshot = z.infer<typeof RatingSnapshotSchema>;
+export type BattleStatsSnapshot = z.infer<typeof BattleStatsSnapshotSchema>;
 export type PlayLeagueInfo = z.infer<typeof PlayLeagueInfoSchema>;
 export type PlayCharacterLeague = z.infer<typeof PlayCharacterLeagueSchema>;
 export type PlaySnapshotPayload = z.infer<typeof PlaySnapshotPayloadSchema>;

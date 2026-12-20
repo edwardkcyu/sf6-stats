@@ -16,12 +16,15 @@ import {
   type RoundFinishTag,
 } from "./constants";
 import { resolvePhaseForTimestamp, type PhaseDefinition } from "./phases";
+import { parseRawBucklerBattleStats } from "./playStats";
 import {
   ArchiveMatchSchema,
+  BattleStatsSnapshotSchema,
   BucklerRawMatchSchema,
   PlaySnapshotPayloadSchema,
   RatingSnapshotSchema,
   type ArchiveMatch,
+  type BattleStatsSnapshot,
   type BucklerPlayerInfo,
   type BucklerRawMatch,
   type PlaySnapshotPayload,
@@ -446,6 +449,7 @@ export interface NormalizePlaySnapshotResult {
   snapshots: RatingSnapshot[];
   skippedUnranked: number;
   skippedSynthetic: number;
+  battleStatsSnapshot: BattleStatsSnapshot | null;
 }
 
 function asPlainObject(value: unknown): Record<string, unknown> | null {
@@ -517,12 +521,14 @@ export function extractPlaySnapshotFromPayload(payload: unknown): unknown {
         typeof root.capturedAt === "number" || typeof root.capturedAt === "string"
           ? root.capturedAt
           : undefined;
+      const battleStats = parseRawBucklerBattleStats(play.battle_stats);
 
       return {
         ...(capturedAt !== undefined ? { capturedAt } : {}),
         ...(cfnId !== undefined ? { cfnId } : {}),
         ...(seasonId !== undefined ? { seasonId } : {}),
         characters: play.character_league_infos,
+        ...(battleStats !== null ? { battleStats } : {}),
       };
     }
   }
@@ -617,9 +623,31 @@ export function normalizePlaySnapshot(
     );
   }
 
+  const battleStatsSnapshot: BattleStatsSnapshot | null =
+    parsed.battleStats !== undefined
+      ? BattleStatsSnapshotSchema.parse({
+          v: 1,
+          captured_at: capturedAt,
+          phase_id: phase.phaseId,
+          my_cfn_id: myCfnId,
+          ...(parsed.seasonId !== undefined && parsed.seasonId !== null
+            ? { season_id: parsed.seasonId }
+            : {}),
+          corner_time_sec: parsed.battleStats.corner_time_sec,
+          cornered_time_sec: parsed.battleStats.cornered_time_sec,
+          rank_match_play_count: parsed.battleStats.rank_match_play_count,
+          casual_match_play_count: parsed.battleStats.casual_match_play_count,
+          battle_hub_match_play_count: parsed.battleStats.battle_hub_match_play_count,
+          custom_room_match_play_count: parsed.battleStats.custom_room_match_play_count,
+          extra: parsed.battleStats.extra,
+          raw_source: "buckler-play",
+        })
+      : null;
+
   return {
     snapshots,
     skippedUnranked,
     skippedSynthetic,
+    battleStatsSnapshot,
   };
 }

@@ -887,4 +887,114 @@ describe("Extension Bun.build() bundle", () => {
     expect(bookmarkletUrl.startsWith("javascript:")).toBe(true);
     expect(() => decodeURIComponent(bookmarkletUrl.slice("javascript:".length))).not.toThrow();
   });
+
+  test("extracts battle_stats from /play.json non-fatally and treats battleStats-only batches as deliverable", () => {
+    const liveBattleStats = {
+      battle_hub_match_play_count: 111,
+      casual_match_play_count: 3294,
+      corner_time: 4.8,
+      cornered_time: 12.5,
+      custom_room_match_play_count: 46,
+      drive_impact: 0.2,
+      drive_impact_to_drive_impact: 0.1,
+      drive_parry: 1.2,
+      drive_reversal: 0,
+      gauge_rate_ca: 0.25,
+      gauge_rate_drive_arts: 0.1512,
+      gauge_rate_drive_guard: 0.1555,
+      gauge_rate_drive_impact: 0.0105,
+      gauge_rate_drive_other: 0.3059,
+      gauge_rate_drive_reversal: 0.0016,
+      gauge_rate_drive_rush_from_cancel: 0.2747,
+      gauge_rate_drive_rush_from_parry: 0.1003,
+      gauge_rate_sa_lv1: 0.375,
+      gauge_rate_sa_lv2: 0,
+      gauge_rate_sa_lv3: 0.375,
+      just_parry: 0.1,
+      punish_counter: 0.1,
+      rank_match_play_count: 3358,
+      received_drive_impact: 0.4,
+      received_drive_impact_to_drive_impact: 0,
+      received_punish_counter: 0.2,
+      received_stun: 0.1,
+      received_throw_count: 3,
+      received_throw_drive_parry: 0.2,
+      rival_ai_achieved_challenge_count: 8,
+      rival_ai_highest_league_rank: 36,
+      stun: 0,
+      target_clear_count: 115,
+      throw_count: 2.4,
+      throw_drive_parry: 0.3,
+      throw_tech: 0.4,
+      total_all_character_play_point: 244164,
+      rival_ai_highest_league_rank_txt: "Master",
+    };
+
+    const parsed = parsePlayPagePayload(
+      {
+        pageProps: {
+          sid: "1155748759",
+          play: {
+            current_season_id: 14,
+            battle_stats: liveBattleStats,
+            character_league_infos: [],
+          },
+        },
+      },
+      { now: new Date("2026-12-20T08:00:00.000Z") },
+    );
+
+    expect(parsed.snapshot.battleStats).toBeDefined();
+    expect(parsed.snapshot.battleStats!.corner_time_sec).toBe(4.8);
+    expect(parsed.snapshot.battleStats!.cornered_time_sec).toBe(12.5);
+    expect(parsed.snapshot.battleStats!.rank_match_play_count).toBe(3358);
+    expect(parsed.snapshot.battleStats!.casual_match_play_count).toBe(3294);
+    expect("rival_ai_highest_league_rank_txt" in parsed.snapshot.battleStats!.extra).toBe(false);
+    expect(() => PlaySnapshotPayloadSchema.parse(parsed.snapshot)).not.toThrow();
+
+    const batch = buildCaptureBatch({
+      cfnId: 1155748759,
+      locale: "en",
+      pagination: {
+        matches: [],
+        pagesFetched: 1,
+        pagesProcessed: 1,
+        earlyExitHit: false,
+        stopReason: "empty_page",
+      },
+      playSnapshot: parsed.snapshot,
+    });
+    expect(hasDeliverableCaptureData(batch)).toBe(true);
+
+    // Malformed battle_stats degrades non-fatally without breaking MR snapshot capture
+    const malformed = parsePlayPagePayload(
+      {
+        pageProps: {
+          sid: "1155748759",
+          play: {
+            current_season_id: 14,
+            battle_stats: { corner_time: "bad" },
+            character_league_infos: [
+              {
+                character_id: 1,
+                character_tool_name: "ryu",
+                is_played: true,
+                league_info: {
+                  league_point: 35172,
+                  league_rank: 36,
+                  master_league: 36,
+                  master_rating: 1253,
+                  master_rating_ranking: 531524,
+                },
+              },
+            ],
+          },
+        },
+      },
+      { now: new Date("2026-12-20T08:00:00.000Z") },
+    );
+    expect(malformed.snapshot.characters).toHaveLength(1);
+    expect(malformed.snapshot.battleStats).toBeUndefined();
+    expect(() => PlaySnapshotPayloadSchema.parse(malformed.snapshot)).not.toThrow();
+  });
 });

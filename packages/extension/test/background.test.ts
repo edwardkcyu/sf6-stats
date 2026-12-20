@@ -1344,4 +1344,132 @@ describe("MV3 service worker controller", () => {
     expect(disabledView.nextRun.text).toBe("Manual only");
     expect(disabledView.nextRun.tone).toBe("muted");
   });
+
+  test("forwards piggybacked /play.json battleStats to /api/ingest with zero extra Buckler requests", async () => {
+    const mock = createMockChromeApi();
+    const bucklerUrls: string[] = [];
+    const captured: {
+      body: {
+        playSnapshot?: {
+          battleStats?: {
+            corner_time_sec: number;
+            cornered_time_sec: number;
+            rank_match_play_count: number;
+            casual_match_play_count: number;
+          };
+        };
+      } | null;
+    } = { body: null };
+
+    const controller = createExtensionController({
+      api: mock.api,
+      now: () => 1_797_754_800_000,
+      sleep: async () => undefined,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("streetfighter.com")) {
+          bucklerUrls.push(url);
+          if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
+            return new Response(makeBattlelogHtml("b-corner", [], 1), {
+              status: 200,
+              headers: { "Content-Type": "text/html" },
+            });
+          }
+          if (url.includes("/play.json")) {
+            return new Response(
+              JSON.stringify({
+                pageProps: {
+                  sid: "1155748759",
+                  play: {
+                    current_season_id: 14,
+                    battle_stats: {
+                      battle_hub_match_play_count: 111,
+                      casual_match_play_count: 3294,
+                      corner_time: 4.8,
+                      cornered_time: 12.5,
+                      custom_room_match_play_count: 46,
+                      drive_impact: 0.2,
+                      drive_impact_to_drive_impact: 0.1,
+                      drive_parry: 1.2,
+                      drive_reversal: 0,
+                      gauge_rate_ca: 0.25,
+                      gauge_rate_drive_arts: 0.1512,
+                      gauge_rate_drive_guard: 0.1555,
+                      gauge_rate_drive_impact: 0.0105,
+                      gauge_rate_drive_other: 0.3059,
+                      gauge_rate_drive_reversal: 0.0016,
+                      gauge_rate_drive_rush_from_cancel: 0.2747,
+                      gauge_rate_drive_rush_from_parry: 0.1003,
+                      gauge_rate_sa_lv1: 0.375,
+                      gauge_rate_sa_lv2: 0,
+                      gauge_rate_sa_lv3: 0.375,
+                      just_parry: 0.1,
+                      punish_counter: 0.1,
+                      rank_match_play_count: 3358,
+                      received_drive_impact: 0.4,
+                      received_drive_impact_to_drive_impact: 0,
+                      received_punish_counter: 0.2,
+                      received_stun: 0.1,
+                      received_throw_count: 3,
+                      received_throw_drive_parry: 0.2,
+                      stun: 0,
+                      throw_count: 2.4,
+                      throw_drive_parry: 0.3,
+                      throw_tech: 0.4,
+                    },
+                    character_league_infos: [],
+                  },
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("/battlelog/rank.json")) {
+            return new Response(
+              JSON.stringify({ pageProps: { replay_list: [], current_page: 1, total_pages: 1 } }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+        }
+        if (url.includes("/health")) {
+          return new Response(JSON.stringify({ status: "ok", knownMatchesCount: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("/known-replays")) {
+          return new Response(JSON.stringify({ replayIds: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("/ingest")) {
+          captured.body = JSON.parse(String(init?.body ?? "{}")) as typeof captured.body;
+          return new Response(JSON.stringify({ status: "ok", insertedCount: 0, totalMatches: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+
+    await controller.handleInternalMessage({
+      type: "SAVE_SETTINGS",
+      settings: { serverUrl: "https://sf6-stats.edwardkcyu.workers.dev" },
+      ingestToken: "tok_corner",
+    });
+
+    const result = await controller.runSync("auto", "popup");
+    expect(result.ok).toBe(true);
+    // Exactly 1 /play.json request (no extra Buckler endpoint beyond battlelog + existing /play.json)
+    expect(bucklerUrls.filter((u) => u.includes("/play.json"))).toHaveLength(1);
+    expect(
+      bucklerUrls.every((u) => u.includes("/battlelog/rank") || u.includes("/play.json")),
+    ).toBe(true);
+    expect(captured.body?.playSnapshot?.battleStats?.corner_time_sec).toBe(4.8);
+    expect(captured.body?.playSnapshot?.battleStats?.cornered_time_sec).toBe(12.5);
+    expect(captured.body?.playSnapshot?.battleStats?.rank_match_play_count).toBe(3358);
+    expect(captured.body?.playSnapshot?.battleStats?.casual_match_play_count).toBe(3294);
+  });
 });
