@@ -42,6 +42,8 @@ This is the **primary automated PR reviewer** for `edwardkcyu/sf6-stats` (CodeRa
      - **`P2 (Minor / Nit)`**: Skip unless it is a trivial real bug in code added by this PR.
    - **Fix-on-Fix Rule**: On a follow-up check, do **not** chase minor/nitpick critiques on defensive fixes added in round 1; only fix if a new `P0`/`P1` defect is introduced.
    - **Hard cap**: Run **at most 2 autonomous fix pushes** per PR.
+   - Check the matching spec's `## Decisions & Non-Goals` (from `reframe` / `/grill-me`) so review does not re-litigate resolved choices or miss recorded non-goals.
+   - For PRs touching `packages/worker` or `packages/web`, verify whether [verify-sf6-stats](../verify-sf6-stats/SKILL.md) runtime verification evidence was captured (local `migrate:local` + `seed:local` + `wrangler dev --local` + Chrome DevTools MCP checks) before marking the runtime verification checklist item `[x]` (mark `[x] ... (n/a — docs/CLI only)` for PRs that do not touch `packages/worker` or `packages/web`).
    - Before checking `- [x] Typecheck & unit tests verified`, verify the reviewed commit with `bun run typecheck && bun test`, `./.agents/skills/spec-status/scripts/check-spec-status.sh`, and `./.agents/skills/git-pr-workflow/scripts/check-public-safety.sh` (using a credential-free, network-isolated environment for untrusted fork code; if verification cannot be isolated, leave the box `[ ]` and note why).
 
 4. **Post/Update Review Comment & Monitor CI**:
