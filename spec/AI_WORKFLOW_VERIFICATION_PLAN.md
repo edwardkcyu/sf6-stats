@@ -1,7 +1,7 @@
 # AI Workflow, Alignment & Self-Verification — Design, Spec & Implementation Plan
 
-> **Spec Status**: 🚧 In Progress  
-> **Spec Progress**: 2 / 3 PRs merged (PR A–B done; PR C pending) · Last updated: 2026-12-20  
+> **Spec Status**: ✅ Done  
+> **Spec Progress**: 3 / 3 PRs merged (PR A–C done) · Last updated: 2026-12-20  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [PLAN.md](./PLAN.md), [AUTOMATED_SYNC_PLAN.md](./AUTOMATED_SYNC_PLAN.md), [WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md](./WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md)
 
 ---
@@ -194,7 +194,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PR A | Guardrails + CI + Tests | `chore(guardrails): enforce pre-commit safety, CI privacy scan, linter, and architecture invariant tests` | ✅ Done | `pr-a-trust-pyramid-guardrails` | Upgraded to Bun 1.5.0 with native `bun lint` (`bunfig.toml`), added `.githooks/pre-commit`, `check-public-safety.sh` → `check-public-safety.ts` (`--ci`), `workerd`/stack invariant tests (plus removed unused `BucklerAuthError` import in `worker-core.ts`), and tightened `review-rubric.md`. |
 | PR B | Skills (`reframe` + `spec-authoring`) | `docs(skills): add reframe skill and wire grill-me into spec-authoring` | ✅ Done | `pr-b-upstream-alignment-skills` | Added `.agents/skills/reframe/SKILL.md`, wired Step 0 (`/grill-me`) into `spec-authoring/SKILL.md`, and added `Decisions & Non-Goals` + `Runtime Verification Plan` sections to `spec-template.md`. |
-| PR C | Worker Seed + `verify-sf6-stats` + Feature Maps | `feat(verify): add local D1 fixture seeder, verify-sf6-stats skill, and feature maps` | ⬜ Not Started | — | Pending implementation. |
+| PR C | Worker Seed + `verify-sf6-stats` + Feature Maps | `feat(verify): add local D1 fixture seeder, verify-sf6-stats skill, and feature maps` | ✅ Done | `pr-c-runtime-self-verification` | Added zero-PII idempotent `seed-local.ts` (`seed:local` script + `seed-local.test.ts`), `.agents/skills/verify-sf6-stats/SKILL.md` with 5 feature maps, and integrated `reframe` / `/grill-me` / `verify-sf6-stats` into `pr-review` and `AGENTS.md`. |
 
 ### PR Scope Breakdown
 

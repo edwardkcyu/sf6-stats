@@ -8,6 +8,7 @@
     "deploy": "bunx wrangler deploy",
     "migrate:local": "bunx wrangler d1 migrations apply sf6-stats --local",
     "migrate:remote": "bunx wrangler d1 migrations apply sf6-stats --remote",
+    "seed:local": "bun run src/scripts/seed-local.ts",
     "backfill": "bun run src/scripts/backfill.ts",
     "test": "bun test"
   },

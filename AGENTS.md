@@ -17,6 +17,7 @@
 
 ## 3. Architecture, Stack & SF6 Domain Rules
 - **Source of Truth**: Consult `spec/README.md` (the Spec Index & status registry) alongside `spec/PLAN.md` and active feature specs under `spec/`. Every spec under `spec/` must maintain standardized status tracking validated by `./.agents/skills/spec-status/scripts/check-spec-status.sh`.
+- **Alignment & Runtime Verification Pipeline**: Route rough feature ideas through `.agents/skills/reframe/SKILL.md` -> `/grill-me` -> `.agents/skills/spec-authoring/SKILL.md` (recording `## Decisions & Non-Goals`). Before reviewing `packages/worker` or `packages/web` PRs, run `.agents/skills/verify-sf6-stats/SKILL.md` (`migrate:local` + `seed:local` + `wrangler dev --local` + Chrome DevTools MCP checks) and include its `Verification Evidence` block.
 - **Pure Bun Stack**: Use Bun built-ins exclusively — `bun:sqlite` (WAL mode), `Bun.serve()`, `Bun.file()` / `Bun.write()`, `bun test`, `bun build`, and `bun.lock`. Do not introduce `npm`, `pnpm`, `yarn`, `better-sqlite3`, or `express`.
 - **Cloudflare Worker (`packages/worker`, `workerd` Scope)**: `packages/worker` targets Web Standard APIs (`workerd`) + Cloudflare D1 (`env.DB`) + Workers Static Assets (`wrangler.jsonc`) and reuses pure TS modules from `@sf6-stats/shared`. Managed via `bunx wrangler` (`wrangler deploy`, `wrangler d1 migrations apply`, `wrangler secret put INGEST_TOKEN`).
 - **Target Profile**: CFN User Code `1155748759`, primary character `ryu` (`character_id: 1`).
