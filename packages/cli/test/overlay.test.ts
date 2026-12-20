@@ -11,7 +11,7 @@ import {
 } from "@sf6-stats/shared";
 import { openDatabase, seedPhases } from "../src/db";
 import { reconstructDatabase } from "../src/engine";
-import { getOverlaySnapshot, renderOverlayHtml, startIngestServer } from "../src/ingest";
+import { createIngestHandler, getOverlaySnapshot, renderOverlayHtml } from "../src/ingest";
 
 const TEST_PHASES: PhaseDefinition[] = [
   {
@@ -198,15 +198,15 @@ describe("Bun.serve() /overlay & /overlay/data routes", () => {
     const dbPath = join(dir, "sf6_stats.db");
     const archiveDir = join(dir, "archive");
 
-    const handle = await startIngestServer({
-      port: 0,
+    const handle = await createIngestHandler({
+      port: 47654,
       dbPath,
       archiveDir,
       phases: TEST_PHASES,
     });
 
     try {
-      const htmlRes = await fetch(`${handle.url}/overlay?poll=2000&theme=dark`);
+      const htmlRes = await handle.fetch(new Request(`${handle.url}/overlay?poll=2000&theme=dark`));
       expect(htmlRes.status).toBe(200);
       expect(htmlRes.headers.get("content-type")).toContain("text/html");
       expect(htmlRes.headers.get("content-security-policy")).toContain(
@@ -218,65 +218,71 @@ describe("Bun.serve() /overlay & /overlay/data routes", () => {
       expect(html).toContain('data-endpoint="/overlay/data?char=ryu"');
       expect(html).toContain('data-poll-ms="2000"');
 
-      const emptyDataRes = await fetch(`${handle.url}/overlay/data`, {
-        headers: { Origin: handle.url },
-      });
+      const emptyDataRes = await handle.fetch(
+        new Request(`${handle.url}/overlay/data`, {
+          headers: { Origin: handle.url },
+        }),
+      );
       expect(emptyDataRes.status).toBe(200);
       const emptyData = (await emptyDataRes.json()) as { status: string; matchesPlayed: number };
       expect(emptyData.status).toBe("empty");
       expect(emptyData.matchesPlayed).toBe(0);
 
       // Self-origin must remain blocked on /ingest while allowed on /overlay/data.
-      const blockedIngest = await fetch(`${handle.url}/ingest`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: handle.url,
-        },
-        body: JSON.stringify([]),
-      });
+      const blockedIngest = await handle.fetch(
+        new Request(`${handle.url}/ingest`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: handle.url,
+          },
+          body: JSON.stringify([]),
+        }),
+      );
       expect(blockedIngest.status).toBe(403);
 
       // Ingest a match via extension origin and verify /overlay/data updates live.
-      const ingestRes = await fetch(`${handle.url}/ingest`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: "https://www.streetfighter.com",
-        },
-        body: JSON.stringify([
-          {
-            replay_id: "OVL_LIVE_001",
-            replay_battle_type: 1,
-            uploaded_at: 1795730400,
-            player1_info: {
-              player: { short_id: DEFAULT_CFN_ID, fighter_id: "EdRyuMain" },
-              character_id: 1,
-              character_tool_name: "ryu",
-              battle_input_type: 0,
-              master_rating: 1684,
-              master_rating_ranking: 0,
-              league_point: 38210,
-              league_rank: 37,
-              round_results: [1, 1],
-            },
-            player2_info: {
-              player: { short_id: 2948103741, fighter_id: "KenMainJP" },
-              character_id: 10,
-              character_tool_name: "ken",
-              battle_input_type: 0,
-              master_rating: 1702,
-              master_rating_ranking: 0,
-              league_point: 41200,
-              league_rank: 38,
-              round_results: [0, 0],
-            },
+      const ingestRes = await handle.fetch(
+        new Request(`${handle.url}/ingest`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://www.streetfighter.com",
           },
-        ]),
-      });
+          body: JSON.stringify([
+            {
+              replay_id: "OVL_LIVE_001",
+              replay_battle_type: 1,
+              uploaded_at: 1795730400,
+              player1_info: {
+                player: { short_id: DEFAULT_CFN_ID, fighter_id: "EdRyuMain" },
+                character_id: 1,
+                character_tool_name: "ryu",
+                battle_input_type: 0,
+                master_rating: 1684,
+                master_rating_ranking: 0,
+                league_point: 38210,
+                league_rank: 37,
+                round_results: [1, 1],
+              },
+              player2_info: {
+                player: { short_id: 2948103741, fighter_id: "KenMainJP" },
+                character_id: 10,
+                character_tool_name: "ken",
+                battle_input_type: 0,
+                master_rating: 1702,
+                master_rating_ranking: 0,
+                league_point: 41200,
+                league_rank: 38,
+                round_results: [0, 0],
+              },
+            },
+          ]),
+        }),
+      );
       expect(ingestRes.status).toBe(200);
 
-      const liveDataRes = await fetch(`${handle.url}/overlay/data?char=ryu`);
+      const liveDataRes = await handle.fetch(new Request(`${handle.url}/overlay/data?char=ryu`));
       expect(liveDataRes.status).toBe(200);
       const liveData = (await liveDataRes.json()) as {
         status: string;
@@ -290,12 +296,16 @@ describe("Bun.serve() /overlay & /overlay/data routes", () => {
       expect(liveData.lastMatch?.oppCharDisplayName).toBe("Ken");
 
       // Query validation & method enforcement.
-      expect((await fetch(`${handle.url}/overlay?poll=500`)).status).toBe(400);
-      expect((await fetch(`${handle.url}/overlay?theme=neon`)).status).toBe(400);
-      expect((await fetch(`${handle.url}/overlay?phase=-1`)).status).toBe(400);
-      expect((await fetch(`${handle.url}/overlay`, { method: "POST" })).status).toBe(405);
+      expect((await handle.fetch(new Request(`${handle.url}/overlay?poll=500`))).status).toBe(400);
+      expect((await handle.fetch(new Request(`${handle.url}/overlay?theme=neon`))).status).toBe(
+        400,
+      );
+      expect((await handle.fetch(new Request(`${handle.url}/overlay?phase=-1`))).status).toBe(400);
+      expect(
+        (await handle.fetch(new Request(`${handle.url}/overlay`, { method: "POST" }))).status,
+      ).toBe(405);
     } finally {
-      await handle.stop();
+      await handle.close();
     }
   });
 });

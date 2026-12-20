@@ -39,10 +39,12 @@ export {
   DEFAULT_INGEST_HOST,
   DEFAULT_INGEST_PORT,
   MAX_INGEST_BODY_BYTES,
+  createIngestHandler,
   isAllowedOrigin,
   isLoopbackHost,
   runListenCommand,
   startIngestServer,
+  type IngestHandlerHandle,
   type IngestServerHandle,
   type IngestServerOptions,
 } from "./server";

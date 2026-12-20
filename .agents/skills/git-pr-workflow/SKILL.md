@@ -18,11 +18,11 @@ Follow this runbook for all Git and GitHub operations in `sf6-stats`. Never alte
    - Pick the next PR from [spec/README.md](../../../spec/README.md) and the active spec under `spec/`, and isolate work in a dedicated git worktree under `.worktrees/<branch>` using [create-worktree.sh](./scripts/create-worktree.sh) (e.g., `./.agents/skills/git-pr-workflow/scripts/create-worktree.sh pr-02-shared-schemas-elo main` or `bun run worktree:create -- pr-02-shared-schemas-elo main`). This locks git identity, creates `.worktrees/<branch>`, and installs workspace dependencies.
    - Keep the diff tightly scoped (~150–400 LOC) and mark the PR row `✅ Done` directly in the active spec and `spec/README.md` inside the PR itself using [spec-status](../spec-status/SKILL.md) (no PR number, merge SHA, or follow-up sync PR needed).
 3. **Verify Tests & Public-Repo Safety Before Committing**:
-   - Run the PR's Bun verification command (e.g., `bun test`).
-   - Stage only intended code/doc files explicitly (`git add <paths>`) rather than blind `git add -A`, then run [check-public-safety.sh](./scripts/check-public-safety.sh) to block work emails, tokens, `.env`/`.dev.vars`, `.wrangler/`, `data/`, and SQLite `.db*` files from entering public history.
+   - Run the PR's Bun verification command (e.g., `bun test` — runs 100% in-process without binding TCP ports).
+   - Commit via the fixed-prefix helper [worktree-commit.sh](./scripts/worktree-commit.sh) with explicit file paths (`./.agents/skills/git-pr-workflow/scripts/worktree-commit.sh <branch> -m "<message>" -- <paths...>`), which locks git identity, refuses blind staging (`.`/`-A`/`--all`), runs [check-public-safety.sh](./scripts/check-public-safety.sh), and commits without needing `&&` chains.
 4. **Commit & Push as `edwardkcyu`**:
    - Commit with conventional messages (`feat(cli): ...`, `docs: ...`).
-   - Push via SSH (`git push -u origin <branch>`).
+   - Push via the fixed-prefix helper [worktree-push.sh](./scripts/worktree-push.sh) (`./.agents/skills/git-pr-workflow/scripts/worktree-push.sh <branch>`).
 5. **Create / Inspect PRs via `edwardkcyu` Token**:
    - **Auto-Open PR on Completion**: Once local verification passes on a feature or spec worktree, proceed directly to committing, pushing, and opening the PR without asking for confirmation first (unless the user explicitly opts out). Always stop before merging for final human review.
    - Use [gh-edwardkcyu.sh](./scripts/gh-edwardkcyu.sh) (e.g., `./.agents/skills/git-pr-workflow/scripts/gh-edwardkcyu.sh pr create --fill`), then immediately run Step 6.

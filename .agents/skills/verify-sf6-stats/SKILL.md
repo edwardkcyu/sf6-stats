@@ -15,6 +15,11 @@ Feature-specific flows and assertions live under [features/README.md](./features
 
 ## 1. Doctor & Local Stack Bootstrap
 
+> **One-command non-interactive D1 check**: To apply migrations, run `seed:local` twice for idempotency, inspect row counts, and clean up temporary `.wrangler/` state in a single fixed-prefix call, run:
+> ```bash
+> ./.agents/skills/verify-sf6-stats/scripts/verify-local-d1.sh [branch] [--keep-state]
+> ```
+
 1. **Apply local D1 migrations**:
    ```bash
    bun run --cwd packages/worker migrate:local

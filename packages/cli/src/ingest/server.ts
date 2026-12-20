@@ -112,6 +112,15 @@ export interface IngestServerOptions {
   extraAllowedOrigins?: readonly string[];
 }
 
+/** In-process HTTP handler handle (usable without binding a TCP socket). */
+export interface IngestHandlerHandle {
+  host: string;
+  port: number;
+  url: string;
+  fetch: (req: Request) => Promise<Response>;
+  close: () => Promise<void>;
+}
+
 /** Running `Bun.serve()` ingest server handle. */
 export interface IngestServerHandle {
   server: ReturnType<typeof Bun.serve>;
@@ -194,15 +203,14 @@ async function readJsonBodyWithLimit(
   }
 }
 
-/**
- * Starts the local loopback `Bun.serve()` ingestion server exposing:
- * - `GET /health`
- * - `GET /known-replays`
- * - `POST /ingest`
- */
-export async function startIngestServer(
-  options: IngestServerOptions = {},
-): Promise<IngestServerHandle> {
+async function initIngestHandler(options: IngestServerOptions = {}): Promise<{
+  host: string;
+  formattedHost: string;
+  port: number;
+  setPort: (nextPort: number) => void;
+  fetch: (req: Request) => Promise<Response>;
+  close: () => Promise<void>;
+}> {
   const host = options.host ?? DEFAULT_INGEST_HOST;
   const port = options.port ?? DEFAULT_INGEST_PORT;
 
@@ -227,7 +235,7 @@ export async function startIngestServer(
 
   const db: Database = openDatabase({ path: dbPath });
   let pendingWrite: Promise<void> = Promise.resolve();
-  let stopped = false;
+  let closed = false;
 
   const enqueueWrite = <T>(task: () => Promise<T>): Promise<T> => {
     const run = pendingWrite.then(task);
@@ -344,238 +352,297 @@ export async function startIngestServer(
     return { ok: true, charId, phaseId, pollMs, theme };
   };
 
-  const server = Bun.serve({
-    hostname: host,
-    port,
-    async fetch(req: Request): Promise<Response> {
-      const url = new URL(req.url);
-      const pathname = url.pathname;
-      const method = req.method.toUpperCase();
-      const isOverlayRoute = pathname === "/overlay" || pathname === "/overlay/data";
-      const selfOrigin = `http://${formattedHost}:${serverPort}`;
+  const fetchHandler = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url);
+    const pathname = url.pathname;
+    const method = req.method.toUpperCase();
+    const isOverlayRoute = pathname === "/overlay" || pathname === "/overlay/data";
+    const selfOrigin = `http://${formattedHost}:${serverPort}`;
 
-      const origin = req.headers.get("origin");
-      if (origin !== null) {
-        const allowed =
-          isAllowedOrigin(origin, options.extraAllowedOrigins) ||
-          (isOverlayRoute && origin === selfOrigin);
-        if (!allowed) {
-          return jsonResponse({ error: "Origin not allowed" }, 403);
-        }
+    const origin = req.headers.get("origin");
+    if (origin !== null) {
+      const allowed =
+        isAllowedOrigin(origin, options.extraAllowedOrigins) ||
+        (isOverlayRoute && origin === selfOrigin);
+      if (!allowed) {
+        return jsonResponse({ error: "Origin not allowed" }, 403);
       }
+    }
 
-      const corsHeaders = buildCorsHeaders(origin);
+    const corsHeaders = buildCorsHeaders(origin);
 
-      if (
-        pathname !== "/health" &&
-        pathname !== "/known-replays" &&
-        pathname !== "/ingest" &&
-        !isOverlayRoute
-      ) {
-        return jsonResponse({ error: "Not found" }, 404, corsHeaders);
-      }
+    if (
+      pathname !== "/health" &&
+      pathname !== "/known-replays" &&
+      pathname !== "/ingest" &&
+      !isOverlayRoute
+    ) {
+      return jsonResponse({ error: "Not found" }, 404, corsHeaders);
+    }
 
-      if (method === "OPTIONS") {
-        return new Response(null, { status: 204, headers: corsHeaders });
-      }
+    if (method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
 
-      if (pathname === "/overlay") {
-        if (method !== "GET") {
-          return jsonResponse({ error: "Method not allowed" }, 405, {
-            ...corsHeaders,
-            Allow: "GET, OPTIONS",
-          });
-        }
-
-        const parsedQuery = parseOverlayQuery(url, true);
-        if (!parsedQuery.ok) {
-          return jsonResponse({ error: parsedQuery.error }, 400, corsHeaders);
-        }
-
-        const dataParams = new URLSearchParams();
-        dataParams.set("char", parsedQuery.charId);
-        if (parsedQuery.phaseId !== undefined) {
-          dataParams.set("phase", String(parsedQuery.phaseId));
-        }
-
-        const snapshot = getOverlaySnapshot(db, {
-          charId: parsedQuery.charId,
-          phaseId: parsedQuery.phaseId,
-        });
-        const rendered = renderOverlayHtml(snapshot, {
-          pollMs: parsedQuery.pollMs,
-          theme: parsedQuery.theme,
-          dataEndpoint: `/overlay/data?${dataParams.toString()}`,
-        });
-
-        return new Response(rendered.html, {
-          status: 200,
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Content-Security-Policy": rendered.csp,
-            "X-Content-Type-Options": "nosniff",
-            "X-Frame-Options": "DENY",
-            "Referrer-Policy": "no-referrer",
-            "Cross-Origin-Resource-Policy": "same-origin",
-            "Cache-Control": "no-store",
-            ...corsHeaders,
-          },
+    if (pathname === "/overlay") {
+      if (method !== "GET") {
+        return jsonResponse({ error: "Method not allowed" }, 405, {
+          ...corsHeaders,
+          Allow: "GET, OPTIONS",
         });
       }
 
-      if (pathname === "/overlay/data") {
-        if (method !== "GET") {
-          return jsonResponse({ error: "Method not allowed" }, 405, {
-            ...corsHeaders,
-            Allow: "GET, OPTIONS",
-          });
-        }
+      const parsedQuery = parseOverlayQuery(url, true);
+      if (!parsedQuery.ok) {
+        return jsonResponse({ error: parsedQuery.error }, 400, corsHeaders);
+      }
 
-        const parsedQuery = parseOverlayQuery(url, false);
-        if (!parsedQuery.ok) {
-          return jsonResponse({ error: parsedQuery.error }, 400, corsHeaders);
-        }
+      const dataParams = new URLSearchParams();
+      dataParams.set("char", parsedQuery.charId);
+      if (parsedQuery.phaseId !== undefined) {
+        dataParams.set("phase", String(parsedQuery.phaseId));
+      }
 
-        const snapshot = getOverlaySnapshot(db, {
-          charId: parsedQuery.charId,
-          phaseId: parsedQuery.phaseId,
-        });
-        return jsonResponse(snapshot, 200, {
+      const snapshot = getOverlaySnapshot(db, {
+        charId: parsedQuery.charId,
+        phaseId: parsedQuery.phaseId,
+      });
+      const rendered = renderOverlayHtml(snapshot, {
+        pollMs: parsedQuery.pollMs,
+        theme: parsedQuery.theme,
+        dataEndpoint: `/overlay/data?${dataParams.toString()}`,
+      });
+
+      return new Response(rendered.html, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": rendered.csp,
           "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY",
+          "Referrer-Policy": "no-referrer",
           "Cross-Origin-Resource-Policy": "same-origin",
           "Cache-Control": "no-store",
           ...corsHeaders,
-        });
-      }
+        },
+      });
+    }
 
-      if (pathname === "/health") {
-        if (method !== "GET") {
-          return jsonResponse({ error: "Method not allowed" }, 405, {
-            ...corsHeaders,
-            Allow: "GET, OPTIONS",
-          });
-        }
-
-        const row = db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches").get();
-        return jsonResponse(
-          {
-            status: "ok",
-            service: "sf6-stats-ingest",
-            version: SF6_STATS_VERSION,
-            cfnId: trackedCfnId,
-            mainChar: primaryCharId,
-            knownMatchesCount: row?.c ?? 0,
-          },
-          200,
-          corsHeaders,
-        );
-      }
-
-      if (pathname === "/known-replays") {
-        if (method !== "GET") {
-          return jsonResponse({ error: "Method not allowed" }, 405, {
-            ...corsHeaders,
-            Allow: "GET, OPTIONS",
-          });
-        }
-
-        const rawLimit = url.searchParams.get("limit");
-        let limit: number | null = null;
-        if (rawLimit !== null) {
-          const parsedLimit = Number(rawLimit);
-          if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
-            return jsonResponse(
-              { error: "Query parameter 'limit' must be a positive integer" },
-              400,
-              corsHeaders,
-            );
-          }
-          limit = parsedLimit;
-        }
-
-        const totalCount =
-          db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches").get()?.c ?? 0;
-        const rows =
-          limit !== null
-            ? db
-                .query<{ replay_id: string }, [number]>(
-                  "SELECT replay_id FROM matches ORDER BY played_at DESC, replay_id DESC LIMIT ?1",
-                )
-                .all(limit)
-            : db
-                .query<{ replay_id: string }, []>(
-                  "SELECT replay_id FROM matches ORDER BY played_at DESC, replay_id DESC",
-                )
-                .all();
-
-        return jsonResponse(
-          {
-            count: totalCount,
-            replayIds: rows.map((row) => row.replay_id),
-          },
-          200,
-          corsHeaders,
-        );
-      }
-
-      // pathname === "/ingest"
-      if (method !== "POST") {
+    if (pathname === "/overlay/data") {
+      if (method !== "GET") {
         return jsonResponse({ error: "Method not allowed" }, 405, {
           ...corsHeaders,
-          Allow: "POST, OPTIONS",
+          Allow: "GET, OPTIONS",
         });
       }
 
-      const bodyResult = await readJsonBodyWithLimit(req, MAX_INGEST_BODY_BYTES);
-      if (!bodyResult.ok) {
-        return jsonResponse({ error: bodyResult.error }, bodyResult.status, corsHeaders);
+      const parsedQuery = parseOverlayQuery(url, false);
+      if (!parsedQuery.ok) {
+        return jsonResponse({ error: parsedQuery.error }, 400, corsHeaders);
       }
 
-      try {
-        const result = await enqueueWrite(async () => {
-          try {
-            return await ingestBucklerPayload(bodyResult.value, {
-              db,
-              phases,
-              archiveDir,
-              notesPath,
-              trackedCfnId,
-              primaryCharId,
-              rawSource: "buckler-ext",
-              knownArchiveIds,
-            });
-          } catch (ingestError) {
-            // Rebuild archive cache on failure in case of partial phase write.
-            const refreshed = new Set<string>();
-            for (const filePath of await listArchiveFiles(archiveDir)) {
-              for (const id of await readArchiveReplayIds(filePath)) {
-                refreshed.add(id);
-              }
+      const snapshot = getOverlaySnapshot(db, {
+        charId: parsedQuery.charId,
+        phaseId: parsedQuery.phaseId,
+      });
+      return jsonResponse(snapshot, 200, {
+        "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Cache-Control": "no-store",
+        ...corsHeaders,
+      });
+    }
+
+    if (pathname === "/health") {
+      if (method !== "GET") {
+        return jsonResponse({ error: "Method not allowed" }, 405, {
+          ...corsHeaders,
+          Allow: "GET, OPTIONS",
+        });
+      }
+
+      const row = db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches").get();
+      return jsonResponse(
+        {
+          status: "ok",
+          service: "sf6-stats-ingest",
+          version: SF6_STATS_VERSION,
+          cfnId: trackedCfnId,
+          mainChar: primaryCharId,
+          knownMatchesCount: row?.c ?? 0,
+        },
+        200,
+        corsHeaders,
+      );
+    }
+
+    if (pathname === "/known-replays") {
+      if (method !== "GET") {
+        return jsonResponse({ error: "Method not allowed" }, 405, {
+          ...corsHeaders,
+          Allow: "GET, OPTIONS",
+        });
+      }
+
+      const rawLimit = url.searchParams.get("limit");
+      let limit: number | null = null;
+      if (rawLimit !== null) {
+        const parsedLimit = Number(rawLimit);
+        if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+          return jsonResponse(
+            { error: "Query parameter 'limit' must be a positive integer" },
+            400,
+            corsHeaders,
+          );
+        }
+        limit = parsedLimit;
+      }
+
+      const totalCount =
+        db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches").get()?.c ?? 0;
+      const rows =
+        limit !== null
+          ? db
+              .query<{ replay_id: string }, [number]>(
+                "SELECT replay_id FROM matches ORDER BY played_at DESC, replay_id DESC LIMIT ?1",
+              )
+              .all(limit)
+          : db
+              .query<{ replay_id: string }, []>(
+                "SELECT replay_id FROM matches ORDER BY played_at DESC, replay_id DESC",
+              )
+              .all();
+
+      return jsonResponse(
+        {
+          count: totalCount,
+          replayIds: rows.map((row) => row.replay_id),
+        },
+        200,
+        corsHeaders,
+      );
+    }
+
+    // pathname === "/ingest"
+    if (method !== "POST") {
+      return jsonResponse({ error: "Method not allowed" }, 405, {
+        ...corsHeaders,
+        Allow: "POST, OPTIONS",
+      });
+    }
+
+    const bodyResult = await readJsonBodyWithLimit(req, MAX_INGEST_BODY_BYTES);
+    if (!bodyResult.ok) {
+      return jsonResponse({ error: bodyResult.error }, bodyResult.status, corsHeaders);
+    }
+
+    try {
+      const result = await enqueueWrite(async () => {
+        try {
+          return await ingestBucklerPayload(bodyResult.value, {
+            db,
+            phases,
+            archiveDir,
+            notesPath,
+            trackedCfnId,
+            primaryCharId,
+            rawSource: "buckler-ext",
+            knownArchiveIds,
+          });
+        } catch (ingestError) {
+          // Rebuild archive cache on failure in case of partial phase write.
+          const refreshed = new Set<string>();
+          for (const filePath of await listArchiveFiles(archiveDir)) {
+            for (const id of await readArchiveReplayIds(filePath)) {
+              refreshed.add(id);
             }
-            knownArchiveIds = refreshed;
-            throw ingestError;
           }
-        });
-        return jsonResponse({ status: "ok", ...result }, 200, corsHeaders);
-      } catch (error) {
-        if (error instanceof IngestBatchError) {
-          return jsonResponse({ error: error.message, details: error.errors }, 400, corsHeaders);
+          knownArchiveIds = refreshed;
+          throw ingestError;
         }
-        if (error instanceof NormalizationError) {
-          return jsonResponse({ error: error.message, code: error.code }, 400, corsHeaders);
-        }
-        return jsonResponse(
-          { error: error instanceof Error ? error.message : String(error) },
-          500,
-          corsHeaders,
-        );
+      });
+      return jsonResponse({ status: "ok", ...result }, 200, corsHeaders);
+    } catch (error) {
+      if (error instanceof IngestBatchError) {
+        return jsonResponse({ error: error.message, details: error.errors }, 400, corsHeaders);
       }
+      if (error instanceof NormalizationError) {
+        return jsonResponse({ error: error.message, code: error.code }, 400, corsHeaders);
+      }
+      return jsonResponse(
+        { error: error instanceof Error ? error.message : String(error) },
+        500,
+        corsHeaders,
+      );
+    }
+  };
+
+  const close = async (): Promise<void> => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    await pendingWrite;
+    db.close();
+  };
+
+  return {
+    host,
+    formattedHost,
+    port,
+    setPort: (nextPort: number) => {
+      serverPort = nextPort;
     },
-  });
+    fetch: fetchHandler,
+    close,
+  };
+}
+
+/**
+ * Creates an in-process HTTP handler for the local ingest & overlay endpoints without
+ * binding a TCP socket (ideal for sandbox-safe unit tests).
+ */
+export async function createIngestHandler(
+  options: IngestServerOptions = {},
+): Promise<IngestHandlerHandle> {
+  const { host, formattedHost, port, fetch, close } = await initIngestHandler(options);
+  return {
+    host,
+    port,
+    url: `http://${formattedHost}:${port}`,
+    fetch,
+    close,
+  };
+}
+
+/**
+ * Starts the local loopback `Bun.serve()` ingestion server exposing:
+ * - `GET /health`
+ * - `GET /known-replays`
+ * - `POST /ingest`
+ * - `GET /overlay` & `GET /overlay/data`
+ */
+export async function startIngestServer(
+  options: IngestServerOptions = {},
+): Promise<IngestServerHandle> {
+  const { host, formattedHost, port, setPort, fetch, close } = await initIngestHandler(options);
+
+  let server: ReturnType<typeof Bun.serve>;
+  try {
+    server = Bun.serve({
+      hostname: host,
+      port,
+      fetch,
+    });
+  } catch (error) {
+    await close();
+    throw error;
+  }
 
   const boundPort = server.port ?? port;
-  serverPort = boundPort;
+  setPort(boundPort);
   const serverUrl = `http://${formattedHost}:${boundPort}`;
+  let stopped = false;
 
   const stop = async (): Promise<void> => {
     if (stopped) {
@@ -583,8 +650,7 @@ export async function startIngestServer(
     }
     stopped = true;
     await server.stop(true);
-    await pendingWrite;
-    db.close();
+    await close();
   };
 
   return {
