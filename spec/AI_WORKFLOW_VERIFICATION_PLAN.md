@@ -1,7 +1,7 @@
 # AI Workflow, Alignment & Self-Verification — Design, Spec & Implementation Plan
 
-> **Spec Status**: ⬜ Not Started  
-> **Spec Progress**: 0 / 3 PRs merged (PR A–C pending) · Last updated: 2026-12-20  
+> **Spec Status**: 🚧 In Progress  
+> **Spec Progress**: 1 / 3 PRs merged (PR A done; PR B–C pending) · Last updated: 2026-12-20  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [PLAN.md](./PLAN.md), [AUTOMATED_SYNC_PLAN.md](./AUTOMATED_SYNC_PLAN.md), [WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md](./WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md)
 
 ---
@@ -192,7 +192,7 @@ flowchart LR
 
 | PR | Scope | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| PR A | Guardrails + CI + Tests | `chore(guardrails): enforce pre-commit safety, CI privacy scan, linter, and architecture invariant tests` | ⬜ Not Started | — | Pending implementation. |
+| PR A | Guardrails + CI + Tests | `chore(guardrails): enforce pre-commit safety, CI privacy scan, linter, and architecture invariant tests` | ✅ Done | `pr-a-trust-pyramid-guardrails` | Added `.githooks/pre-commit`, `check-public-safety.sh --ci`, `workerd`/stack invariant tests, `oxlint` (plus removed unused `BucklerAuthError` import in `worker-core.ts`), and tightened `review-rubric.md`. |
 | PR B | Skills (`reframe` + `spec-authoring`) | `docs(skills): add reframe skill and wire grill-me into spec-authoring` | ⬜ Not Started | — | Pending implementation. |
 | PR C | Worker Seed + `verify-sf6-stats` + Feature Maps | `feat(verify): add local D1 fixture seeder, verify-sf6-stats skill, and feature maps` | ⬜ Not Started | — | Pending implementation. |
 

@@ -1,6 +1,6 @@
 # SF6 Stats — Specification Index & Status Registry
 
-> **Spec Registry**: 6 / 7 active specs done (26 / 29 tracked PRs merged) · Last updated: 2026-12-20
+> **Spec Registry**: 6 / 7 active specs done (27 / 29 tracked PRs merged) · Last updated: 2026-12-20
 
 This registry gives AI agents and contributors a single entry point to see all architectural and feature specifications in `sf6-stats`, their current implementation status, and shipped post-roadmap PRs on `main`.
 
@@ -14,7 +14,7 @@ This registry gives AI agents and contributors a single entry point to see all a
 | [`AUTOMATED_SYNC_PLAN.md`](./AUTOMATED_SYNC_PLAN.md) | Automated Remote Sync & Lean Dashboard (v2) | ✅ Done | 4 / 4 PRs | 2026-12-10 | Locked v2 plan: Chrome MV3 background alarms + direct Buckler fetch -> Cloudflare Worker (API + Static Assets) + D1 free tier via `wrangler.jsonc`, Bun monorepo, public Match History + MR/LP Score Chart UI, code-only Workers deploy workflow, `sf6 pull` backup CLI, and `v1.0.0` tag checkpoint before pruning v1 views. |
 | [`DAILY_PERFORMANCE_PLAN.md`](./DAILY_PERFORMANCE_PLAN.md) | Daily Performance Analytics | ✅ Done | 3 / 3 PRs | 2026-12-13 | Browser-local daily performance engine (`Net MR`/`LP`, W-L/Win%, Elo-adjusted edge, and implied Elo Performance Rating) in `@sf6-stats/shared`, epoch-bounded date filtering in `packages/worker`, and a dedicated Daily Performance dashboard section + Today KPI card + click-to-filter day drill-down in `packages/web`. |
 | [`WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md`](./WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md) | Worker Caching & D1 Read Optimization | ✅ Done | 2 / 2 PRs | 2026-12-19 | Eliminates D1 full-table/index scans and double trajectory scans via trigger-maintained counter tables, `MIN`/`MAX` indexes, and single-pass KPI aggregation, and adds zoneless Cloudflare Workers Caching (`cache.enabled`) with `Cache-Tag` purge on `/api/ingest`. |
-| [`AI_WORKFLOW_VERIFICATION_PLAN.md`](./AI_WORKFLOW_VERIFICATION_PLAN.md) | AI Workflow, Alignment & Self-Verification | ⬜ Not Started | 0 / 3 PRs | 2026-12-20 | Adopts poteto/pstack principles: Trust Pyramid guardrails (pre-commit + CI privacy scan, architecture invariant tests, linter), `reframe` + `grill-me` upstream alignment skills, and `verify-sf6-stats` local `workerd`/D1/browser runtime verification with feature maps. |
+| [`AI_WORKFLOW_VERIFICATION_PLAN.md`](./AI_WORKFLOW_VERIFICATION_PLAN.md) | AI Workflow, Alignment & Self-Verification | 🚧 In Progress | 1 / 3 PRs | 2026-12-20 | Adopts poteto/pstack principles: Trust Pyramid guardrails (pre-commit + CI privacy scan, architecture invariant tests, linter), `reframe` + `grill-me` upstream alignment skills, and `verify-sf6-stats` local `workerd`/D1/browser runtime verification with feature maps. |
 
 ## Shipped Post-Roadmap & Workflow PRs
 

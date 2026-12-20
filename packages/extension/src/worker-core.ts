@@ -31,7 +31,6 @@ import {
   parseBucklerProfileUrl,
 } from "./parser";
 import {
-  BucklerAuthError,
   buildCaptureBatch,
   deliverCaptureBatch,
   fetchBucklerBattlelogContext,
