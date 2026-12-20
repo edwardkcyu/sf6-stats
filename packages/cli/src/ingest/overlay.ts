@@ -318,7 +318,11 @@ export function getOverlaySnapshot(
         }
       }
       peakMr = computedPeak;
-      netMr = hasDelta ? deltaSum : startMr !== null && currentMr !== null ? currentMr - startMr : null;
+      netMr = hasDelta
+        ? deltaSum
+        : startMr !== null && currentMr !== null
+          ? currentMr - startMr
+          : null;
     }
   } else {
     startMr = null;
@@ -477,8 +481,7 @@ function formatLastMatchText(snapshot: OverlaySessionSnapshot): string {
   }
   const m = snapshot.lastMatch;
   const code = resultToCode(m.result);
-  const mrPart =
-    m.mrDelta !== null ? ` (${m.mrDelta > 0 ? "+" : ""}${m.mrDelta} MR)` : "";
+  const mrPart = m.mrDelta !== null ? ` (${m.mrDelta > 0 ? "+" : ""}${m.mrDelta} MR)` : "";
   return `${code} vs ${m.oppCharDisplayName} (${formatControlShort(m.oppControlType)}) ${m.roundsWon}-${m.roundsLost}${mrPart}`;
 }
 

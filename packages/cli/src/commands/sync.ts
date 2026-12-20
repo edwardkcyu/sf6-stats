@@ -1,10 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import {
-  DEFAULT_CFN_ID,
-  DEFAULT_MAIN_CHAR,
-  normalizeCharacterSlug,
-} from "@sf6-stats/shared";
+import { DEFAULT_CFN_ID, DEFAULT_MAIN_CHAR, normalizeCharacterSlug } from "@sf6-stats/shared";
 import {
   DEFAULT_ARCHIVE_DIR,
   DEFAULT_DB_PATH,
@@ -16,11 +12,7 @@ import {
   openDatabase,
 } from "../db";
 import { loadPlayerConfig } from "../index";
-import {
-  DEFAULT_INBOX_DIR,
-  ingestInbox,
-  type IngestInboxResult,
-} from "../ingest";
+import { DEFAULT_INBOX_DIR, ingestInbox, type IngestInboxResult } from "../ingest";
 import {
   DEFAULT_EXPORT_CODEC,
   DEFAULT_EXPORT_DIR,
@@ -56,16 +48,10 @@ export interface GitCommandResult {
 }
 
 /** Injectable git command runner for `runSyncPipeline`. */
-export type GitCommandRunner = (
-  args: readonly string[],
-  cwd: string,
-) => Promise<GitCommandResult>;
+export type GitCommandRunner = (args: readonly string[], cwd: string) => Promise<GitCommandResult>;
 
 /** Injectable GitHub PR CLI runner (`gh-edwardkcyu.sh`) for `runSyncPipeline`. */
-export type PrCommandRunner = (
-  args: readonly string[],
-  cwd: string,
-) => Promise<GitCommandResult>;
+export type PrCommandRunner = (args: readonly string[], cwd: string) => Promise<GitCommandResult>;
 
 /** Options configuring `runSyncPipeline`. */
 export interface SyncOptions {
@@ -122,10 +108,7 @@ export interface SyncResult {
   git: SyncGitOutcome;
 }
 
-async function defaultGitRunner(
-  args: readonly string[],
-  cwd: string,
-): Promise<GitCommandResult> {
+async function defaultGitRunner(args: readonly string[], cwd: string): Promise<GitCommandResult> {
   const sanitizedEnv: Record<string, string | undefined> = { ...process.env };
   delete sanitizedEnv.GIT_AUTHOR_NAME;
   delete sanitizedEnv.GIT_AUTHOR_EMAIL;
@@ -484,222 +467,223 @@ export async function runSyncPipeline(options: SyncOptions = {}): Promise<SyncRe
     );
   }
 
-async function resolveComparisonRef(
-  runner: GitCommandRunner,
-  repoRoot: string,
-  remote: string,
-  baseBranch: string,
-  checkedOutBranch: string,
-): Promise<string | null> {
-  const remoteRef = `refs/remotes/${remote}/${baseBranch}`;
-  const remoteCheck = await runner(["rev-parse", "--verify", "--quiet", remoteRef], repoRoot);
-  if (remoteCheck.exitCode === 0) {
-    return remoteRef;
-  }
-  if (checkedOutBranch !== baseBranch) {
-    const localBaseRef = `refs/heads/${baseBranch}`;
-    const localCheck = await runner(["rev-parse", "--verify", "--quiet", localBaseRef], repoRoot);
-    if (localCheck.exitCode === 0) {
-      return localBaseRef;
+  async function resolveComparisonRef(
+    runner: GitCommandRunner,
+    repoRoot: string,
+    remote: string,
+    baseBranch: string,
+    checkedOutBranch: string,
+  ): Promise<string | null> {
+    const remoteRef = `refs/remotes/${remote}/${baseBranch}`;
+    const remoteCheck = await runner(["rev-parse", "--verify", "--quiet", remoteRef], repoRoot);
+    if (remoteCheck.exitCode === 0) {
+      return remoteRef;
     }
-  }
-  return null;
-}
-
-async function getUnpushedCommitCountForRef(
-  runner: GitCommandRunner,
-  repoRoot: string,
-  comparisonRef: string | null,
-): Promise<number> {
-  if (comparisonRef === null) {
-    return 0;
-  }
-  const countRaw = await runGitChecked(
-    runner,
-    ["rev-list", "--count", `${comparisonRef}..HEAD`],
-    repoRoot,
-    "rev-list --count",
-  );
-  const count = Number(countRaw);
-  return Number.isFinite(count) ? count : 0;
-}
-
-async function verifyOutgoingCommitsSafe(params: {
-  runner: GitCommandRunner;
-  repoRoot: string;
-  comparisonRef: string | null;
-  candidateSet: ReadonlySet<string>;
-  expectedEmail: string;
-}): Promise<void> {
-  const { runner, repoRoot, comparisonRef, candidateSet, expectedEmail } = params;
-  if (comparisonRef === null) {
-    return;
-  }
-
-  const range = `${comparisonRef}..HEAD`;
-  const changedRaw = await runGitChecked(
-    runner,
-    ["log", "--format=", "--name-only", range],
-    repoRoot,
-    "log --name-only outgoing",
-  );
-  const changedFiles = Array.from(
-    new Set(
-      changedRaw
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0),
-    ),
-  );
-
-  for (const file of changedFiles) {
-    if (!candidateSet.has(file) || FORBIDDEN_PATH_RE.test(file)) {
-      throw new Error(
-        `Public-safety check blocked push: outgoing commit range includes unapproved file '${file}'.`,
-      );
+    if (checkedOutBranch !== baseBranch) {
+      const localBaseRef = `refs/heads/${baseBranch}`;
+      const localCheck = await runner(["rev-parse", "--verify", "--quiet", localBaseRef], repoRoot);
+      if (localCheck.exitCode === 0) {
+        return localBaseRef;
+      }
     }
+    return null;
   }
 
-  const authorsRaw = await runGitChecked(
-    runner,
-    ["log", "--format=%ae|%ce", range],
-    repoRoot,
-    "log outgoing identities",
-  );
-  for (const line of authorsRaw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) {
-      continue;
+  async function getUnpushedCommitCountForRef(
+    runner: GitCommandRunner,
+    repoRoot: string,
+    comparisonRef: string | null,
+  ): Promise<number> {
+    if (comparisonRef === null) {
+      return 0;
     }
-    const [authorEmail, committerEmail] = trimmed.split("|");
-    if (authorEmail !== expectedEmail || committerEmail !== expectedEmail) {
-      throw new Error(
-        `Public-safety check blocked push: outgoing commit identity '${trimmed}' does not match '${expectedEmail}'.`,
-      );
-    }
-  }
-
-  const textFiles = changedFiles.filter((file) => !file.endsWith(".parquet"));
-  if (textFiles.length > 0) {
-    const outgoingDiff = await runGitChecked(
+    const countRaw = await runGitChecked(
       runner,
-      ["log", "-p", "--format=", range, "--", ...textFiles],
+      ["rev-list", "--count", `${comparisonRef}..HEAD`],
       repoRoot,
-      "log -p outgoing",
+      "rev-list --count",
     );
-    if (SECRET_DIFF_RE.test(outgoingDiff)) {
-      throw new Error(
-        "Public-safety check blocked push: outgoing diff contains a potential secret or private pattern.",
+    const count = Number(countRaw);
+    return Number.isFinite(count) ? count : 0;
+  }
+
+  async function verifyOutgoingCommitsSafe(params: {
+    runner: GitCommandRunner;
+    repoRoot: string;
+    comparisonRef: string | null;
+    candidateSet: ReadonlySet<string>;
+    expectedEmail: string;
+  }): Promise<void> {
+    const { runner, repoRoot, comparisonRef, candidateSet, expectedEmail } = params;
+    if (comparisonRef === null) {
+      return;
+    }
+
+    const range = `${comparisonRef}..HEAD`;
+    const changedRaw = await runGitChecked(
+      runner,
+      ["log", "--format=", "--name-only", range],
+      repoRoot,
+      "log --name-only outgoing",
+    );
+    const changedFiles = Array.from(
+      new Set(
+        changedRaw
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0),
+      ),
+    );
+
+    for (const file of changedFiles) {
+      if (!candidateSet.has(file) || FORBIDDEN_PATH_RE.test(file)) {
+        throw new Error(
+          `Public-safety check blocked push: outgoing commit range includes unapproved file '${file}'.`,
+        );
+      }
+    }
+
+    const authorsRaw = await runGitChecked(
+      runner,
+      ["log", "--format=%ae|%ce", range],
+      repoRoot,
+      "log outgoing identities",
+    );
+    for (const line of authorsRaw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      const [authorEmail, committerEmail] = trimmed.split("|");
+      if (authorEmail !== expectedEmail || committerEmail !== expectedEmail) {
+        throw new Error(
+          `Public-safety check blocked push: outgoing commit identity '${trimmed}' does not match '${expectedEmail}'.`,
+        );
+      }
+    }
+
+    const textFiles = changedFiles.filter((file) => !file.endsWith(".parquet"));
+    if (textFiles.length > 0) {
+      const outgoingDiff = await runGitChecked(
+        runner,
+        ["log", "-p", "--format=", range, "--", ...textFiles],
+        repoRoot,
+        "log -p outgoing",
       );
-    }
-  }
-}
-
-async function localBranchExists(
-  runner: GitCommandRunner,
-  repoRoot: string,
-  branchName: string,
-): Promise<boolean> {
-  const check = await runner(
-    ["rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`],
-    repoRoot,
-  );
-  return check.exitCode === 0;
-}
-
-async function resolveUniqueSyncBranchName(
-  runner: GitCommandRunner,
-  repoRoot: string,
-  now?: Date,
-): Promise<string> {
-  const baseName = formatSyncBranchName(now);
-  if (!(await localBranchExists(runner, repoRoot, baseName))) {
-    return baseName;
-  }
-  for (let suffix = 2; suffix <= 100; suffix += 1) {
-    const candidate = `${baseName}-${suffix}`;
-    if (!(await localBranchExists(runner, repoRoot, candidate))) {
-      return candidate;
-    }
-  }
-  throw new Error(`Could not allocate a unique sync branch name starting with '${baseName}'.`);
-}
-
-async function ensureSyncPullRequest(params: {
-  prRunner: PrCommandRunner;
-  repoRoot: string;
-  repoSlug: string | null;
-  baseBranch: string;
-  headBranch: string;
-  title: string;
-  body: string;
-}): Promise<{ prUrl: string; prCreated: boolean }> {
-  const { prRunner, repoRoot, repoSlug, baseBranch, headBranch, title, body } = params;
-  const repoArgs = repoSlug !== null ? ["--repo", repoSlug] : [];
-  const listRes = await prRunner(
-    [
-      "pr",
-      "list",
-      ...repoArgs,
-      "--head",
-      headBranch,
-      "--base",
-      baseBranch,
-      "--state",
-      "open",
-      "--json",
-      "url",
-      "--limit",
-      "1",
-    ],
-    repoRoot,
-  );
-  if (listRes.exitCode !== 0) {
-    const detail = listRes.stderr.trim() || listRes.stdout.trim() || `exit code ${listRes.exitCode}`;
-    throw new Error(`gh pr list failed: ${detail}`);
-  }
-
-  const listStdout = listRes.stdout.trim();
-  if (listStdout.length > 0) {
-    let existing: Array<{ url?: unknown }>;
-    try {
-      existing = JSON.parse(listStdout) as Array<{ url?: unknown }>;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      throw new Error(`gh pr list returned unparseable JSON: ${msg}`, { cause: error });
-    }
-    const existingUrl = existing[0]?.url;
-    if (typeof existingUrl === "string" && existingUrl.trim().length > 0) {
-      return { prUrl: existingUrl.trim(), prCreated: false };
+      if (SECRET_DIFF_RE.test(outgoingDiff)) {
+        throw new Error(
+          "Public-safety check blocked push: outgoing diff contains a potential secret or private pattern.",
+        );
+      }
     }
   }
 
-  const createRes = await prRunner(
-    [
-      "pr",
-      "create",
-      ...repoArgs,
-      "--base",
-      baseBranch,
-      "--head",
-      headBranch,
-      "--title",
-      title,
-      "--body",
-      body,
-    ],
-    repoRoot,
-  );
-  if (createRes.exitCode !== 0) {
-    const detail =
-      createRes.stderr.trim() || createRes.stdout.trim() || `exit code ${createRes.exitCode}`;
-    throw new Error(`gh pr create failed: ${detail}`);
+  async function localBranchExists(
+    runner: GitCommandRunner,
+    repoRoot: string,
+    branchName: string,
+  ): Promise<boolean> {
+    const check = await runner(
+      ["rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`],
+      repoRoot,
+    );
+    return check.exitCode === 0;
   }
 
-  const urlMatch = /https:\/\/\S+/.exec(createRes.stdout);
-  const prUrl = urlMatch ? urlMatch[0] : createRes.stdout.trim();
-  return { prUrl, prCreated: true };
-}
+  async function resolveUniqueSyncBranchName(
+    runner: GitCommandRunner,
+    repoRoot: string,
+    now?: Date,
+  ): Promise<string> {
+    const baseName = formatSyncBranchName(now);
+    if (!(await localBranchExists(runner, repoRoot, baseName))) {
+      return baseName;
+    }
+    for (let suffix = 2; suffix <= 100; suffix += 1) {
+      const candidate = `${baseName}-${suffix}`;
+      if (!(await localBranchExists(runner, repoRoot, candidate))) {
+        return candidate;
+      }
+    }
+    throw new Error(`Could not allocate a unique sync branch name starting with '${baseName}'.`);
+  }
+
+  async function ensureSyncPullRequest(params: {
+    prRunner: PrCommandRunner;
+    repoRoot: string;
+    repoSlug: string | null;
+    baseBranch: string;
+    headBranch: string;
+    title: string;
+    body: string;
+  }): Promise<{ prUrl: string; prCreated: boolean }> {
+    const { prRunner, repoRoot, repoSlug, baseBranch, headBranch, title, body } = params;
+    const repoArgs = repoSlug !== null ? ["--repo", repoSlug] : [];
+    const listRes = await prRunner(
+      [
+        "pr",
+        "list",
+        ...repoArgs,
+        "--head",
+        headBranch,
+        "--base",
+        baseBranch,
+        "--state",
+        "open",
+        "--json",
+        "url",
+        "--limit",
+        "1",
+      ],
+      repoRoot,
+    );
+    if (listRes.exitCode !== 0) {
+      const detail =
+        listRes.stderr.trim() || listRes.stdout.trim() || `exit code ${listRes.exitCode}`;
+      throw new Error(`gh pr list failed: ${detail}`);
+    }
+
+    const listStdout = listRes.stdout.trim();
+    if (listStdout.length > 0) {
+      let existing: Array<{ url?: unknown }>;
+      try {
+        existing = JSON.parse(listStdout) as Array<{ url?: unknown }>;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        throw new Error(`gh pr list returned unparseable JSON: ${msg}`, { cause: error });
+      }
+      const existingUrl = existing[0]?.url;
+      if (typeof existingUrl === "string" && existingUrl.trim().length > 0) {
+        return { prUrl: existingUrl.trim(), prCreated: false };
+      }
+    }
+
+    const createRes = await prRunner(
+      [
+        "pr",
+        "create",
+        ...repoArgs,
+        "--base",
+        baseBranch,
+        "--head",
+        headBranch,
+        "--title",
+        title,
+        "--body",
+        body,
+      ],
+      repoRoot,
+    );
+    if (createRes.exitCode !== 0) {
+      const detail =
+        createRes.stderr.trim() || createRes.stdout.trim() || `exit code ${createRes.exitCode}`;
+      throw new Error(`gh pr create failed: ${detail}`);
+    }
+
+    const urlMatch = /https:\/\/\S+/.exec(createRes.stdout);
+    const prUrl = urlMatch ? urlMatch[0] : createRes.stdout.trim();
+    return { prUrl, prCreated: true };
+  }
 
   const remote = validateGitRefToken(options.remote ?? "origin", "remote");
   const baseBranch = validateGitRefToken(options.baseBranch ?? "main", "base branch");
@@ -869,7 +853,12 @@ async function ensureSyncPullRequest(params: {
     sourceBaseBranch = checkedOutBranch;
     hadUnpushedOnBase = unpushedCount > 0;
     if (hadUnpushedOnBase) {
-      rescuedBaseSha = await runGitChecked(runner, ["rev-parse", "HEAD"], repoRoot, "rev-parse HEAD");
+      rescuedBaseSha = await runGitChecked(
+        runner,
+        ["rev-parse", "HEAD"],
+        repoRoot,
+        "rev-parse HEAD",
+      );
     }
     await runGitChecked(runner, ["checkout", "-b", targetBranch], repoRoot, "checkout -b");
     branchedFromBase = true;
@@ -955,7 +944,12 @@ async function ensureSyncPullRequest(params: {
     "push",
   );
 
-  if (branchedFromBase && hadUnpushedOnBase && sourceBaseBranch !== null && rescuedBaseSha !== null) {
+  if (
+    branchedFromBase &&
+    hadUnpushedOnBase &&
+    sourceBaseBranch !== null &&
+    rescuedBaseSha !== null
+  ) {
     const remoteBaseRef = `refs/remotes/${remote}/${sourceBaseBranch}`;
     const [remoteBaseCheck, currentSourceShaRes] = await Promise.all([
       runner(["rev-parse", "--verify", "--quiet", remoteBaseRef], repoRoot),

@@ -342,7 +342,10 @@ describe("PR #3 JSONL phase archiver & streaming reader", () => {
     );
 
     // Strictly reject personal notes or unknown fields before writing
-    const matchWithNotes = { ...buildArchiveMatch({ replay_id: "LEAK_01" }), notes: "private salt" };
+    const matchWithNotes = {
+      ...buildArchiveMatch({ replay_id: "LEAK_01" }),
+      notes: "private salt",
+    };
     await expect(
       appendMatchesToArchive([matchWithNotes as unknown as ArchiveMatch], { archiveDir }),
     ).rejects.toThrow();
@@ -553,13 +556,10 @@ describe("rating_snapshots.jsonl archive", () => {
     expect(first.filePath).toBe(getRatingSnapshotsPath(archiveDir));
 
     // Unchanged rating without a newer match is skipped
-    const unchanged = await appendRatingSnapshots(
-      [buildSnapshot({ captured_at: 1796545960 })],
-      {
-        archiveDir,
-        latestMatchAtByStream: new Map([["1155748759:14:ryu", 1796545862]]),
-      },
-    );
+    const unchanged = await appendRatingSnapshots([buildSnapshot({ captured_at: 1796545960 })], {
+      archiveDir,
+      latestMatchAtByStream: new Map([["1155748759:14:ryu", 1796545862]]),
+    });
     expect(unchanged.appendedCount).toBe(0);
     expect(unchanged.skippedCount).toBe(1);
 

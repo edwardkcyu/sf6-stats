@@ -12,9 +12,7 @@ import {
   type RatingSnapshot,
 } from "@sf6-stats/shared";
 
-const DEFAULT_ARCHIVE_DIR = Bun.fileURLToPath(
-  new URL("../../../../data/archive", import.meta.url),
-);
+const DEFAULT_ARCHIVE_DIR = Bun.fileURLToPath(new URL("../../../../data/archive", import.meta.url));
 const DEFAULT_PHASES_PATH = Bun.fileURLToPath(
   new URL("../../../../config/phases.json", import.meta.url),
 );
@@ -145,8 +143,7 @@ export function buildBackfillSql(options: BuildBackfillSqlOptions): string {
   for (let i = 0; i < sortedMatches.length; i += 1) {
     const m = sortedMatches[i]!;
     const r = computed.ratings[i]!;
-    const roundFinishesJson =
-      m.round_finishes !== null ? JSON.stringify(m.round_finishes) : null;
+    const roundFinishesJson = m.round_finishes !== null ? JSON.stringify(m.round_finishes) : null;
 
     lines.push(
       `INSERT INTO matches (replay_id, played_at, phase_id, my_cfn_id, my_char_id, my_control_type, my_side, result, rounds_won, rounds_lost, round_finishes, rating_type, my_mr_reported, my_mr_before, my_mr_after, mr_delta, my_lp_reported, my_lp_before, my_lp_after, lp_delta, my_rank_code, opp_cfn_id, opp_name_snapshot, opp_char_id, opp_control_type, opp_mr, opp_lp, opp_rank_code, raw_source, ingested_at) VALUES (${[
@@ -180,7 +177,9 @@ export function buildBackfillSql(options: BuildBackfillSqlOptions): string {
         sqlLiteral(m.opp_rank_code),
         sqlLiteral(m.raw_source),
         sqlLiteral(m.ingested_at),
-      ].join(", ")}) ON CONFLICT(replay_id) DO UPDATE SET my_mr_before = excluded.my_mr_before, my_mr_after = excluded.my_mr_after, mr_delta = excluded.mr_delta, my_lp_before = excluded.my_lp_before, my_lp_after = excluded.my_lp_after, lp_delta = excluded.lp_delta;`,
+      ].join(
+        ", ",
+      )}) ON CONFLICT(replay_id) DO UPDATE SET my_mr_before = excluded.my_mr_before, my_mr_after = excluded.my_mr_after, mr_delta = excluded.mr_delta, my_lp_before = excluded.my_lp_before, my_lp_after = excluded.my_lp_after, lp_delta = excluded.lp_delta;`,
     );
   }
 
@@ -202,7 +201,9 @@ export function buildBackfillSql(options: BuildBackfillSqlOptions): string {
         sqlLiteral(s.league_rank),
         sqlLiteral(s.season_id ?? null),
         sqlLiteral(s.raw_source),
-      ].join(", ")} WHERE NOT EXISTS (SELECT 1 FROM rating_snapshots WHERE captured_at = ${sqlLiteral(s.captured_at)} AND phase_id = ${sqlLiteral(s.phase_id)} AND my_cfn_id = ${sqlLiteral(s.my_cfn_id)} AND my_char_id = ${sqlLiteral(s.my_char_id)} AND master_rating = ${sqlLiteral(s.master_rating)} AND league_point IS ${sqlLiteral(s.league_point)} AND league_rank = ${sqlLiteral(s.league_rank)});`,
+      ].join(
+        ", ",
+      )} WHERE NOT EXISTS (SELECT 1 FROM rating_snapshots WHERE captured_at = ${sqlLiteral(s.captured_at)} AND phase_id = ${sqlLiteral(s.phase_id)} AND my_cfn_id = ${sqlLiteral(s.my_cfn_id)} AND my_char_id = ${sqlLiteral(s.my_char_id)} AND master_rating = ${sqlLiteral(s.master_rating)} AND league_point IS ${sqlLiteral(s.league_point)} AND league_rank = ${sqlLiteral(s.league_rank)});`,
     );
   }
 

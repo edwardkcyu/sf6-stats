@@ -100,9 +100,7 @@ async function resolveCanonicalPath(targetPath: string): Promise<string> {
 
     if (seg === "..") {
       if (inMissingTail || !lastVerified) {
-        throw new Error(
-          `Cannot safely resolve parent traversal in path: ${targetPath}`,
-        );
+        throw new Error(`Cannot safely resolve parent traversal in path: ${targetPath}`);
       }
       current = dirname(current);
       try {
@@ -215,8 +213,7 @@ function validatePhaseDefinitions(raw: unknown): PhaseDefinition[] {
       startsAt,
       endsAt,
       startsAtIso: typeof obj.startsAtIso === "string" ? obj.startsAtIso : "",
-      endsAtIso:
-        typeof obj.endsAtIso === "string" || obj.endsAtIso === null ? obj.endsAtIso : null,
+      endsAtIso: typeof obj.endsAtIso === "string" || obj.endsAtIso === null ? obj.endsAtIso : null,
     });
   }
 
@@ -416,9 +413,7 @@ export async function publishStagedDatabase(params: {
     try {
       candidateDb.exec("PRAGMA busy_timeout = 0;");
       candidateDb.exec("PRAGMA locking_mode = EXCLUSIVE;");
-      const modeRow = candidateDb
-        .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
-        .get();
+      const modeRow = candidateDb.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get();
       const previousMode = modeRow?.journal_mode.toLowerCase();
       candidateDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
       if (previousMode === "wal") {
@@ -433,7 +428,10 @@ export async function publishStagedDatabase(params: {
     } catch (error) {
       const message =
         error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-      if (!switchedFromWal && (message.includes("not a database") || message.includes("malformed"))) {
+      if (
+        !switchedFromWal &&
+        (message.includes("not a database") || message.includes("malformed"))
+      ) {
         candidateDb.close();
       } else {
         const primaryError =
@@ -567,7 +565,9 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
           !relToArchive.startsWith("../") &&
           !isAbsolute(relToArchive))
       ) {
-        throw new Error(`Database path (${dbPath}) cannot overlap archive directory (${archiveDir})`);
+        throw new Error(
+          `Database path (${dbPath}) cannot overlap archive directory (${archiveDir})`,
+        );
       }
     }
 
@@ -690,7 +690,8 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
 
       // Keep DBs containing private notes owner-only even if prior destination was broader (CWE-732).
       const hasAppliedPrivateNotes =
-        notesApplied.playersUpdated + notesApplied.sessionsUpdated + notesApplied.matchesUpdated > 0;
+        notesApplied.playersUpdated + notesApplied.sessionsUpdated + notesApplied.matchesUpdated >
+        0;
       const publishedMode = hasAppliedPrivateNotes
         ? existingMode !== null
           ? existingMode & 0o600

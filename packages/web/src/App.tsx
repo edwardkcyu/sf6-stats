@@ -7,12 +7,7 @@ import {
   parseDashboardUrlState,
   type DashboardUrlState,
 } from "./analytics/urlState";
-import {
-  fetchHealth,
-  fetchHistory,
-  fetchTrajectory,
-  type ApiFilterQuery,
-} from "./api/client";
+import { fetchHealth, fetchHistory, fetchTrajectory, type ApiFilterQuery } from "./api/client";
 import { FilterBar } from "./components/FilterBar";
 import { KpiStrip } from "./components/KpiStrip";
 import { SyncHeader } from "./components/SyncHeader";
@@ -59,10 +54,7 @@ interface HistoryQueryUiState {
   pageSize: GameHistoryPageSize;
 }
 
-function syncBrowserUrl(
-  nextState: DashboardUrlState,
-  mode: "push" | "replace" = "push",
-): void {
+function syncBrowserUrl(nextState: DashboardUrlState, mode: "push" | "replace" = "push"): void {
   if (typeof window === "undefined") {
     return;
   }
@@ -265,10 +257,8 @@ export function App() {
     };
   }, [filterQuery, historyQueryOptions, refreshNonce]);
 
-  const resolvedCharId =
-    filterQuery.charId || trajectoryData?.scope.charId || defaultCharId;
-  const resolvedPhaseId =
-    filterQuery.phaseId ?? trajectoryData?.scope.phaseId ?? defaultPhaseId;
+  const resolvedCharId = filterQuery.charId || trajectoryData?.scope.charId || defaultCharId;
+  const resolvedPhaseId = filterQuery.phaseId ?? trajectoryData?.scope.phaseId ?? defaultPhaseId;
 
   const uiFilters: DashboardFilters = useMemo(
     () => ({
@@ -386,11 +376,7 @@ export function App() {
   );
 
   const dailyData = useMemo(
-    () =>
-      computeDailyPerformance(
-        trajectoryData?.points ?? [],
-        trajectoryData?.lpPoints ?? [],
-      ),
+    () => computeDailyPerformance(trajectoryData?.points ?? [], trajectoryData?.lpPoints ?? []),
     [trajectoryData?.points, trajectoryData?.lpPoints],
   );
 
@@ -403,8 +389,8 @@ export function App() {
 
   const pinnedDayOutsideRange = Boolean(
     historyOptions.selectedDay !== null &&
-      ((filterQuery.dateFrom && historyOptions.selectedDay < filterQuery.dateFrom) ||
-        (filterQuery.dateTo && historyOptions.selectedDay > filterQuery.dateTo)),
+    ((filterQuery.dateFrom && historyOptions.selectedDay < filterQuery.dateFrom) ||
+      (filterQuery.dateTo && historyOptions.selectedDay > filterQuery.dateTo)),
   );
 
   const trajectoryLoaded = trajectoryData !== null;

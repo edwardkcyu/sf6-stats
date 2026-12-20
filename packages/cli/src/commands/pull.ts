@@ -143,20 +143,18 @@ async function fetchExportNdjson<T>(options: {
       parsedJson = JSON.parse(trimmed);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `Invalid JSON in ${options.type} export at line ${lineNumber}: ${message}`,
-        { cause: error },
-      );
+      throw new Error(`Invalid JSON in ${options.type} export at line ${lineNumber}: ${message}`, {
+        cause: error,
+      });
     }
 
     try {
       records.push(options.parseRecord(parsedJson));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `Invalid ${options.type} record at line ${lineNumber}: ${message}`,
-        { cause: error },
-      );
+      throw new Error(`Invalid ${options.type} record at line ${lineNumber}: ${message}`, {
+        cause: error,
+      });
     }
   };
 

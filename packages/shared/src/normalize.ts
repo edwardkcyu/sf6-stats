@@ -271,8 +271,7 @@ export function normalizeBucklerMatch(
   const oppLp = oppInfo.league_point > 0 || oppMr === null ? oppInfo.league_point : null;
   const oppIsLegend = (oppInfo.master_rating_ranking ?? 0) > 0;
   const oppRankCode =
-    oppInfo.league_rank ??
-    (oppMr !== null ? resolveMasterRankCode(oppMr, oppIsLegend) : null);
+    oppInfo.league_rank ?? (oppMr !== null ? resolveMasterRankCode(oppMr, oppIsLegend) : null);
 
   try {
     return ArchiveMatchSchema.parse({
@@ -499,7 +498,8 @@ export function extractPlaySnapshotFromPayload(payload: unknown): unknown | null
     return root;
   }
 
-  const pageProps = asPlainObject(root.pageProps) ?? asPlainObject(asPlainObject(root.props)?.pageProps);
+  const pageProps =
+    asPlainObject(root.pageProps) ?? asPlainObject(asPlainObject(root.props)?.pageProps);
   if (pageProps !== null) {
     const play = asPlainObject(pageProps.play);
     if (play !== null && Array.isArray(play.character_league_infos)) {

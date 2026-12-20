@@ -2,12 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_CFN_ID, type ArchiveMatch, type RatingSnapshot } from "@sf6-stats/shared";
 import {
-  DEFAULT_CFN_ID,
-  type ArchiveMatch,
-  type RatingSnapshot,
-} from "@sf6-stats/shared";
-import { pullFromWorker, runPullCommand, validatePullUrl, type FetchLike } from "../src/commands/pull";
+  pullFromWorker,
+  runPullCommand,
+  validatePullUrl,
+  type FetchLike,
+} from "../src/commands/pull";
 import { readArchiveMatches, readRatingSnapshots } from "../src/db";
 
 const WORKTREE_ROOT = new URL("../../../", import.meta.url);
@@ -165,10 +166,7 @@ describe("pullFromWorker", () => {
       fetchImpl,
     });
 
-    expect(seenAuthHeaders).toEqual([
-      "Bearer test-secret-token",
-      "Bearer test-secret-token",
-    ]);
+    expect(seenAuthHeaders).toEqual(["Bearer test-secret-token", "Bearer test-secret-token"]);
     expect(first.matchesPulled).toBe(2);
     expect(first.matchesAppended).toBe(2);
     expect(first.matchesSkipped).toBe(0);
@@ -283,7 +281,8 @@ describe("pullFromWorker", () => {
         url: "https://sf6-stats.example.workers.dev",
         token: "tok",
         archiveDir,
-        fetchImpl: async () => new Response(null, { status: 302, headers: { Location: "https://evil.test" } }),
+        fetchImpl: async () =>
+          new Response(null, { status: 302, headers: { Location: "https://evil.test" } }),
       }),
     ).rejects.toThrow("Refusing HTTP redirect (302)");
 
@@ -292,7 +291,8 @@ describe("pullFromWorker", () => {
         url: "https://sf6-stats.example.workers.dev",
         token: "bad",
         archiveDir,
-        fetchImpl: async () => new Response(JSON.stringify({ error: "Invalid Bearer token" }), { status: 401 }),
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ error: "Invalid Bearer token" }), { status: 401 }),
       }),
     ).rejects.toThrow("Authentication failed (HTTP 401)");
 
@@ -412,7 +412,9 @@ describe("sf6 pull CLI & deploy workflow", () => {
   });
 
   test(".github/workflows/deploy-worker.yml uses code-only triggers and Cloudflare preflight guards", async () => {
-    const workflow = await Bun.file(new URL(".github/workflows/deploy-worker.yml", WORKTREE_ROOT)).text();
+    const workflow = await Bun.file(
+      new URL(".github/workflows/deploy-worker.yml", WORKTREE_ROOT),
+    ).text();
 
     expect(workflow).toContain("packages/worker/**");
     expect(workflow).toContain("packages/web/**");

@@ -208,8 +208,7 @@ export function buildManualArchiveMatch(
   );
   const roundFinishes = parseRoundFinishes(input.roundFinishes);
   const replayId =
-    input.replayId?.trim() ||
-    `MANUAL_${playedAt}_${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    input.replayId?.trim() || `MANUAL_${playedAt}_${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const oppName = input.oppName?.trim() || `CFN_${input.oppCfnId}`;
 
   return ArchiveMatchSchema.parse({

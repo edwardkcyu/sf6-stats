@@ -134,9 +134,7 @@ export type BackgroundResponse =
 
 /** Messages accepted from `externally_connectable` dashboard origins. */
 export type ExternalBackgroundRequest =
-  | { type: "PING" }
-  | { type: "GET_STATUS" }
-  | { type: "START_SYNC" };
+  { type: "PING" } | { type: "GET_STATUS" } | { type: "START_SYNC" };
 
 /** Response returned to `externally_connectable` dashboard origins. */
 export type ExternalBackgroundResponse =

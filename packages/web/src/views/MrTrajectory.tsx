@@ -85,10 +85,7 @@ export function MrTrajectory({ points, lpPoints, loading, initialLoaded }: MrTra
     [enrichedMr, showAllMasterBands],
   );
 
-  const lpYBounds = useMemo(
-    () => computeLpYAxisBounds(enrichedLp.map((p) => p.lp)),
-    [enrichedLp],
-  );
+  const lpYBounds = useMemo(() => computeLpYAxisBounds(enrichedLp.map((p) => p.lp)), [enrichedLp]);
 
   const mrOption = useMemo<EChartsCoreOption>(() => {
     const textColor = isDark ? "#cbd5e1" : "#334155";

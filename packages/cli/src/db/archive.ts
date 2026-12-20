@@ -71,7 +71,11 @@ export interface StreamArchiveOptions {
   knownReplayIds?: ReadonlySet<string>;
 }
 
-function parseArchiveLine(rawLine: string, filePath: string, lineNumber: number): ArchiveMatch | null {
+function parseArchiveLine(
+  rawLine: string,
+  filePath: string,
+  lineNumber: number,
+): ArchiveMatch | null {
   const trimmed = rawLine.trim();
   if (trimmed.length === 0) {
     return null;
@@ -323,7 +327,9 @@ export interface AppendRatingSnapshotsResult {
   appendedSnapshots: RatingSnapshot[];
 }
 
-function formatSnapshotStreamKey(snapshot: Pick<RatingSnapshot, "my_cfn_id" | "phase_id" | "my_char_id">): string {
+function formatSnapshotStreamKey(
+  snapshot: Pick<RatingSnapshot, "my_cfn_id" | "phase_id" | "my_char_id">,
+): string {
   return `${snapshot.my_cfn_id}:${snapshot.phase_id}:${snapshot.my_char_id}`;
 }
 

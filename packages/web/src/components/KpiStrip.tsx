@@ -60,8 +60,7 @@ export function KpiStrip({
     if (latestDay.mrMatches > 0) {
       if (latestDay.netMr !== null) {
         latestDayValue = `${formatSigned(latestDay.netMr)} MR`;
-        latestDayTone =
-          latestDay.netMr > 0 ? "tone-win" : latestDay.netMr < 0 ? "tone-loss" : "";
+        latestDayTone = latestDay.netMr > 0 ? "tone-win" : latestDay.netMr < 0 ? "tone-loss" : "";
       } else {
         latestDayValue = "Pending";
         latestDayTone = "tone-muted";
@@ -69,8 +68,7 @@ export function KpiStrip({
     } else if (latestDay.lpMatches > 0) {
       if (latestDay.netLp !== null) {
         latestDayValue = `${formatSigned(latestDay.netLp)} LP`;
-        latestDayTone =
-          latestDay.netLp > 0 ? "tone-win" : latestDay.netLp < 0 ? "tone-loss" : "";
+        latestDayTone = latestDay.netLp > 0 ? "tone-win" : latestDay.netLp < 0 ? "tone-loss" : "";
       } else {
         latestDayValue = "Pending";
         latestDayTone = "tone-muted";

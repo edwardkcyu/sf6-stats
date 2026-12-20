@@ -1,15 +1,9 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type {
-  D1DatabaseLike,
-  D1PreparedStatementLike,
-  D1ResultLike,
-} from "../src/env";
+import type { D1DatabaseLike, D1PreparedStatementLike, D1ResultLike } from "../src/env";
 
-export const MIGRATIONS_DIR = Bun.fileURLToPath(
-  new URL("../migrations", import.meta.url),
-);
+export const MIGRATIONS_DIR = Bun.fileURLToPath(new URL("../migrations", import.meta.url));
 
 class SqliteD1PreparedStatement implements D1PreparedStatementLike {
   readonly query: string;
@@ -40,7 +34,9 @@ class SqliteD1PreparedStatement implements D1PreparedStatementLike {
 
   async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
     this.onExecute();
-    const row = this.db.query<Record<string, unknown>, SQLQueryBindings[]>(this.query).get(...this.bindings);
+    const row = this.db
+      .query<Record<string, unknown>, SQLQueryBindings[]>(this.query)
+      .get(...this.bindings);
     if (!row) {
       return null;
     }
@@ -52,9 +48,7 @@ class SqliteD1PreparedStatement implements D1PreparedStatementLike {
 
   async all<T = Record<string, unknown>>(): Promise<D1ResultLike<T>> {
     this.onExecute();
-    const results = this.db
-      .query<T, SQLQueryBindings[]>(this.query)
-      .all(...this.bindings);
+    const results = this.db.query<T, SQLQueryBindings[]>(this.query).all(...this.bindings);
     return {
       results,
       success: true,
@@ -99,9 +93,7 @@ export class SqliteD1Adapter implements D1DatabaseLike {
         }
         const trimmed = stmt.query.trim().toUpperCase();
         if (trimmed.startsWith("SELECT") || trimmed.startsWith("WITH")) {
-          const rows = this.db
-            .query<T, SQLQueryBindings[]>(stmt.query)
-            .all(...stmt.bindings);
+          const rows = this.db.query<T, SQLQueryBindings[]>(stmt.query).all(...stmt.bindings);
           results.push({ results: rows, success: true });
         } else {
           this.db.query<unknown, SQLQueryBindings[]>(stmt.query).run(...stmt.bindings);

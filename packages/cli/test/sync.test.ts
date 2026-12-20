@@ -128,7 +128,10 @@ describe("sf6 sync --push automation", () => {
   test("local sync (push: false) ingests inbox and exports Parquet + summary.json", async () => {
     const env = await createTempSyncRepo();
     await mkdir(env.inboxDir, { recursive: true });
-    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("SYNC_LOCAL_1")));
+    await Bun.write(
+      join(env.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("SYNC_LOCAL_1")),
+    );
 
     const res = await runSyncPipeline({
       inboxDir: env.inboxDir,
@@ -153,7 +156,10 @@ describe("sf6 sync --push automation", () => {
     await mkdir(env.inboxDir, { recursive: true });
     await mkdir(join(env.repoDir, "data/private"), { recursive: true });
 
-    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("SYNC_PUSH_1")));
+    await Bun.write(
+      join(env.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("SYNC_PUSH_1")),
+    );
     await Bun.write(
       env.notesPath,
       JSON.stringify({ players: { "2948103741": { notes: "PRIVATE_TILT_NOTE" } } }),
@@ -210,7 +216,10 @@ describe("sf6 sync --push automation", () => {
   test("rejects wrong git identity, unrelated staged files, and invalid inbox JSON; supports dryRun", async () => {
     const env = await createTempSyncRepo();
     await mkdir(env.inboxDir, { recursive: true });
-    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("SYNC_GUARD_1")));
+    await Bun.write(
+      join(env.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("SYNC_GUARD_1")),
+    );
 
     // Dry-run reports changes without committing.
     const dryRes = await runSyncPipeline({
@@ -278,7 +287,10 @@ describe("sf6 sync --push automation", () => {
   test("runSyncCommand and runCli support sync --help and local --json execution", async () => {
     const env = await createTempSyncRepo();
     await mkdir(env.inboxDir, { recursive: true });
-    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("SYNC_CLI_1")));
+    await Bun.write(
+      join(env.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("SYNC_CLI_1")),
+    );
 
     expect(await runCli(["sync", "--help"])).toBe(0);
     const code = await runSyncCommand([
@@ -301,7 +313,10 @@ describe("sf6 sync --push automation", () => {
   test("strips inherited GIT_*_EMAIL overrides, rejects branch mismatch, retries unpushed commits, and blocks unapproved outgoing commits", async () => {
     const env = await createTempSyncRepo();
     await mkdir(env.inboxDir, { recursive: true });
-    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("SYNC_SEC_1")));
+    await Bun.write(
+      join(env.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("SYNC_SEC_1")),
+    );
 
     // 1. Inherited GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL must not override expected identity.
     const prevAuthorEmail = process.env.GIT_AUTHOR_EMAIL;
@@ -373,7 +388,10 @@ describe("sf6 sync --push automation", () => {
 
     // Reset back to origin/main and test retry of an approved unpushed commit.
     await gitExec(["reset", "--hard", "origin/main"], env.repoDir);
-    await Bun.write(join(env.inboxDir, "batch2.json"), JSON.stringify(makeRawBucklerBatch("SYNC_SEC_2", 1795731000)));
+    await Bun.write(
+      join(env.inboxDir, "batch2.json"),
+      JSON.stringify(makeRawBucklerBatch("SYNC_SEC_2", 1795731000)),
+    );
     await runSyncPipeline({
       push: false,
       repoDir: env.repoDir,
@@ -385,7 +403,12 @@ describe("sf6 sync --push automation", () => {
       notesPath: env.notesPath,
     });
     await gitExec(
-      ["add", "data/archive/phase_14.jsonl", "data/export/matches.parquet", "data/export/summary.json"],
+      [
+        "add",
+        "data/archive/phase_14.jsonl",
+        "data/export/matches.parquet",
+        "data/export/summary.json",
+      ],
       env.repoDir,
     );
     await gitExec(["commit", "-m", "data(sync): offline commit"], env.repoDir);
@@ -482,7 +505,10 @@ describe("sf6 sync --push automation", () => {
   test("PR-first push creates data-sync branch from main, pushes, opens PR, and reuses PR on subsequent syncs", async () => {
     const env = await createTempSyncRepo();
     await mkdir(env.inboxDir, { recursive: true });
-    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("PR_SYNC_1")));
+    await Bun.write(
+      join(env.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("PR_SYNC_1")),
+    );
     await Bun.write(
       join(env.archiveDir, "rating_snapshots.jsonl"),
       `${JSON.stringify({
@@ -506,7 +532,11 @@ describe("sf6 sync --push automation", () => {
         return { exitCode: 0, stdout: "[]", stderr: "" };
       }
       if (args[1] === "create") {
-        return { exitCode: 0, stdout: "https://github.com/edwardkcyu/sf6-stats/pull/99\n", stderr: "" };
+        return {
+          exitCode: 0,
+          stdout: "https://github.com/edwardkcyu/sf6-stats/pull/99\n",
+          stderr: "",
+        };
       }
       return { exitCode: 1, stdout: "", stderr: "unexpected gh call" };
     };
@@ -583,7 +613,10 @@ describe("sf6 sync --push automation", () => {
   test("PR-first push rescues safe unpushed commit on main, blocks unsafe commits, and skips no-changes/dry-run", async () => {
     const env = await createTempSyncRepo();
     await mkdir(env.inboxDir, { recursive: true });
-    await Bun.write(join(env.inboxDir, "seed.json"), JSON.stringify(makeRawBucklerBatch("PR_SEED_0")));
+    await Bun.write(
+      join(env.inboxDir, "seed.json"),
+      JSON.stringify(makeRawBucklerBatch("PR_SEED_0")),
+    );
     await runSyncPipeline({
       push: true,
       direct: true,
@@ -620,7 +653,10 @@ describe("sf6 sync --push automation", () => {
     expect(await gitExec(["rev-parse", "--abbrev-ref", "HEAD"], env.repoDir)).toBe("main");
 
     // 2. Rejects --branch main when in PR mode.
-    await Bun.write(join(env.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("PR_GUARD_1")));
+    await Bun.write(
+      join(env.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("PR_GUARD_1")),
+    );
     await expect(
       runSyncPipeline({
         push: true,
@@ -658,7 +694,12 @@ describe("sf6 sync --push automation", () => {
 
     // 4. Safe unpushed commit already on main (like d9aa017) is moved to data-sync branch and main is reset.
     await gitExec(
-      ["add", "data/archive/phase_14.jsonl", "data/export/matches.parquet", "data/export/summary.json"],
+      [
+        "add",
+        "data/archive/phase_14.jsonl",
+        "data/export/matches.parquet",
+        "data/export/summary.json",
+      ],
       env.repoDir,
     );
     await gitExec(["commit", "-m", "data(sync): stranded on main"], env.repoDir);
@@ -676,7 +717,11 @@ describe("sf6 sync --push automation", () => {
         if (args[1] === "list") {
           return { exitCode: 0, stdout: "[]", stderr: "" };
         }
-        return { exitCode: 0, stdout: "https://github.com/edwardkcyu/sf6-stats/pull/100\n", stderr: "" };
+        return {
+          exitCode: 0,
+          stdout: "https://github.com/edwardkcyu/sf6-stats/pull/100\n",
+          stderr: "",
+        };
       },
     });
     expect(rescueRes.git.pushed).toBe(true);
@@ -730,7 +775,10 @@ describe("sf6 sync --push automation", () => {
     await rm(join(env1.repoDir, "secret-notes.txt"), { force: true });
     await gitExec(["add", "-A", "secret-notes.txt"], env1.repoDir);
     await gitExec(["commit", "-m", "chore: remove private file"], env1.repoDir);
-    await Bun.write(join(env1.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("HIST_1")));
+    await Bun.write(
+      join(env1.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("HIST_1")),
+    );
 
     await expect(
       runSyncPipeline({
@@ -749,7 +797,10 @@ describe("sf6 sync --push automation", () => {
     // 2. Missing remote tracking ref in PR mode fails closed without branching or pushing.
     const env2 = await createTempSyncRepo();
     await mkdir(env2.inboxDir, { recursive: true });
-    await Bun.write(join(env2.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("NOREF_1")));
+    await Bun.write(
+      join(env2.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("NOREF_1")),
+    );
     await gitExec(["update-ref", "-d", "refs/remotes/origin/main"], env2.repoDir);
     await expect(
       runSyncPipeline({
@@ -771,7 +822,10 @@ describe("sf6 sync --push automation", () => {
     await mkdir(env3.inboxDir, { recursive: true });
     await gitExec(["branch", "release"], env3.repoDir);
     await gitExec(["push", "-u", "origin", "release"], env3.repoDir);
-    await Bun.write(join(env3.inboxDir, "batch1.json"), JSON.stringify(makeRawBucklerBatch("REL_1")));
+    await Bun.write(
+      join(env3.inboxDir, "batch1.json"),
+      JSON.stringify(makeRawBucklerBatch("REL_1")),
+    );
 
     const prArgs: string[][] = [];
     const relRes = await runSyncPipeline({
@@ -790,7 +844,11 @@ describe("sf6 sync --push automation", () => {
         if (args[1] === "list") {
           return { exitCode: 0, stdout: "[]", stderr: "" };
         }
-        return { exitCode: 0, stdout: "https://github.com/edwardkcyu/sf6-stats/pull/101\n", stderr: "" };
+        return {
+          exitCode: 0,
+          stdout: "https://github.com/edwardkcyu/sf6-stats/pull/101\n",
+          stderr: "",
+        };
       },
     });
     expect(relRes.git.branch).toBe("data-sync-20261207-170000");

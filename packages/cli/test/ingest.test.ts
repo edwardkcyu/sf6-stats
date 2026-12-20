@@ -2,12 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  DEFAULT_CFN_ID,
-  MATCH_RESULT,
-  RANK_CODE,
-  type PhaseDefinition,
-} from "@sf6-stats/shared";
+import { DEFAULT_CFN_ID, MATCH_RESULT, RANK_CODE, type PhaseDefinition } from "@sf6-stats/shared";
 import { runCli } from "../src";
 import { runLogCommand } from "../src/commands/log";
 import {
@@ -585,7 +580,17 @@ describe("Manual sf6 log & CLI dispatch", () => {
     expect(lpExit).toBe(0);
 
     // Interactive prompt flow
-    const answers = ["win", "guile", "777888999", "GuilePro", "classic", "1695", "1710", "2-0", "1"];
+    const answers = [
+      "win",
+      "guile",
+      "777888999",
+      "GuilePro",
+      "classic",
+      "1695",
+      "1710",
+      "2-0",
+      "1",
+    ];
     let answerIdx = 0;
     const interactiveExit = await runLogCommand(
       [

@@ -44,11 +44,7 @@ export interface RatingAnomaly {
 
 /** Reason a tail-match MR settlement candidate was rejected by the validation gate. */
 export type TailSettlementRejectionReason =
-  | "stale"
-  | "elo_mismatch"
-  | "phase_mismatch"
-  | "unmatched_regime"
-  | "before_match";
+  "stale" | "elo_mismatch" | "phase_mismatch" | "unmatched_regime" | "before_match";
 
 /** Diagnostic record emitted when evaluating a rating snapshot against a stream's tail match. */
 export interface TailSettlementDiagnostic {

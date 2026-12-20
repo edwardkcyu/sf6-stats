@@ -11,11 +11,7 @@ import {
 } from "@sf6-stats/shared";
 import { openDatabase, seedPhases } from "../src/db";
 import { reconstructDatabase } from "../src/engine";
-import {
-  getOverlaySnapshot,
-  renderOverlayHtml,
-  startIngestServer,
-} from "../src/ingest";
+import { getOverlaySnapshot, renderOverlayHtml, startIngestServer } from "../src/ingest";
 
 const TEST_PHASES: PhaseDefinition[] = [
   {
@@ -131,7 +127,9 @@ describe("OBS overlay snapshot & HTML renderer", () => {
       });
 
       // Attach private notes in DB and confirm overlay never exposes them.
-      db.query("UPDATE sessions SET focus_goal = 'SECRET_GOAL', notes = 'SECRET_SESSION_NOTE'").run();
+      db.query(
+        "UPDATE sessions SET focus_goal = 'SECRET_GOAL', notes = 'SECRET_SESSION_NOTE'",
+      ).run();
       db.query("UPDATE matches SET notes = 'SECRET_MATCH_NOTE'").run();
 
       const snapshot = getOverlaySnapshot(db, { charId: "ryu", phaseId: 14 });
@@ -211,7 +209,9 @@ describe("Bun.serve() /overlay & /overlay/data routes", () => {
       const htmlRes = await fetch(`${handle.url}/overlay?poll=2000&theme=dark`);
       expect(htmlRes.status).toBe(200);
       expect(htmlRes.headers.get("content-type")).toContain("text/html");
-      expect(htmlRes.headers.get("content-security-policy")).toContain("require-trusted-types-for 'script'");
+      expect(htmlRes.headers.get("content-security-policy")).toContain(
+        "require-trusted-types-for 'script'",
+      );
       expect(htmlRes.headers.get("x-frame-options")).toBe("DENY");
       expect(htmlRes.headers.get("x-content-type-options")).toBe("nosniff");
       const html = await htmlRes.text();

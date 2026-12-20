@@ -478,11 +478,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
   async function syncAuthBadgeState(autoStateOverride?: AutoSyncState): Promise<void> {
     const autoState = autoStateOverride ?? (await loadAutoSyncState());
     if (autoState.authRequired) {
-      await setBadge(
-        AUTH_EXPIRED_BADGE_TEXT,
-        AUTH_EXPIRED_BADGE_COLOR,
-        AUTH_EXPIRED_ACTION_TITLE,
-      );
+      await setBadge(AUTH_EXPIRED_BADGE_TEXT, AUTH_EXPIRED_BADGE_COLOR, AUTH_EXPIRED_ACTION_TITLE);
     }
   }
 
@@ -690,9 +686,7 @@ export function createExtensionController(deps: WorkerControllerDeps) {
         outcome = { ok: true };
       } else {
         const allowDownloadFallback =
-          trigger !== "alarm" &&
-          trigger !== "startup" &&
-          isLoopbackServerUrl(settings.serverUrl);
+          trigger !== "alarm" && trigger !== "startup" && isLoopbackServerUrl(settings.serverUrl);
 
         const delivery = await deliverCaptureBatch(batch, {
           mode: deliveryMode,
@@ -753,7 +747,9 @@ export function createExtensionController(deps: WorkerControllerDeps) {
           });
 
           if (batch.matches.length > 0) {
-            const countText = String(delivery.ingestResponse?.insertedCount ?? batch.matches.length);
+            const countText = String(
+              delivery.ingestResponse?.insertedCount ?? batch.matches.length,
+            );
             await setBadge(countText, "#16a34a");
           } else if (
             delivery.delivery === "download" ||

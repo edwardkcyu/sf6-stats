@@ -17,9 +17,7 @@ export function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export type BearerAuthResult =
-  | { ok: true }
-  | { ok: false; status: 401 | 503; error: string };
+export type BearerAuthResult = { ok: true } | { ok: false; status: 401 | 503; error: string };
 
 /** Verifies `Authorization: Bearer <INGEST_TOKEN>` on protected Worker endpoints. */
 export function verifyBearerAuth(request: Request, env: WorkerEnv): BearerAuthResult {

@@ -1,9 +1,5 @@
 import { getChromeApi, type ContentRequest, type ContentResponse } from "./chrome-api";
-import {
-  extractNextDataFromHtmlText,
-  isBucklerDataUrl,
-  parseBucklerProfileUrl,
-} from "./parser";
+import { extractNextDataFromHtmlText, isBucklerDataUrl, parseBucklerProfileUrl } from "./parser";
 
 async function fetchBucklerDataJson(url: string, label: string): Promise<ContentResponse> {
   if (!isBucklerDataUrl(url)) {

@@ -34,10 +34,7 @@ export interface BucklerCaptureBatch {
   pagesProcessed: number;
   earlyExitHit: boolean;
   stopReason:
-    | "early_exit_known_replay"
-    | "empty_page"
-    | "total_pages_reached"
-    | "max_pages_reached";
+    "early_exit_known_replay" | "empty_page" | "total_pages_reached" | "max_pages_reached";
   calibration: MrCalibrationReport;
   playSnapshot?: PlaySnapshotPayloadLike;
   matches: BucklerRawMatchLike[];
@@ -636,8 +633,7 @@ export async function fetchKnownReplayIds(
   serverUrl: string,
   limit: number = DEFAULT_KNOWN_REPLAYS_LIMIT,
   fetchImplOrOptions?:
-    | typeof fetch
-    | { fetchImpl?: typeof fetch; timeoutMs?: number; ingestToken?: string },
+    typeof fetch | { fetchImpl?: typeof fetch; timeoutMs?: number; ingestToken?: string },
   timeoutMsArg: number = 2500,
 ): Promise<Set<string>> {
   let apiBase: string;

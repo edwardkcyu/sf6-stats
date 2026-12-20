@@ -4,7 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "cache": {
-    "enabled": true
+    "enabled": true,
   },
   "observability": {
     "enabled": true,
@@ -12,32 +12,32 @@
       "enabled": true,
       "head_sampling_rate": 1,
       "invocation_logs": true,
-      "persist": true
+      "persist": true,
     },
     "traces": {
       "enabled": true,
       "head_sampling_rate": 0.1,
-      "persist": true
-    }
+      "persist": true,
+    },
   },
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*"],
   },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "sf6-stats",
       "database_id": "94082239-bcf1-45bb-bb5a-431bdd154eb3",
-      "migrations_dir": "migrations"
-    }
+      "migrations_dir": "migrations",
+    },
   ],
   "vars": {
     "TRACKED_CFN_ID": "1155748759",
-    "PRIMARY_CHAR_ID": "ryu"
-  }
+    "PRIMARY_CHAR_ID": "ryu",
+  },
   // Secrets (never commit):
   //   bunx wrangler secret put INGEST_TOKEN
   // Optional comma-separated Chrome extension IDs to restrict CORS:

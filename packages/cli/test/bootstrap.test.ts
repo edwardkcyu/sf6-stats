@@ -185,7 +185,10 @@ describe("PR #1 workspace bootstrap", () => {
       new URL(".agents/skills/pr-review/scripts/post-pr-review.sh", WORKTREE_ROOT),
     ).text();
     const fetchScript = await Bun.file(
-      new URL(".agents/skills/coderabbit-triage/scripts/fetch-coderabbit-reviews.sh", WORKTREE_ROOT),
+      new URL(
+        ".agents/skills/coderabbit-triage/scripts/fetch-coderabbit-reviews.sh",
+        WORKTREE_ROOT,
+      ),
     ).text();
     const specStatusScript = await Bun.file(
       new URL(".agents/skills/spec-status/scripts/check-spec-status.sh", WORKTREE_ROOT),

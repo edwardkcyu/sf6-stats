@@ -12,9 +12,7 @@ import {
 } from "./constants";
 
 /** Validates an individual round-finish token such as `"W:SA3"` or `"L:KO"`. */
-export const RoundFinishSchema = z
-  .string()
-  .regex(ROUND_FINISH_REGEX, "Invalid round finish token");
+export const RoundFinishSchema = z.string().regex(ROUND_FINISH_REGEX, "Invalid round finish token");
 
 /**
  * Strict schema for canonical match rows persisted in public `data/archive/phase_XX.jsonl`.

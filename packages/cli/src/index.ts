@@ -94,9 +94,7 @@ export async function runCli(args: readonly string[]): Promise<number> {
 
   if (cmd === "--version" || cmd === "-v") {
     const player = await loadPlayerConfig();
-    console.log(
-      `sf6-stats v${SF6_STATS_VERSION} (CFN ${player.cfnId}, main: ${player.mainChar})`,
-    );
+    console.log(`sf6-stats v${SF6_STATS_VERSION} (CFN ${player.cfnId}, main: ${player.mainChar})`);
     return 0;
   }
 

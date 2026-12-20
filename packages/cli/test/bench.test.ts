@@ -16,11 +16,7 @@ import {
   runBenchmark,
   type QueryBenchmarkResult,
 } from "../src/bench/seed100k";
-import {
-  computeSessionId,
-  publishStagedDatabase,
-  rebuildDatabase,
-} from "../src/commands/rebuild";
+import { computeSessionId, publishStagedDatabase, rebuildDatabase } from "../src/commands/rebuild";
 import { appendMatchesToArchive, getPhaseArchivePath, openDatabase } from "../src/db";
 
 const WORKTREE_CWD = Bun.fileURLToPath(new URL("../../..", import.meta.url));
@@ -281,8 +277,9 @@ describe("PR #4 sf6 rebuild command", () => {
       try {
         return {
           staleCount:
-            db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM players WHERE cfn_id = 999").get()
-              ?.c ?? -1,
+            db
+              .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM players WHERE cfn_id = 999")
+              .get()?.c ?? -1,
           players: db.query("SELECT * FROM players ORDER BY cfn_id ASC").all(),
           sessions: db.query("SELECT * FROM sessions ORDER BY started_at ASC").all(),
           sets: db.query("SELECT * FROM sets ORDER BY played_at ASC").all(),
@@ -345,7 +342,9 @@ describe("PR #4 sf6 rebuild command", () => {
             game_in_set: number;
           },
           []
-        >("SELECT my_mr_before, my_mr_after, mr_delta, game_in_set FROM matches WHERE replay_id = 'M2_S1_G2'")
+        >(
+          "SELECT my_mr_before, my_mr_after, mr_delta, game_in_set FROM matches WHERE replay_id = 'M2_S1_G2'",
+        )
         .get();
       expect(m2).toEqual({
         my_mr_before: 1616,
@@ -394,9 +393,10 @@ describe("PR #4 sf6 rebuild command", () => {
 
       // Verify phase watermarks
       const p13 = db
-        .query<{ starting_mr: number | null; peak_mr: number | null; ending_mr: number | null }, []>(
-          "SELECT starting_mr, peak_mr, ending_mr FROM phases WHERE phase_id = 13",
-        )
+        .query<
+          { starting_mr: number | null; peak_mr: number | null; ending_mr: number | null },
+          []
+        >("SELECT starting_mr, peak_mr, ending_mr FROM phases WHERE phase_id = 13")
         .get();
       expect(p13).toEqual({ starting_mr: 1608, peak_mr: 1690, ending_mr: 1690 });
     } finally {
@@ -508,7 +508,10 @@ describe("PR #4 sf6 rebuild command", () => {
         v: 1,
         players: {},
         sessions: {
-          [origId]: { focus_goal: "Drive Rush check", notes: "Keep session note across opener shift" },
+          [origId]: {
+            focus_goal: "Drive Rush check",
+            notes: "Keep session note across opener shift",
+          },
         },
         matches: {},
       }),
@@ -540,9 +543,10 @@ describe("PR #4 sf6 rebuild command", () => {
     const db = openDatabase({ path: dbPath, applySchema: false });
     try {
       const mergedRow = db
-        .query<{ focus_goal: string | null; notes: string | null; matches_played: number }, [string]>(
-          "SELECT focus_goal, notes, matches_played FROM sessions WHERE session_id = ?1",
-        )
+        .query<
+          { focus_goal: string | null; notes: string | null; matches_played: number },
+          [string]
+        >("SELECT focus_goal, notes, matches_played FROM sessions WHERE session_id = ?1")
         .get(mergedId);
       expect(mergedRow).toEqual({
         focus_goal: "Drive Rush check",
@@ -754,24 +758,27 @@ describe("PR #4 sf6 rebuild command", () => {
     try {
       // Phase 13 watermark reflects tracked Ryu only (1600 start, 1624 peak, 1620 end), ignoring Ken 1850 & alt CFN 1950
       const p13 = db
-        .query<{ starting_mr: number | null; peak_mr: number | null; ending_mr: number | null }, []>(
-          "SELECT starting_mr, peak_mr, ending_mr FROM phases WHERE phase_id = 13",
-        )
+        .query<
+          { starting_mr: number | null; peak_mr: number | null; ending_mr: number | null },
+          []
+        >("SELECT starting_mr, peak_mr, ending_mr FROM phases WHERE phase_id = 13")
         .get();
       expect(p13).toEqual({ starting_mr: 1600, peak_mr: 1624, ending_mr: 1620 });
 
       // Ken still gets per-match MR reconstruction (+50 on DOM_KEN_1, null tail on DOM_KEN_2)
       const ken1 = db
-        .query<{ my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null }, []>(
-          "SELECT my_mr_before, my_mr_after, mr_delta FROM matches WHERE replay_id = 'DOM_KEN_1'",
-        )
+        .query<
+          { my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null },
+          []
+        >("SELECT my_mr_before, my_mr_after, mr_delta FROM matches WHERE replay_id = 'DOM_KEN_1'")
         .get();
       expect(ken1).toEqual({ my_mr_before: 1800, my_mr_after: 1850, mr_delta: 50 });
 
       const ken2 = db
-        .query<{ my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null }, []>(
-          "SELECT my_mr_before, my_mr_after, mr_delta FROM matches WHERE replay_id = 'DOM_KEN_2'",
-        )
+        .query<
+          { my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null },
+          []
+        >("SELECT my_mr_before, my_mr_after, mr_delta FROM matches WHERE replay_id = 'DOM_KEN_2'")
         .get();
       expect(ken2).toEqual({ my_mr_before: 1850, my_mr_after: null, mr_delta: null });
 

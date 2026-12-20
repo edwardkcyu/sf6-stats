@@ -85,9 +85,9 @@ describe("SF6 Elo helpers", () => {
     expect(() => estimatedMrDelta(1500, 1500, MATCH_RESULT.WIN, 0)).toThrow(RangeError);
     expect(() => estimatedMrDelta(1500, 1500, MATCH_RESULT.WIN, -16)).toThrow(RangeError);
     expect(() => estimatedMrDelta(Number.NaN, 1500, MATCH_RESULT.WIN)).toThrow(RangeError);
-    expect(() => isAnomalousMrDelta(Number.POSITIVE_INFINITY, 1500, 1500, MATCH_RESULT.WIN)).toThrow(
-      RangeError,
-    );
+    expect(() =>
+      isAnomalousMrDelta(Number.POSITIVE_INFINITY, 1500, 1500, MATCH_RESULT.WIN),
+    ).toThrow(RangeError);
     expect(() => isAnomalousMrDelta(8, 1500, 1500, MATCH_RESULT.WIN, -1)).toThrow(RangeError);
   });
 });

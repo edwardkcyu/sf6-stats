@@ -654,7 +654,9 @@ function formatMatchupSummaryLine(label: string, m: SessionMatchupStat | null): 
   }
   const charLabel = `${formatCharDisplayName(m.oppCharId)} (${formatControlBadge(m.oppControlType)})`;
   const edgeStr =
-    m.eloEdgePct !== null ? ` | Elo ${m.eloEdgePct >= 0 ? "+" : ""}${m.eloEdgePct.toFixed(1)}%` : "";
+    m.eloEdgePct !== null
+      ? ` | Elo ${m.eloEdgePct >= 0 ? "+" : ""}${m.eloEdgePct.toFixed(1)}%`
+      : "";
   return `  ${label.padEnd(6)} ${charLabel.padEnd(18)} ${m.wins}-${m.losses}${m.draws > 0 ? `-${m.draws}` : ""} (${formatPctLabel(m.winRatePct)}) | ${formatSignedDelta(m.netMr, "MR")}${edgeStr}`;
 }
 

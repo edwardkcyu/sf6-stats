@@ -435,7 +435,14 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
 
         expect(result.summary.recentMatches.length).toBe(1);
         const recentKeys = Object.keys(result.summary.recentMatches[0]!);
-        for (const forbiddenKey of ["notes", "tags", "isRival", "is_rival", "focusGoal", "focus_goal"]) {
+        for (const forbiddenKey of [
+          "notes",
+          "tags",
+          "isRival",
+          "is_rival",
+          "focusGoal",
+          "focus_goal",
+        ]) {
           expect(recentKeys).not.toContain(forbiddenKey);
         }
       } finally {
@@ -471,7 +478,14 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
       const mrArchive = join(dir, "mr-archive");
       const mrDbPath = join(dir, "mr.db");
       await appendMatchesToArchive(
-        [makeArchiveMatch({ replay_id: "ONLY_MR_1", rating_type: "MR", my_lp_reported: null, opp_lp: null })],
+        [
+          makeArchiveMatch({
+            replay_id: "ONLY_MR_1",
+            rating_type: "MR",
+            my_lp_reported: null,
+            opp_lp: null,
+          }),
+        ],
         { archiveDir: mrArchive },
       );
       await rebuildDatabase({ dbPath: mrDbPath, archiveDir: mrArchive });
@@ -852,9 +866,7 @@ describe("sf6 export — Parquet & summary.json exporter", () => {
             rounds_won: result === MATCH_RESULT.WIN ? 2 : 1,
             rounds_lost: result === MATCH_RESULT.WIN ? 1 : 2,
             round_finishes:
-              result === MATCH_RESULT.WIN
-                ? ["W:KO", "L:OD", "W:SA3"]
-                : ["W:KO", "L:OD", "L:KO"],
+              result === MATCH_RESULT.WIN ? ["W:KO", "L:OD", "W:SA3"] : ["W:KO", "L:OD", "L:KO"],
             my_mr_reported: 1600 + i * 2,
             opp_cfn_id: isRivalMatch ? rivalCfnId : 5_000_000_000 + i,
             opp_name: isRivalMatch ? "RivalNewAlias" : `Opp_${i}`,

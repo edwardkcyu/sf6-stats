@@ -68,10 +68,7 @@ describe("Worker API client URL builders", () => {
     const localFrom = localDayEpochBounds("2026-12-01").fromTs;
     const localTo = localDayEpochBounds("2026-12-10").toTs;
     expect(
-      buildTrajectoryUrl(
-        { ...BASE_FILTERS, dateFrom: "2026-12-01", dateTo: "2026-12-10" },
-        "",
-      ),
+      buildTrajectoryUrl({ ...BASE_FILTERS, dateFrom: "2026-12-01", dateTo: "2026-12-10" }, ""),
     ).toBe(`/api/trajectory?char=ryu&fromTs=${localFrom}&toTs=${localTo}`);
   });
 
@@ -144,7 +141,9 @@ describe("Worker API client URL builders", () => {
     expect(outsideUrl).toContain("fromTs=0&toTs=0");
 
     // Malformed dates are safely ignored without throwing
-    expect(resolveEpochDateBounds("2026-02-29", "not-a-date", "2026-99-99", "Pacific/Auckland")).toEqual({
+    expect(
+      resolveEpochDateBounds("2026-02-29", "not-a-date", "2026-99-99", "Pacific/Auckland"),
+    ).toEqual({
       fromTs: null,
       toTs: null,
       isEmptyIntersection: false,

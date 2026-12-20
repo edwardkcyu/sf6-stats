@@ -126,7 +126,10 @@ function formatMrDeltaCell(row: GameHistoryRow) {
 
   if (row.myMrAfter === null || row.mrDelta === null) {
     return (
-      <span className="tone-muted" title={tooltip ?? "Awaiting next match or Buckler /play capture"}>
+      <span
+        className="tone-muted"
+        title={tooltip ?? "Awaiting next match or Buckler /play capture"}
+      >
         pending
       </span>
     );
@@ -317,11 +320,7 @@ export function GameHistory({
       if (pinnedDayRow.netMr !== null) {
         pinnedDayNetText = `${formatSigned(pinnedDayRow.netMr)} MR`;
         pinnedDayNetTone =
-          pinnedDayRow.netMr > 0
-            ? "tone-win"
-            : pinnedDayRow.netMr < 0
-              ? "tone-loss"
-              : "tone-muted";
+          pinnedDayRow.netMr > 0 ? "tone-win" : pinnedDayRow.netMr < 0 ? "tone-loss" : "tone-muted";
       } else {
         pinnedDayNetText = "Pending";
       }
@@ -329,11 +328,7 @@ export function GameHistory({
       if (pinnedDayRow.netLp !== null) {
         pinnedDayNetText = `${formatSigned(pinnedDayRow.netLp)} LP`;
         pinnedDayNetTone =
-          pinnedDayRow.netLp > 0
-            ? "tone-win"
-            : pinnedDayRow.netLp < 0
-              ? "tone-loss"
-              : "tone-muted";
+          pinnedDayRow.netLp > 0 ? "tone-win" : pinnedDayRow.netLp < 0 ? "tone-loss" : "tone-muted";
       } else {
         pinnedDayNetText = "Pending";
       }
@@ -478,8 +473,8 @@ export function GameHistory({
                       {summary.totalMatches === 1 ? "" : "es"}
                     </strong>{" "}
                     ({summary.wins}W–{summary.losses}L
-                    {summary.draws > 0 ? `–${summary.draws}D` : ""} ·{" "}
-                    {formatSigned(summary.netMr)} MR)
+                    {summary.draws > 0 ? `–${summary.draws}D` : ""} · {formatSigned(summary.netMr)}{" "}
+                    MR)
                   </span>
                 )}
               </div>
@@ -522,7 +517,8 @@ export function GameHistory({
                     {pinnedRival.lifeWins}W–{pinnedRival.lifeLosses}L
                     {pinnedRival.lifeDraws > 0 ? `–${pinnedRival.lifeDraws}D` : ""}
                   </strong>{" "}
-                  ({formatPct(
+                  (
+                  {formatPct(
                     pinnedRival.lifeGames > 0
                       ? (pinnedRival.lifeWins / pinnedRival.lifeGames) * 100
                       : null,
@@ -615,10 +611,7 @@ export function GameHistory({
                 <tr>
                   {COLUMNS.map((col) => {
                     const isSorted = col.sortKey !== undefined && options.sortKey === col.sortKey;
-                    const thClasses = [
-                      col.align === "right" ? "num-col" : "",
-                      col.className ?? "",
-                    ]
+                    const thClasses = [col.align === "right" ? "num-col" : "", col.className ?? ""]
                       .filter(Boolean)
                       .join(" ");
 
@@ -670,9 +663,7 @@ export function GameHistory({
                         <span>
                           {row.roundsWon}–{row.roundsLost}
                         </span>
-                        {row.mySide !== null && (
-                          <span className="sub-stat"> · {row.mySide}P</span>
-                        )}
+                        {row.mySide !== null && <span className="sub-stat"> · {row.mySide}P</span>}
                       </td>
                       <th scope="row" className="opp-cell">
                         <div className="rival-cell-top">
@@ -712,7 +703,8 @@ export function GameHistory({
                               <span>Buckler</span>
                               <span className="sr-only">
                                 {" "}
-                                Profile {formatBucklerProfileSrContext(oppDisplayName, row.oppCfnId)}
+                                Profile{" "}
+                                {formatBucklerProfileSrContext(oppDisplayName, row.oppCfnId)}
                               </span>
                               <ExternalLinkIcon />
                             </a>
@@ -757,8 +749,8 @@ export function GameHistory({
           <div className="pagination-bar">
             <div className="pagination-info tabular-nums">
               Showing {pagination.startIndex.toLocaleString()}–
-              {pagination.endIndex.toLocaleString()} of {totalMatches.toLocaleString()} matches · Page{" "}
-              {pagination.currentPage} of {pagination.totalPages}
+              {pagination.endIndex.toLocaleString()} of {totalMatches.toLocaleString()} matches ·
+              Page {pagination.currentPage} of {pagination.totalPages}
             </div>
 
             <div className="pagination-controls">

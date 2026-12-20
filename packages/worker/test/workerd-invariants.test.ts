@@ -57,18 +57,14 @@ describe("Cloudflare workerd runtime invariants", () => {
       'import { resolvePhaseForTimestamp } from "@sf6-stats/shared/phases";',
       'import { handleIngest } from "./ingest";',
       'const digest = await crypto.subtle.digest("SHA-256", new Uint8Array());',
-      'const doc = \'example from "node:fs"\';',
+      "const doc = 'example from \"node:fs\"';",
     ].join("\n");
 
     expect(findDisallowedWorkerdImports(sample)).toEqual([]);
   });
 
   test("findDisallowedWorkerdImports detects multiline static imports", () => {
-    const sample = [
-      "import {",
-      "  readFileSync,",
-      '} from "node:fs";',
-    ].join("\n");
+    const sample = ["import {", "  readFileSync,", '} from "node:fs";'].join("\n");
 
     expect(findDisallowedWorkerdImports(sample)).toEqual(["node:fs"]);
   });

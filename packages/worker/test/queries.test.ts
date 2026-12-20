@@ -327,43 +327,69 @@ describe("D1 read optimization (0002_read_stats, query plans, triggers, single-p
       db.db.query("UPDATE matches SET mr_delta = 9 WHERE replay_id = 'TRG_1'").run();
 
       expect(
-        db.db.query<{ games: number }, []>("SELECT games FROM match_char_stats WHERE my_char_id = 'ryu'").get()?.games,
+        db.db
+          .query<{ games: number }, []>(
+            "SELECT games FROM match_char_stats WHERE my_char_id = 'ryu'",
+          )
+          .get()?.games,
       ).toBe(2);
       expect(
-        db.db.query<{ games: number }, []>("SELECT games FROM match_phase_stats WHERE phase_id = 14").get()?.games,
+        db.db
+          .query<{ games: number }, []>("SELECT games FROM match_phase_stats WHERE phase_id = 14")
+          .get()?.games,
       ).toBe(2);
 
       // Update my_char_id only: ryu -> ken
       db.db.query("UPDATE matches SET my_char_id = 'ken' WHERE replay_id = 'TRG_1'").run();
       expect(
-        db.db.query<{ my_char_id: string; games: number }, []>("SELECT my_char_id, games FROM match_char_stats ORDER BY my_char_id").all(),
+        db.db
+          .query<{ my_char_id: string; games: number }, []>(
+            "SELECT my_char_id, games FROM match_char_stats ORDER BY my_char_id",
+          )
+          .all(),
       ).toEqual([
         { my_char_id: "ken", games: 1 },
         { my_char_id: "ryu", games: 1 },
       ]);
       expect(
-        db.db.query<{ games: number }, []>("SELECT games FROM match_phase_stats WHERE phase_id = 14").get()?.games,
+        db.db
+          .query<{ games: number }, []>("SELECT games FROM match_phase_stats WHERE phase_id = 14")
+          .get()?.games,
       ).toBe(2);
 
       // Update phase_id only: 14 -> 13
       db.db.query("UPDATE matches SET phase_id = 13 WHERE replay_id = 'TRG_1'").run();
       expect(
-        db.db.query<{ phase_id: number; games: number }, []>("SELECT phase_id, games FROM match_phase_stats ORDER BY phase_id").all(),
+        db.db
+          .query<{ phase_id: number; games: number }, []>(
+            "SELECT phase_id, games FROM match_phase_stats ORDER BY phase_id",
+          )
+          .all(),
       ).toEqual([
         { phase_id: 13, games: 1 },
         { phase_id: 14, games: 1 },
       ]);
 
       // Update both my_char_id and phase_id: (ken, 13) -> (luke, 12), pruning empty ken & 13
-      db.db.query("UPDATE matches SET my_char_id = 'luke', phase_id = 12 WHERE replay_id = 'TRG_1'").run();
+      db.db
+        .query("UPDATE matches SET my_char_id = 'luke', phase_id = 12 WHERE replay_id = 'TRG_1'")
+        .run();
       expect(
-        db.db.query<{ my_char_id: string; games: number }, []>("SELECT my_char_id, games FROM match_char_stats ORDER BY my_char_id").all(),
+        db.db
+          .query<{ my_char_id: string; games: number }, []>(
+            "SELECT my_char_id, games FROM match_char_stats ORDER BY my_char_id",
+          )
+          .all(),
       ).toEqual([
         { my_char_id: "luke", games: 1 },
         { my_char_id: "ryu", games: 1 },
       ]);
       expect(
-        db.db.query<{ phase_id: number; games: number }, []>("SELECT phase_id, games FROM match_phase_stats ORDER BY phase_id").all(),
+        db.db
+          .query<{ phase_id: number; games: number }, []>(
+            "SELECT phase_id, games FROM match_phase_stats ORDER BY phase_id",
+          )
+          .all(),
       ).toEqual([
         { phase_id: 12, games: 1 },
         { phase_id: 14, games: 1 },
@@ -382,23 +408,38 @@ describe("D1 read optimization (0002_read_stats, query plans, triggers, single-p
   test("EXPLAIN QUERY PLAN uses covering indexes and counter tables without full matches/snapshots scans", () => {
     const db = createMigratedTestDb();
     try {
-      const minPlayedPlan = explainQueryPlan(db, "SELECT MIN(played_at) AS min_played_at FROM matches");
+      const minPlayedPlan = explainQueryPlan(
+        db,
+        "SELECT MIN(played_at) AS min_played_at FROM matches",
+      );
       expect(minPlayedPlan.join(" ")).toContain("idx_matches_time");
       expect(minPlayedPlan.join(" ")).not.toContain("SCAN matches");
 
-      const maxPlayedPlan = explainQueryPlan(db, "SELECT MAX(played_at) AS max_played_at FROM matches");
+      const maxPlayedPlan = explainQueryPlan(
+        db,
+        "SELECT MAX(played_at) AS max_played_at FROM matches",
+      );
       expect(maxPlayedPlan.join(" ")).toContain("idx_matches_time");
       expect(maxPlayedPlan.join(" ")).not.toContain("SCAN matches");
 
-      const maxIngestedPlan = explainQueryPlan(db, "SELECT MAX(ingested_at) AS max_ingested_at FROM matches");
+      const maxIngestedPlan = explainQueryPlan(
+        db,
+        "SELECT MAX(ingested_at) AS max_ingested_at FROM matches",
+      );
       expect(maxIngestedPlan.join(" ")).toContain("idx_matches_ingested_at");
       expect(maxIngestedPlan.join(" ")).not.toContain("SCAN matches");
 
-      const maxCapturedPlan = explainQueryPlan(db, "SELECT MAX(captured_at) AS max_captured_at FROM rating_snapshots");
+      const maxCapturedPlan = explainQueryPlan(
+        db,
+        "SELECT MAX(captured_at) AS max_captured_at FROM rating_snapshots",
+      );
       expect(maxCapturedPlan.join(" ")).toContain("idx_rating_snapshots_captured_at");
       expect(maxCapturedPlan.join(" ")).not.toContain("SCAN rating_snapshots");
 
-      const healthCountPlan = explainQueryPlan(db, "SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats");
+      const healthCountPlan = explainQueryPlan(
+        db,
+        "SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats",
+      );
       expect(healthCountPlan.join(" ")).toContain("match_char_stats");
       expect(healthCountPlan.join(" ")).not.toContain("matches");
 

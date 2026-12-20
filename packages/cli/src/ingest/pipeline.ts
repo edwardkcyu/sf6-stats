@@ -104,8 +104,7 @@ function getDatabaseCounts(db: Database): {
     db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches").get()?.c ?? 0;
   const sessionsCount =
     db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM sessions").get()?.c ?? 0;
-  const setsCount =
-    db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM sets").get()?.c ?? 0;
+  const setsCount = db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM sets").get()?.c ?? 0;
   return { totalMatches, sessionsCount, setsCount };
 }
 
@@ -114,10 +113,7 @@ function getLatestMatchAtByStream(
   pendingMatches: readonly ArchiveMatch[] = [],
 ): Map<string, number> {
   const rows = db
-    .query<
-      { my_cfn_id: number; phase_id: number; my_char_id: string; max_played_at: number },
-      []
-    >(
+    .query<{ my_cfn_id: number; phase_id: number; my_char_id: string; max_played_at: number }, []>(
       `SELECT my_cfn_id, phase_id, my_char_id, MAX(played_at) AS max_played_at
        FROM matches
        GROUP BY my_cfn_id, phase_id, my_char_id`,
@@ -240,7 +236,8 @@ export async function ingestArchiveMatches(
     let existingDbIds = getKnownReplayIds(db);
 
     let existingArchiveIds = options.knownArchiveIds;
-    const archiveFiles = existingArchiveIds === undefined ? await listArchiveFiles(archiveDir) : null;
+    const archiveFiles =
+      existingArchiveIds === undefined ? await listArchiveFiles(archiveDir) : null;
     if (existingArchiveIds === undefined) {
       existingArchiveIds = new Set<string>();
       for (const filePath of archiveFiles!) {
@@ -608,9 +605,7 @@ export async function ingestInbox(options: IngestInboxOptions = {}): Promise<Ing
   const jsonFiles = entries
     .filter(
       (entry) =>
-        entry.isFile() &&
-        !entry.name.startsWith(".") &&
-        entry.name.toLowerCase().endsWith(".json"),
+        entry.isFile() && !entry.name.startsWith(".") && entry.name.toLowerCase().endsWith(".json"),
     )
     .map((entry) => join(inboxDir, entry.name))
     .sort((a, b) => a.localeCompare(b));
@@ -827,7 +822,11 @@ export function watchInbox(options: WatchInboxOptions = {}): InboxWatcherHandle 
           try {
             const initial = await ingestInbox(options);
             for (const outcome of initial.outcomes) {
-              if (outcome.ok && options.moveProcessed !== true && outcome.fileSignature !== undefined) {
+              if (
+                outcome.ok &&
+                options.moveProcessed !== true &&
+                outcome.fileSignature !== undefined
+              ) {
                 processedSignatures.set(basename(outcome.filePath), outcome.fileSignature);
               }
               options.onIngest?.(outcome);
