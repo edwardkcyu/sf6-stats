@@ -336,7 +336,11 @@ function extractValidReplayList(value: unknown): BucklerRawMatchLike[] | null {
   const matches: BucklerRawMatchLike[] = [];
   for (const item of value) {
     const record = asRecord(item);
-    if (record !== null && typeof record.replay_id === "string" && record.replay_id.trim().length > 0) {
+    if (
+      record !== null &&
+      typeof record.replay_id === "string" &&
+      record.replay_id.trim().length > 0
+    ) {
       matches.push(record as BucklerRawMatchLike);
     }
   }
@@ -348,7 +352,8 @@ function extractProfileCurrentMr(pageProps: Record<string, unknown>): number | n
     pageProps.master_rating,
     pageProps.current_mr,
     asRecord(pageProps.fighter_banner_info)?.master_rating,
-    asRecord(asRecord(pageProps.fighter_banner_info)?.favorite_character_league_info)?.master_rating,
+    asRecord(asRecord(pageProps.fighter_banner_info)?.favorite_character_league_info)
+      ?.master_rating,
     asRecord(pageProps.profile)?.master_rating,
     asRecord(pageProps.player)?.master_rating,
   ];
@@ -376,7 +381,8 @@ export function extractNextDataContext(raw: unknown): BucklerNextDataContext {
     throw new Error("Buckler __NEXT_DATA__ is missing buildId");
   }
 
-  const locale = typeof root.locale === "string" && root.locale.trim().length > 0 ? root.locale.trim() : null;
+  const locale =
+    typeof root.locale === "string" && root.locale.trim().length > 0 ? root.locale.trim() : null;
   const query = asRecord(root.query);
   const props = asRecord(root.props);
   const pageProps = asRecord(props?.pageProps);
@@ -448,8 +454,7 @@ export function parseBattlelogPagePayload(payload: unknown): ParsedBattlelogPage
     throw new Error("Buckler battlelog response must be a JSON object");
   }
 
-  const pageProps =
-    asRecord(root.pageProps) ?? asRecord(asRecord(root.props)?.pageProps);
+  const pageProps = asRecord(root.pageProps) ?? asRecord(asRecord(root.props)?.pageProps);
   if (pageProps === null) {
     throw new Error("Buckler battlelog response is missing pageProps (session may have expired)");
   }
@@ -592,9 +597,7 @@ export function parsePlayPagePayload(
   }
 
   const rawSid = pageProps.sid;
-  const parsedSid = readOptionalPositiveInt(
-    typeof rawSid === "string" ? Number(rawSid) : rawSid,
-  );
+  const parsedSid = readOptionalPositiveInt(typeof rawSid === "string" ? Number(rawSid) : rawSid);
   const cfnId = options.cfnId ?? parsedSid ?? undefined;
 
   const rawSeasonId = play.current_season_id;
@@ -618,7 +621,10 @@ export function parsePlayPagePayload(
 
 /** Formats a deterministic UTC filename for fallback `data/inbox/` batch downloads. */
 export function formatBatchFilename(now: Date = new Date()): string {
-  const iso = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+  const iso = now
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}Z$/, "Z");
   return `buckler_batch_${iso}.json`;
 }
 
@@ -693,7 +699,15 @@ export function inspectMrCalibration(
       uploadedAt: typeof raw.uploaded_at === "number" ? raw.uploaded_at : 0,
       info: resolveTrackedPlayerFromRaw(raw, trackedCfnId),
     }))
-    .filter((item): item is { replayId: string; uploadedAt: number; info: NonNullable<ReturnType<typeof resolveTrackedPlayerFromRaw>> } => item.info !== null)
+    .filter(
+      (
+        item,
+      ): item is {
+        replayId: string;
+        uploadedAt: number;
+        info: NonNullable<ReturnType<typeof resolveTrackedPlayerFromRaw>>;
+      } => item.info !== null,
+    )
     .sort((a, b) => a.uploadedAt - b.uploadedAt);
 
   if (chrono.length === 0) {
@@ -735,7 +749,9 @@ export function inspectMrCalibration(
 
     // Under post-match snapshots, `curr.myMr - prev.myMr` reflects `curr`'s outcome.
     const expectedPost =
-      curr.info.oppMr > 0 ? estimatedMrDelta(prev.info.myMr, curr.info.oppMr, curr.info.result) : null;
+      curr.info.oppMr > 0
+        ? estimatedMrDelta(prev.info.myMr, curr.info.oppMr, curr.info.result)
+        : null;
     const postDirectionOk =
       (curr.info.result === 1 && diff >= 0) ||
       (curr.info.result === 0 && diff <= 0) ||
@@ -747,7 +763,9 @@ export function inspectMrCalibration(
 
     // Under pre-match snapshots, `curr.myMr - prev.myMr` reflects `prev`'s outcome.
     const expectedPre =
-      prev.info.oppMr > 0 ? estimatedMrDelta(prev.info.myMr, prev.info.oppMr, prev.info.result) : null;
+      prev.info.oppMr > 0
+        ? estimatedMrDelta(prev.info.myMr, prev.info.oppMr, prev.info.result)
+        : null;
     const preDirectionOk =
       (prev.info.result === 1 && diff >= 0) ||
       (prev.info.result === 0 && diff <= 0) ||
@@ -760,7 +778,9 @@ export function inspectMrCalibration(
 
   const notes: string[] = [];
   if (headerMatchesNewest === true) {
-    notes.push(`Newest match MR (${newest.info.myMr}) matches profile header MR (${profileCurrentMr}).`);
+    notes.push(
+      `Newest match MR (${newest.info.myMr}) matches profile header MR (${profileCurrentMr}).`,
+    );
   } else if (headerMatchesNewest === false) {
     notes.push(
       `Newest match MR (${newest.info.myMr}) differs from profile header MR (${profileCurrentMr}); verify if newer matches have not rolled in or snapshot is pre-match.`,
@@ -772,7 +792,10 @@ export function inspectMrCalibration(
     notes.push(
       `Transitions checked=${transitionsChecked}: post-match=${postMatchConsistent}, pre-match=${preMatchConsistent}.`,
     );
-    if (postMatchConsistent > preMatchConsistent && (headerMatchesNewest !== false || postMatchConsistent >= 2)) {
+    if (
+      postMatchConsistent > preMatchConsistent &&
+      (headerMatchesNewest !== false || postMatchConsistent >= 2)
+    ) {
       inferredTiming = "post-match";
     } else if (preMatchConsistent > postMatchConsistent) {
       inferredTiming = "pre-match";

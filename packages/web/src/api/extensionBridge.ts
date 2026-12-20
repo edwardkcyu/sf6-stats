@@ -36,9 +36,7 @@ export interface ExternalStatusSnapshot {
 }
 
 export type ExternalBackgroundRequest =
-  | { type: "PING" }
-  | { type: "GET_STATUS" }
-  | { type: "START_SYNC" };
+  { type: "PING" } | { type: "GET_STATUS" } | { type: "START_SYNC" };
 
 export interface ExternalBackgroundResponse {
   ok: boolean;
@@ -165,8 +163,7 @@ export function sendExternalMessage(
     });
   }
 
-  const timeoutMs =
-    options.timeoutMs ?? (message.type === "START_SYNC" ? 120_000 : 3_000);
+  const timeoutMs = options.timeoutMs ?? (message.type === "START_SYNC" ? 120_000 : 3_000);
 
   return new Promise((resolve) => {
     let settled = false;

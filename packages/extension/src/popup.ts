@@ -43,11 +43,11 @@ const inputDelay = requireEl<HTMLInputElement>("input-delay");
 let currentSettings: ExtensionSettings | null = null;
 
 async function sendBackground(request: BackgroundRequest): Promise<BackgroundResponse> {
-  const response = (await chromeApi.runtime.sendMessage(request)) as BackgroundResponse | undefined;
+  const response = await chromeApi.runtime.sendMessage(request);
   if (!response) {
     return { ok: false, error: "Background service worker did not respond." };
   }
-  return response;
+  return response as BackgroundResponse;
 }
 
 function populateSettingsForm(status: ExtensionStatusSnapshot): void {

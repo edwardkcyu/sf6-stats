@@ -107,10 +107,7 @@ function createMulberry32(seed: number): () => number {
  * Deterministically generates `matchCount` realistic SF6 Ryu Ranked matches across
  * Phases 5..14 with session bursts, FT2 sets, recurring rivals, and phase-isolated MR resets.
  */
-export function generateSyntheticMatches(
-  matchCount: number,
-  seed = 20261202,
-): ArchiveMatch[] {
+export function generateSyntheticMatches(matchCount: number, seed = 20261202): ArchiveMatch[] {
   if (!Number.isInteger(matchCount) || matchCount < 0) {
     throw new RangeError(`matchCount must be a non-negative integer, received ${matchCount}`);
   }
@@ -149,9 +146,7 @@ export function generateSyntheticMatches(
     while (phaseProduced < targetForPhase) {
       // Pick opponent: ~12% recurring regional rival (30 rivals), ~88% broad Master pool (~25k opponents)
       const isRival = rng() < 0.12;
-      const oppBucket = isRival
-        ? 1 + Math.floor(rng() * 30)
-        : 31 + Math.floor(rng() * 25_000);
+      const oppBucket = isRival ? 1 + Math.floor(rng() * 30) : 31 + Math.floor(rng() * 25_000);
       const oppCfnId = 2_000_000_000 + oppBucket;
       const oppName = isRival ? `Rival_${oppBucket}` : `Fighter_${oppBucket}`;
       const oppCharId = CHARACTER_SLUGS[Math.floor(rng() * CHARACTER_SLUGS.length)] ?? "ken";
@@ -205,7 +200,10 @@ export function generateSyntheticMatches(
         }
 
         const finishList = won
-          ? (WIN_FINISH_PATTERNS[Math.floor(rng() * WIN_FINISH_PATTERNS.length)] ?? ["W:KO", "W:KO"])
+          ? (WIN_FINISH_PATTERNS[Math.floor(rng() * WIN_FINISH_PATTERNS.length)] ?? [
+              "W:KO",
+              "W:KO",
+            ])
           : (LOSS_FINISH_PATTERNS[Math.floor(rng() * LOSS_FINISH_PATTERNS.length)] ?? [
               "L:KO",
               "L:KO",
@@ -237,8 +235,7 @@ export function generateSyntheticMatches(
           opp_control_type: oppControlType,
           opp_mr: oppMr,
           opp_lp: oppLp,
-          opp_rank_code:
-            oppMr === null ? RANK_CODE.DIAMOND_5 : resolveMasterRankCode(oppMr),
+          opp_rank_code: oppMr === null ? RANK_CODE.DIAMOND_5 : resolveMasterRankCode(oppMr),
           raw_source: "buckler-ext",
           ingested_at: cursorTime + 30,
         });
@@ -535,9 +532,7 @@ export function evaluateBenchmarkVerdict(
 
   const failures: string[] = [];
   if (input.matchesInserted !== input.matchCount) {
-    failures.push(
-      `Expected ${input.matchCount} rebuilt matches, got ${input.matchesInserted}`,
-    );
+    failures.push(`Expected ${input.matchCount} rebuilt matches, got ${input.matchesInserted}`);
   }
   if (input.dbBytes >= maxDbBytes) {
     failures.push(
@@ -757,7 +752,8 @@ export async function runBench100kCommand(args: readonly string[]): Promise<numb
     `Rows -> Phases: ${report.rebuild.phasesSeeded}, Players: ${report.rebuild.playersInserted}, Sessions: ${report.rebuild.sessionsInserted}, Sets: ${report.rebuild.setsInserted}, Matches: ${report.rebuild.matchesInserted}`,
   );
   for (const q of report.queries) {
-    const status = !q.hasFullTableScan && q.usesIndex && q.durationMs < BENCH_MAX_QUERY_MS ? "PASS" : "FAIL";
+    const status =
+      !q.hasFullTableScan && q.usesIndex && q.durationMs < BENCH_MAX_QUERY_MS ? "PASS" : "FAIL";
     console.log(
       `  [${status}] ${q.name.padEnd(26)} ${q.durationMs.toFixed(2).padStart(6)} ms | rows=${String(q.rowCount).padStart(5)} | ${q.queryPlan}`,
     );

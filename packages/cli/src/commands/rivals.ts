@@ -474,7 +474,7 @@ export function listRivals(db: Database, options: ListRivalsOptions = {}): ListR
     };
   }
 
-  let candidatePlayers: PlayerRow[] = [];
+  let candidatePlayers: PlayerRow[];
 
   if (onlyRivals) {
     candidatePlayers = db
@@ -499,7 +499,10 @@ export function listRivals(db: Database, options: ListRivalsOptions = {}): ListR
     const frequentRows =
       normalizedCharId !== undefined
         ? db
-            .query<{ opp_cfn_id: number; games: number; last_played_at: number }, [string, number, number]>(
+            .query<
+              { opp_cfn_id: number; games: number; last_played_at: number },
+              [string, number, number]
+            >(
               `SELECT opp_cfn_id, COUNT(*) AS games, MAX(played_at) AS last_played_at
                FROM matches
                WHERE my_char_id = ?1
@@ -556,11 +559,7 @@ export function listRivals(db: Database, options: ListRivalsOptions = {}): ListR
     if (rivalDiff !== 0) {
       return rivalDiff;
     }
-    return (
-      b.lifetime.games - a.lifetime.games ||
-      b.lastSeenAt - a.lastSeenAt ||
-      a.cfnId - b.cfnId
-    );
+    return b.lifetime.games - a.lifetime.games || b.lastSeenAt - a.lastSeenAt || a.cfnId - b.cfnId;
   });
 
   return {
@@ -578,9 +577,12 @@ export function formatRivalDetailCard(detail: RivalDetail): string {
     detail.currentPhaseId !== null ? `Phase ${detail.currentPhaseId}` : "Current Phase";
   const lifeDraw = detail.lifetime.draws > 0 ? `-${detail.lifetime.draws}` : "";
   const phaseDraw = detail.currentPhase.draws > 0 ? `-${detail.currentPhase.draws}` : "";
-  const lifePct = detail.lifetime.winRatePct !== null ? `${detail.lifetime.winRatePct.toFixed(1)}%` : "N/A";
+  const lifePct =
+    detail.lifetime.winRatePct !== null ? `${detail.lifetime.winRatePct.toFixed(1)}%` : "N/A";
   const phasePct =
-    detail.currentPhase.winRatePct !== null ? `${detail.currentPhase.winRatePct.toFixed(1)}%` : "N/A";
+    detail.currentPhase.winRatePct !== null
+      ? `${detail.currentPhase.winRatePct.toFixed(1)}%`
+      : "N/A";
 
   const profileUrl = buildBucklerProfileUrl(detail.cfnId);
   const lines: string[] = [
@@ -623,8 +625,7 @@ export function formatRivalDetailCard(detail: RivalDetail): string {
     for (const m of detail.recentMatches) {
       const outcome =
         m.result === MATCH_RESULT.WIN ? "WIN " : m.result === MATCH_RESULT.LOSS ? "LOSS" : "DRAW";
-      const mrPart =
-        m.mrDelta !== null ? ` (${m.mrDelta > 0 ? "+" : ""}${m.mrDelta} MR)` : "";
+      const mrPart = m.mrDelta !== null ? ` (${m.mrDelta > 0 ? "+" : ""}${m.mrDelta} MR)` : "";
       lines.push(
         `  ${formatUtcTimestamp(m.playedAt)} | ${outcome} ${m.roundsWon}-${m.roundsLost} vs ${formatCharDisplayName(m.oppCharId)} (${formatControlBadge(m.oppControlType)})${mrPart} [${m.replayId}]`,
       );
@@ -640,7 +641,9 @@ export function formatRivalsTable(result: ListRivalsResult): string {
     return "No opponents matched the requested filters.";
   }
 
-  const phaseTitle = result.currentPhaseName ?? (result.currentPhaseId !== null ? `Phase ${result.currentPhaseId}` : "Current Phase");
+  const phaseTitle =
+    result.currentPhaseName ??
+    (result.currentPhaseId !== null ? `Phase ${result.currentPhaseId}` : "Current Phase");
   const lines: string[] = [
     `=== SF6 Rivals & Frequent Opponents (${result.rivals.length}/${result.totalMatched} shown | ${phaseTitle}) ===`,
   ];

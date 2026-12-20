@@ -86,7 +86,7 @@ describe("engine/sessions.ts", () => {
     const { sessions, matchSessionIds } = clusterSessions(matches, ratings);
 
     expect(sessions).toHaveLength(3);
-    expect(matchSessionIds[0]).toBe(matchSessionIds[1]!);
+    expect(matchSessionIds[0]).toBe(matchSessionIds[1]);
     expect(matchSessionIds[2]).not.toBe(matchSessionIds[1]);
     expect(matchSessionIds[3]).not.toBe(matchSessionIds[2]);
 
@@ -263,11 +263,7 @@ describe("engine/sessions.ts", () => {
       },
       matches: {},
     };
-    const reconciled = reconcileSessionNotes(
-      notesWithShift,
-      state.sessions,
-      state.enrichedMatches,
-    );
+    const reconciled = reconcileSessionNotes(notesWithShift, state.sessions, state.enrichedMatches);
     expect(reconciled.reconciledSessionNotes).toEqual({ [origId]: mergedId });
     expect(reconciled.unmatchedSessionNotes).toEqual(["missing_key"]);
     expect(reconciled.resolvedNotes.sessions[mergedId]).toEqual({
@@ -746,9 +742,10 @@ describe("engine/reconstruct.ts", () => {
 
       const mergedSessId = computeSessionId(earlier);
       const sessRow = db
-        .query<{ focus_goal: string | null; notes: string | null; matches_played: number }, [string]>(
-          "SELECT focus_goal, notes, matches_played FROM sessions WHERE session_id = ?1",
-        )
+        .query<
+          { focus_goal: string | null; notes: string | null; matches_played: number },
+          [string]
+        >("SELECT focus_goal, notes, matches_played FROM sessions WHERE session_id = ?1")
         .get(mergedSessId);
       expect(sessRow).toEqual({
         focus_goal: "Anti-air consistently",
@@ -783,9 +780,7 @@ describe("engine/reconstruct.ts", () => {
         played_at: t0 + 900,
         phase_id: 9999,
       });
-      expect(() =>
-        reconstructDatabase(db, { additionalMatches: [invalidPhaseMatch] }),
-      ).toThrow();
+      expect(() => reconstructDatabase(db, { additionalMatches: [invalidPhaseMatch] })).toThrow();
 
       const countAfterRollback = db
         .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches")
@@ -837,9 +832,9 @@ describe("engine/reconstruct.ts", () => {
       });
 
       // Default behavior aborts and rolls back so sess2's note is not lost
-      expect(() =>
-        reconstructDatabase(db, { additionalMatches: [bridgeMatch] }),
-      ).toThrow(/unmatched live session note/);
+      expect(() => reconstructDatabase(db, { additionalMatches: [bridgeMatch] })).toThrow(
+        /unmatched live session note/,
+      );
 
       const sessionsBeforeOptIn = db
         .query<{ session_id: string; notes: string | null }, []>(
@@ -901,7 +896,15 @@ describe("engine/reconstruct.ts", () => {
       reconstructDatabase(db, { additionalMatches: [g3] });
 
       const rows = db
-        .query<{ replay_id: string; my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null }, []>(
+        .query<
+          {
+            replay_id: string;
+            my_mr_before: number | null;
+            my_mr_after: number | null;
+            mr_delta: number | null;
+          },
+          []
+        >(
           "SELECT replay_id, my_mr_before, my_mr_after, mr_delta FROM matches ORDER BY played_at ASC",
         )
         .all();
@@ -915,7 +918,12 @@ describe("engine/reconstruct.ts", () => {
       expect(() =>
         reconstructDatabase(db, {
           additionalMatches: [
-            makeMatch({ replay_id: "TM_4", played_at: t0 + 540, phase_id: 13, my_mr_reported: 1624 }),
+            makeMatch({
+              replay_id: "TM_4",
+              played_at: t0 + 540,
+              phase_id: 13,
+              my_mr_reported: 1624,
+            }),
           ],
           snapshotTiming: "post-match",
         }),
@@ -934,20 +942,38 @@ describe("engine/reconstruct.ts", () => {
     try {
       seedPhases(db, phases);
       const t0 = 1785630000;
-      const g1 = makeMatch({ replay_id: "LEG_1", played_at: t0, phase_id: 13, my_mr_reported: 1600 });
-      const g2 = makeMatch({ replay_id: "LEG_2", played_at: t0 + 180, phase_id: 13, my_mr_reported: 1608 });
+      const g1 = makeMatch({
+        replay_id: "LEG_1",
+        played_at: t0,
+        phase_id: 13,
+        my_mr_reported: 1600,
+      });
+      const g2 = makeMatch({
+        replay_id: "LEG_2",
+        played_at: t0 + 180,
+        phase_id: 13,
+        my_mr_reported: 1608,
+      });
 
       reconstructDatabase(db, { additionalMatches: [g1, g2], snapshotTiming: "post-match" });
       // Simulate legacy DB written before PRAGMA user_version tracking
       db.exec("PRAGMA user_version = 0;");
 
-      expect(() =>
-        reconstructDatabase(db, { snapshotTiming: "pre-match" }),
-      ).toThrow(/snapshotTiming='pre-match'/);
+      expect(() => reconstructDatabase(db, { snapshotTiming: "pre-match" })).toThrow(
+        /snapshotTiming='pre-match'/,
+      );
 
       // Existing rows remain untouched
       const rowsAfterReject = db
-        .query<{ replay_id: string; my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null }, []>(
+        .query<
+          {
+            replay_id: string;
+            my_mr_before: number | null;
+            my_mr_after: number | null;
+            mr_delta: number | null;
+          },
+          []
+        >(
           "SELECT replay_id, my_mr_before, my_mr_after, mr_delta FROM matches ORDER BY played_at ASC",
         )
         .all();
@@ -958,7 +984,9 @@ describe("engine/reconstruct.ts", () => {
 
       // Compatible default/post-match call succeeds and stamps user_version = 1
       reconstructDatabase(db);
-      expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(1);
+      expect(
+        db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version,
+      ).toBe(1);
     } finally {
       db.close();
     }

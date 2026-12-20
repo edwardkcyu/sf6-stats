@@ -4,13 +4,7 @@ import type { SortDirection } from "../types";
 export type DailyChartMode = "net" | "pr" | "edge";
 
 export type DailyTableSortKey =
-  | "date"
-  | "matches"
-  | "winRatePct"
-  | "netMr"
-  | "netMrPerGame"
-  | "eloEdgePct"
-  | "performanceRating";
+  "date" | "matches" | "winRatePct" | "netMr" | "netMrPerGame" | "eloEdgePct" | "performanceRating";
 
 const SHORT_DATE_FMT = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC",
@@ -35,11 +29,7 @@ function parseIsoDateUtcMs(dateStr: string): number | null {
   const day = Number(match[3]);
   const ms = Date.UTC(year, month - 1, day);
   const d = new Date(ms);
-  if (
-    d.getUTCFullYear() !== year ||
-    d.getUTCMonth() !== month - 1 ||
-    d.getUTCDate() !== day
-  ) {
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) {
     return null;
   }
   return ms;

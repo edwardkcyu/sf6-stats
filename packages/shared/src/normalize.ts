@@ -38,9 +38,9 @@ function formatValidationError(error: unknown): string {
     error !== null &&
     typeof error === "object" &&
     "issues" in error &&
-    Array.isArray((error as { issues: unknown }).issues)
+    Array.isArray(error.issues)
   ) {
-    const issues = (error as { issues: ZodIssueLike[] }).issues;
+    const issues = error.issues as ZodIssueLike[];
     return issues.map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`).join("; ");
   }
   return error instanceof Error ? error.message : String(error);
@@ -271,8 +271,7 @@ export function normalizeBucklerMatch(
   const oppLp = oppInfo.league_point > 0 || oppMr === null ? oppInfo.league_point : null;
   const oppIsLegend = (oppInfo.master_rating_ranking ?? 0) > 0;
   const oppRankCode =
-    oppInfo.league_rank ??
-    (oppMr !== null ? resolveMasterRankCode(oppMr, oppIsLegend) : null);
+    oppInfo.league_rank ?? (oppMr !== null ? resolveMasterRankCode(oppMr, oppIsLegend) : null);
 
   try {
     return ArchiveMatchSchema.parse({
@@ -485,7 +484,7 @@ function parseCapturedAtSeconds(value: number | string | undefined, fallbackSec:
  * - Next.js `_next/data/.../play.json` `{ pageProps: { play: { character_league_infos, ... } } }`
  * - Full `__NEXT_DATA__` `{ props: { pageProps: { play: { character_league_infos, ... } } } }`
  */
-export function extractPlaySnapshotFromPayload(payload: unknown): unknown | null {
+export function extractPlaySnapshotFromPayload(payload: unknown): unknown {
   const root = asPlainObject(payload);
   if (root === null) {
     return null;
@@ -499,7 +498,8 @@ export function extractPlaySnapshotFromPayload(payload: unknown): unknown | null
     return root;
   }
 
-  const pageProps = asPlainObject(root.pageProps) ?? asPlainObject(asPlainObject(root.props)?.pageProps);
+  const pageProps =
+    asPlainObject(root.pageProps) ?? asPlainObject(asPlainObject(root.props)?.pageProps);
   if (pageProps !== null) {
     const play = asPlainObject(pageProps.play);
     if (play !== null && Array.isArray(play.character_league_infos)) {

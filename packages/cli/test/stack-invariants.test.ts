@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -139,7 +147,12 @@ function initTempSafetyRepo(): { repoDir: string; safetyScript: string; hookScri
 describe("pure Bun stack and boundary invariants", () => {
   test("helper functions detect deliberate lockfile, dependency, and cross-package violations", () => {
     expect(
-      findBannedLockfiles(["bun.lock", "package-lock.json", "packages/web/pnpm-lock.yaml", "yarn.lock"]),
+      findBannedLockfiles([
+        "bun.lock",
+        "package-lock.json",
+        "packages/web/pnpm-lock.yaml",
+        "yarn.lock",
+      ]),
     ).toEqual(["package-lock.json", "packages/web/pnpm-lock.yaml", "yarn.lock"]);
 
     expect(
@@ -261,7 +274,10 @@ describe("pre-commit hook and check-public-safety.sh --ci", () => {
       const baseWithoutCi = runCommand(["bash", safetyScript, "--base", "main"], repoDir);
       expect(baseWithoutCi.exitCode).toBe(1);
 
-      const invalidBase = runCommand(["bash", safetyScript, "--ci", "--base", "nonexistent-ref-xyz"], repoDir);
+      const invalidBase = runCommand(
+        ["bash", safetyScript, "--ci", "--base", "nonexistent-ref-xyz"],
+        repoDir,
+      );
       expect(invalidBase.exitCode).toBe(1);
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
@@ -295,11 +311,16 @@ describe("pre-commit hook and check-public-safety.sh --ci", () => {
     const { repoDir, hookScript } = initTempSafetyRepo();
     const worktreeDir = join(repoDir, ".worktrees/test-branch");
     try {
-      expect(runCommand(["git", "config", "--local", "user.name", "edwardkcyu"], repoDir).exitCode).toBe(0);
       expect(
-        runCommand(["git", "config", "--local", "user.email", "edwardkcyu@gmail.com"], repoDir).exitCode,
+        runCommand(["git", "config", "--local", "user.name", "edwardkcyu"], repoDir).exitCode,
       ).toBe(0);
-      expect(runCommand(["git", "config", "--local", "core.hooksPath", ".githooks"], repoDir).exitCode).toBe(0);
+      expect(
+        runCommand(["git", "config", "--local", "user.email", "edwardkcyu@gmail.com"], repoDir)
+          .exitCode,
+      ).toBe(0);
+      expect(
+        runCommand(["git", "config", "--local", "core.hooksPath", ".githooks"], repoDir).exitCode,
+      ).toBe(0);
 
       writeFileSync(join(repoDir, "note.txt"), "safe content\n");
       expect(runCommand(["git", "add", "note.txt"], repoDir).exitCode).toBe(0);
@@ -307,7 +328,8 @@ describe("pre-commit hook and check-public-safety.sh --ci", () => {
       expect(rootHook.exitCode).toBe(0);
 
       expect(
-        runCommand(["git", "worktree", "add", "-b", "test-branch", worktreeDir, "main"], repoDir).exitCode,
+        runCommand(["git", "worktree", "add", "-b", "test-branch", worktreeDir, "main"], repoDir)
+          .exitCode,
       ).toBe(0);
       writeFileSync(join(worktreeDir, "wt-note.txt"), "safe worktree content\n");
       expect(runCommand(["git", "add", "wt-note.txt"], worktreeDir).exitCode).toBe(0);

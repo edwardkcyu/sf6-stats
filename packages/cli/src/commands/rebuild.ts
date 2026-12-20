@@ -100,9 +100,7 @@ async function resolveCanonicalPath(targetPath: string): Promise<string> {
 
     if (seg === "..") {
       if (inMissingTail || !lastVerified) {
-        throw new Error(
-          `Cannot safely resolve parent traversal in path: ${targetPath}`,
-        );
+        throw new Error(`Cannot safely resolve parent traversal in path: ${targetPath}`);
       }
       current = dirname(current);
       try {
@@ -144,7 +142,7 @@ async function resolveCanonicalPath(targetPath: string): Promise<string> {
       try {
         const info = await lstat(next);
         if (info.isSymbolicLink()) {
-          throw new Error(`Cannot resolve dangling symlink: ${next}`);
+          throw new Error(`Cannot resolve dangling symlink: ${next}`, { cause: error });
         }
         inMissingTail = true;
         current = next;
@@ -173,7 +171,7 @@ function validatePhaseDefinitions(raw: unknown): PhaseDefinition[] {
 
   const validated: PhaseDefinition[] = [];
   for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
+    const item: unknown = raw[i];
     if (typeof item !== "object" || item === null) {
       throw new Error(`Invalid phase definition at index ${i}: expected object`);
     }
@@ -215,8 +213,7 @@ function validatePhaseDefinitions(raw: unknown): PhaseDefinition[] {
       startsAt,
       endsAt,
       startsAtIso: typeof obj.startsAtIso === "string" ? obj.startsAtIso : "",
-      endsAtIso:
-        typeof obj.endsAtIso === "string" || obj.endsAtIso === null ? obj.endsAtIso : null,
+      endsAtIso: typeof obj.endsAtIso === "string" || obj.endsAtIso === null ? obj.endsAtIso : null,
     });
   }
 
@@ -416,9 +413,7 @@ export async function publishStagedDatabase(params: {
     try {
       candidateDb.exec("PRAGMA busy_timeout = 0;");
       candidateDb.exec("PRAGMA locking_mode = EXCLUSIVE;");
-      const modeRow = candidateDb
-        .query<{ journal_mode: string }, []>("PRAGMA journal_mode")
-        .get();
+      const modeRow = candidateDb.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get();
       const previousMode = modeRow?.journal_mode.toLowerCase();
       candidateDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
       if (previousMode === "wal") {
@@ -433,7 +428,10 @@ export async function publishStagedDatabase(params: {
     } catch (error) {
       const message =
         error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-      if (!switchedFromWal && (message.includes("not a database") || message.includes("malformed"))) {
+      if (
+        !switchedFromWal &&
+        (message.includes("not a database") || message.includes("malformed"))
+      ) {
         candidateDb.close();
       } else {
         const primaryError =
@@ -463,7 +461,6 @@ export async function publishStagedDatabase(params: {
         throw restoreWalModeAfterFailure(existingDb, switchedFromWal, publishError);
       } finally {
         existingDb.close();
-        existingDb = null;
       }
     }
     throw publishError;
@@ -475,7 +472,6 @@ export async function publishStagedDatabase(params: {
         // Ignore rollback errors on closed/unlinked inode after successful swap.
       } finally {
         existingDb.close();
-        existingDb = null;
       }
     }
   }
@@ -567,28 +563,26 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
           !relToArchive.startsWith("../") &&
           !isAbsolute(relToArchive))
       ) {
-        throw new Error(`Database path (${dbPath}) cannot overlap archive directory (${archiveDir})`);
+        throw new Error(
+          `Database path (${dbPath}) cannot overlap archive directory (${archiveDir})`,
+        );
       }
     }
 
     await assertPathNotDirectory(lockPath, "Rebuild lock path");
   }
 
-  let phasesSeeded = 0;
-  let notesApplied: ApplyPrivateNotesResult = {
-    playersUpdated: 0,
-    sessionsUpdated: 0,
-    matchesUpdated: 0,
-  };
+  let phasesSeeded: number;
+  let notesApplied: ApplyPrivateNotesResult;
   let dbBytes = 0;
   const cleanupWarnings: string[] = [];
-  let playersInserted = 0;
-  let sessionsInserted = 0;
-  let setsInserted = 0;
-  let matchesInserted = 0;
-  let snapshotsInserted = 0;
-  let reconciledSessionNotes: Record<string, string> = {};
-  let unmatchedSessionNotes: string[] = [];
+  let playersInserted: number;
+  let sessionsInserted: number;
+  let setsInserted: number;
+  let matchesInserted: number;
+  let snapshotsInserted: number;
+  let reconciledSessionNotes: Record<string, string>;
+  let unmatchedSessionNotes: string[];
 
   if (!isFileBackedDb) {
     const prepared = await prepareRebuildData({
@@ -690,7 +684,8 @@ export async function rebuildDatabase(options: RebuildOptions = {}): Promise<Reb
 
       // Keep DBs containing private notes owner-only even if prior destination was broader (CWE-732).
       const hasAppliedPrivateNotes =
-        notesApplied.playersUpdated + notesApplied.sessionsUpdated + notesApplied.matchesUpdated > 0;
+        notesApplied.playersUpdated + notesApplied.sessionsUpdated + notesApplied.matchesUpdated >
+        0;
       const publishedMode = hasAppliedPrivateNotes
         ? existingMode !== null
           ? existingMode & 0o600

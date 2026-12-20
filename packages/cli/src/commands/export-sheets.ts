@@ -411,8 +411,7 @@ export function buildSheetsSummary(
         a.myCharId.localeCompare(b.myCharId),
     );
 
-  const matchupPhaseId =
-    options.allPhases === true ? null : (options.phaseId ?? latestPhaseId);
+  const matchupPhaseId = options.allPhases === true ? null : (options.phaseId ?? latestPhaseId);
   const matchupSourceRows =
     matchupPhaseId !== null ? rows.filter((r) => r.phase_id === matchupPhaseId) : rows;
 
@@ -818,16 +817,16 @@ export async function pushSummaryToGoogleSheets(
   const fetchImpl = options.fetchFn ?? fetch;
   const tables = buildTabTables(bundle);
 
-function columnCountToA1Letter(count: number): string {
-  let n = Math.max(1, count);
-  let out = "";
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    out = String.fromCharCode(65 + rem) + out;
-    n = Math.floor((n - 1) / 26);
+  function columnCountToA1Letter(count: number): string {
+    let n = Math.max(1, count);
+    let out = "";
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      out = String.fromCharCode(65 + rem) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out;
   }
-  return out;
-}
 
   const tabPayloads = [
     {

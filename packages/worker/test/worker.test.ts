@@ -1,6 +1,11 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { ArchiveMatchSchema, DEFAULT_CFN_ID, RatingSnapshotSchema } from "@sf6-stats/shared";
-import type { ExecutionContextLike, WorkerCachePurgeOptions, WorkerCachePurgeResult, WorkerEnv } from "../src/env";
+import type {
+  ExecutionContextLike,
+  WorkerCachePurgeOptions,
+  WorkerCachePurgeResult,
+  WorkerEnv,
+} from "../src/env";
 import { handleWorkerRequest } from "../src/index";
 import { MAX_D1_BATCH_STATEMENTS } from "../src/ingest";
 import { loadPhases } from "../src/phases";
@@ -108,7 +113,9 @@ describe("Cloudflare Worker API", () => {
   });
 
   test("enforces Bearer auth and extension CORS on protected endpoints", async () => {
-    const { db, env } = createTestEnv({ ALLOWED_EXTENSION_IDS: "abcdefghijklmnopabcdefghijklmnop" });
+    const { db, env } = createTestEnv({
+      ALLOWED_EXTENSION_IDS: "abcdefghijklmnopabcdefghijklmnop",
+    });
     try {
       const missingTokenRes = await handleWorkerRequest(
         new Request("https://sf6-stats.example.workers.dev/api/known-replays"),
@@ -309,13 +316,21 @@ describe("Cloudflare Worker API", () => {
       expect(body1.duplicateCount).toBe(0);
       expect(body1.snapshotsInserted).toBe(1);
       expect(body1.totalMatches).toBe(3);
-      expect(body1.tailSettlements.some((t) => t.replayId === "P14_MR_2" && t.status === "settled" && t.delta === 8)).toBe(true);
+      expect(
+        body1.tailSettlements.some(
+          (t) => t.replayId === "P14_MR_2" && t.status === "settled" && t.delta === 8,
+        ),
+      ).toBe(true);
 
       // Verify Phase 13 match did NOT diff MR against Phase 14 match.
       const p13Row = await db
         .prepare("SELECT my_mr_before, my_mr_after, mr_delta FROM matches WHERE replay_id = ?")
         .bind("P13_MR_1")
-        .first<{ my_mr_before: number | null; my_mr_after: number | null; mr_delta: number | null }>();
+        .first<{
+          my_mr_before: number | null;
+          my_mr_after: number | null;
+          mr_delta: number | null;
+        }>();
       expect(p13Row?.my_mr_before).toBe(1480);
       expect(p13Row?.my_mr_after).toBeNull();
       expect(p13Row?.mr_delta).toBeNull();
@@ -421,7 +436,11 @@ describe("Cloudflare Worker API", () => {
       const p13Lp = await db
         .prepare("SELECT my_lp_before, my_lp_after, lp_delta FROM matches WHERE replay_id = ?")
         .bind("P13_LP_1")
-        .first<{ my_lp_before: number | null; my_lp_after: number | null; lp_delta: number | null }>();
+        .first<{
+          my_lp_before: number | null;
+          my_lp_after: number | null;
+          lp_delta: number | null;
+        }>();
       expect(p13Lp?.my_lp_before).toBe(24000);
       expect(p13Lp?.my_lp_after).toBe(24050);
       expect(p13Lp?.lp_delta).toBe(50);
@@ -461,7 +480,11 @@ describe("Cloudflare Worker API", () => {
       const p13LpAfterSnap = await db
         .prepare("SELECT my_lp_before, my_lp_after, lp_delta FROM matches WHERE replay_id = ?")
         .bind("P13_LP_1")
-        .first<{ my_lp_before: number | null; my_lp_after: number | null; lp_delta: number | null }>();
+        .first<{
+          my_lp_before: number | null;
+          my_lp_after: number | null;
+          lp_delta: number | null;
+        }>();
       expect(p13LpAfterSnap?.my_lp_before).toBe(24000);
       expect(p13LpAfterSnap?.my_lp_after).toBe(24050);
       expect(p13LpAfterSnap?.lp_delta).toBe(50);
@@ -563,7 +586,12 @@ describe("Cloudflare Worker API", () => {
       expect(histCommonRes.status).toBe(200);
       const histCommon = (await histCommonRes.json()) as {
         summary: { totalMatches: number };
-        rows: Array<{ replayId: string; oppLatestName: string; oppAliasCount: number; oppLifeGames: number }>;
+        rows: Array<{
+          replayId: string;
+          oppLatestName: string;
+          oppAliasCount: number;
+          oppLifeGames: number;
+        }>;
       };
       expect(histCommon.summary.totalMatches).toBe(3);
       const r1Common = histCommon.rows.find((r) => r.replayId === "R1");
@@ -579,7 +607,12 @@ describe("Cloudflare Worker API", () => {
       expect(histSearchRes.status).toBe(200);
       const histSearch = (await histSearchRes.json()) as {
         summary: { totalMatches: number };
-        rows: Array<{ replayId: string; oppLatestName: string; oppAliasCount: number; oppLifeGames: number }>;
+        rows: Array<{
+          replayId: string;
+          oppLatestName: string;
+          oppAliasCount: number;
+          oppLifeGames: number;
+        }>;
       };
       expect(histSearch.summary.totalMatches).toBe(1);
       expect(histSearch.rows[0]?.replayId).toBe("R1");
@@ -593,7 +626,10 @@ describe("Cloudflare Worker API", () => {
       );
       expect(histRivalRes.status).toBe(200);
       const histRival = (await histRivalRes.json()) as {
-        summary: { totalMatches: number; pinnedRival: { cfnId: number; latestName: string; lifeGames: number } | null };
+        summary: {
+          totalMatches: number;
+          pinnedRival: { cfnId: number; latestName: string; lifeGames: number } | null;
+        };
       };
       expect(histRival.summary.totalMatches).toBe(2);
       expect(histRival.summary.pinnedRival?.cfnId).toBe(9001);
@@ -714,9 +750,7 @@ describe("Cloudflare Worker API", () => {
     const { db } = createTestEnv();
     try {
       // Simulate stale Phase 13 with ends_at = NULL in D1 and a D1-only Phase 99.
-      await db
-        .prepare("UPDATE phases SET ends_at = NULL WHERE phase_id = 13")
-        .run();
+      await db.prepare("UPDATE phases SET ends_at = NULL WHERE phase_id = 13").run();
       await db
         .prepare(
           "INSERT INTO phases (phase_id, season, name, patch_version, starts_at, ends_at) VALUES (99, 9, 'Phase 99', '9.00', 2000000000, NULL)",
@@ -840,8 +874,7 @@ describe("Cloudflare Worker API", () => {
 
   test("wrangler.jsonc enables free-tier Workers Logs and sampled Traces", async () => {
     const raw = await Bun.file(new URL("../wrangler.jsonc", import.meta.url)).text();
-    const stripped = raw.replace(/^\s*\/\/.*$/gm, "");
-    const config = JSON.parse(stripped) as {
+    const config = Bun.JSONC.parse(raw) as {
       cache?: {
         enabled?: boolean;
       };
@@ -971,7 +1004,9 @@ describe("Cloudflare Worker API", () => {
           env,
         );
         expect(resWithOrigin.status).toBe(200);
-        expect(resWithOrigin.headers.get("Cache-Control")).toBe("public, max-age=0, must-revalidate");
+        expect(resWithOrigin.headers.get("Cache-Control")).toBe(
+          "public, max-age=0, must-revalidate",
+        );
         expect(resWithOrigin.headers.get("CDN-Cache-Control")).toBe("public, max-age=3600");
         expect(resWithOrigin.headers.get("Cache-Tag")).toBe(ep.tag);
         expect(resWithOrigin.headers.get("Vary")).toBe("Origin");
@@ -1235,10 +1270,16 @@ describe("Cloudflare Worker API", () => {
         rateLimitedCtx,
       );
       expect(res1.status).toBe(200);
-      const warn1 = JSON.parse(String(warnSpy.mock.calls[0]?.[0] ?? "{}")) as Record<string, unknown>;
+      const warn1 = JSON.parse(String(warnSpy.mock.calls[0]?.[0] ?? "{}")) as Record<
+        string,
+        unknown
+      >;
       expect(warn1.event).toBe("api.cache_purge_failed");
       expect(warn1.errors).toEqual([{ code: 1001, message: "Rate limit exceeded" }]);
-      const info1 = JSON.parse(String(logSpy.mock.calls[0]?.[0] ?? "{}")) as Record<string, unknown>;
+      const info1 = JSON.parse(String(logSpy.mock.calls[0]?.[0] ?? "{}")) as Record<
+        string,
+        unknown
+      >;
       expect(info1.event).toBe("api.ingest");
       expect(info1.cachePurged).toBe(false);
 
@@ -1268,10 +1309,16 @@ describe("Cloudflare Worker API", () => {
         throwingCtx,
       );
       expect(res2.status).toBe(200);
-      const warn2 = JSON.parse(String(warnSpy.mock.calls[1]?.[0] ?? "{}")) as Record<string, unknown>;
+      const warn2 = JSON.parse(String(warnSpy.mock.calls[1]?.[0] ?? "{}")) as Record<
+        string,
+        unknown
+      >;
       expect(warn2.event).toBe("api.cache_purge_failed");
       expect(warn2.errorMessage).toBe("cache service unavailable");
-      const info2 = JSON.parse(String(logSpy.mock.calls[1]?.[0] ?? "{}")) as Record<string, unknown>;
+      const info2 = JSON.parse(String(logSpy.mock.calls[1]?.[0] ?? "{}")) as Record<
+        string,
+        unknown
+      >;
       expect(info2.event).toBe("api.ingest");
       expect(info2.cachePurged).toBe(false);
     } finally {

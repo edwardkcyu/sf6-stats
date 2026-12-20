@@ -224,7 +224,7 @@ export function reconstructMatches(
     setMaxGapSeconds: options.setMaxGapSeconds,
   });
 
-  const enrichedMatches: EnrichedMatchRow[] = new Array(sorted.length);
+  const enrichedMatches: EnrichedMatchRow[] = new Array<EnrichedMatchRow>(sorted.length);
   for (let i = 0; i < sorted.length; i += 1) {
     const match = sorted[i]!;
     const rating = ratings[i]!;
@@ -451,18 +451,7 @@ function insertReconstructedRows(db: Database, reconstructed: ReconstructedState
   if (reconstructed.ratingSnapshots.length > 0) {
     const insertSnapshotStmt = db.query<
       unknown,
-      [
-        number,
-        number,
-        number,
-        string,
-        number,
-        number,
-        number | null,
-        number,
-        number | null,
-        string,
-      ]
+      [number, number, number, string, number, number, number | null, number, number | null, string]
     >(
       `INSERT INTO rating_snapshots (
         captured_at, phase_id, my_cfn_id, my_char_id,

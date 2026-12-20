@@ -135,9 +135,7 @@ describe("Buckler URL & __NEXT_DATA__ parser", () => {
       "https://sf6-stats.edwardkcyu.workers.dev/api",
     );
     expect(resolveIngestApiBaseUrl("http://127.0.0.1:47654/")).toBe("http://127.0.0.1:47654");
-    expect(resolveIngestApiBaseUrl("http://127.0.0.1:8787/api/")).toBe(
-      "http://127.0.0.1:8787/api",
-    );
+    expect(resolveIngestApiBaseUrl("http://127.0.0.1:8787/api/")).toBe("http://127.0.0.1:8787/api");
 
     expect(isBucklerLoginRedirectUrl("https://cid.capcom.com/en/login")).toBe(true);
     expect(isBucklerLoginRedirectUrl("https://www.streetfighter.com/6/buckler/en/auth/login")).toBe(
@@ -172,9 +170,7 @@ describe("Buckler URL & __NEXT_DATA__ parser", () => {
     });
 
     expect(
-      parseBucklerProfileUrl(
-        "https://www.streetfighter.com/6/buckler/en/profile/1155748759/play",
-      ),
+      parseBucklerProfileUrl("https://www.streetfighter.com/6/buckler/en/profile/1155748759/play"),
     ).toEqual({
       locale: "en",
       cfnId: 1155748759,
@@ -184,9 +180,7 @@ describe("Buckler URL & __NEXT_DATA__ parser", () => {
     });
 
     expect(
-      parseBucklerProfileUrl(
-        "https://www.streetfighter.com/6/buckler/ja/profile/1155748759/play/",
-      ),
+      parseBucklerProfileUrl("https://www.streetfighter.com/6/buckler/ja/profile/1155748759/play/"),
     ).toEqual({
       locale: "ja",
       cfnId: 1155748759,
@@ -196,9 +190,7 @@ describe("Buckler URL & __NEXT_DATA__ parser", () => {
     });
 
     expect(
-      parseBucklerProfileUrl(
-        "https://www.streetfighter.com/6/buckler/en/profile/1155748759",
-      ),
+      parseBucklerProfileUrl("https://www.streetfighter.com/6/buckler/en/profile/1155748759"),
     ).toEqual({
       locale: "en",
       cfnId: 1155748759,
@@ -438,7 +430,13 @@ describe("Buckler pagination & delivery engine", () => {
       makeRawMatch({ replayId: "NEW_2", uploadedAt: 200, myMr: 1612, oppMr: 1610, win: true }),
       makeRawMatch({ replayId: "NEW_1", uploadedAt: 150, myMr: 1604, oppMr: 1600, win: true }),
       makeRawMatch({ replayId: "KNOWN_0", uploadedAt: 100, myMr: 1596, oppMr: 1600, win: false }),
-      makeRawMatch({ replayId: "OLDER_IGNORED", uploadedAt: 90, myMr: 1604, oppMr: 1600, win: true }),
+      makeRawMatch({
+        replayId: "OLDER_IGNORED",
+        uploadedAt: 90,
+        myMr: 1604,
+        oppMr: 1600,
+        win: true,
+      }),
     ];
 
     const result = await paginateBucklerBattlelog({
@@ -585,7 +583,8 @@ describe("Buckler pagination & delivery engine", () => {
     expect(fallbackResult.delivery).toBe("download");
     expect(fallbackResult.filename).toBe("buckler_batch_20261203T010203Z.json");
     expect(downloads2).toHaveLength(1);
-    expect(JSON.parse(downloads2[0]!.text).matches).toHaveLength(1);
+    const downloadedBatch = JSON.parse(downloads2[0]!.text) as { matches: unknown[] };
+    expect(downloadedBatch.matches).toHaveLength(1);
 
     // 3. Server rejects with HTTP 400 -> saves backup download and reports failure
     const downloads3: Array<{ filename: string; text: string }> = [];
@@ -820,7 +819,10 @@ describe("Buckler pagination & delivery engine", () => {
     expect(delivery.ok).toBe(true);
     expect(delivery.delivery).toBe("server");
     expect(delivery.ingestResponse?.snapshotsArchived).toBe(1);
-    expect(JSON.parse(postedBody).playSnapshot.characters[0].league_info.master_rating).toBe(1253);
+    const postedPayload = JSON.parse(postedBody) as {
+      playSnapshot: { characters: Array<{ league_info: { master_rating: number } }> };
+    };
+    expect(postedPayload.playSnapshot.characters[0]?.league_info.master_rating).toBe(1253);
   });
 });
 

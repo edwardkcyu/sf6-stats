@@ -57,10 +57,7 @@ export function isLoopbackHost(host: string): boolean {
 }
 
 /** Validates an HTTP `Origin` header against Buckler, Chrome MV3 extensions, and explicit overrides. */
-export function isAllowedOrigin(
-  origin: string,
-  extraAllowedOrigins?: readonly string[],
-): boolean {
+export function isAllowedOrigin(origin: string, extraAllowedOrigins?: readonly string[]): boolean {
   if (origin === "https://www.streetfighter.com") {
     return true;
   }
@@ -384,11 +381,10 @@ export async function startIngestServer(
 
       if (pathname === "/overlay") {
         if (method !== "GET") {
-          return jsonResponse(
-            { error: "Method not allowed" },
-            405,
-            { ...corsHeaders, Allow: "GET, OPTIONS" },
-          );
+          return jsonResponse({ error: "Method not allowed" }, 405, {
+            ...corsHeaders,
+            Allow: "GET, OPTIONS",
+          });
         }
 
         const parsedQuery = parseOverlayQuery(url, true);
@@ -429,11 +425,10 @@ export async function startIngestServer(
 
       if (pathname === "/overlay/data") {
         if (method !== "GET") {
-          return jsonResponse(
-            { error: "Method not allowed" },
-            405,
-            { ...corsHeaders, Allow: "GET, OPTIONS" },
-          );
+          return jsonResponse({ error: "Method not allowed" }, 405, {
+            ...corsHeaders,
+            Allow: "GET, OPTIONS",
+          });
         }
 
         const parsedQuery = parseOverlayQuery(url, false);
@@ -455,11 +450,10 @@ export async function startIngestServer(
 
       if (pathname === "/health") {
         if (method !== "GET") {
-          return jsonResponse(
-            { error: "Method not allowed" },
-            405,
-            { ...corsHeaders, Allow: "GET, OPTIONS" },
-          );
+          return jsonResponse({ error: "Method not allowed" }, 405, {
+            ...corsHeaders,
+            Allow: "GET, OPTIONS",
+          });
         }
 
         const row = db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM matches").get();
@@ -479,11 +473,10 @@ export async function startIngestServer(
 
       if (pathname === "/known-replays") {
         if (method !== "GET") {
-          return jsonResponse(
-            { error: "Method not allowed" },
-            405,
-            { ...corsHeaders, Allow: "GET, OPTIONS" },
-          );
+          return jsonResponse({ error: "Method not allowed" }, 405, {
+            ...corsHeaders,
+            Allow: "GET, OPTIONS",
+          });
         }
 
         const rawLimit = url.searchParams.get("limit");
@@ -527,11 +520,10 @@ export async function startIngestServer(
 
       // pathname === "/ingest"
       if (method !== "POST") {
-        return jsonResponse(
-          { error: "Method not allowed" },
-          405,
-          { ...corsHeaders, Allow: "POST, OPTIONS" },
-        );
+        return jsonResponse({ error: "Method not allowed" }, 405, {
+          ...corsHeaders,
+          Allow: "POST, OPTIONS",
+        });
       }
 
       const bodyResult = await readJsonBodyWithLimit(req, MAX_INGEST_BODY_BYTES);
@@ -567,18 +559,10 @@ export async function startIngestServer(
         return jsonResponse({ status: "ok", ...result }, 200, corsHeaders);
       } catch (error) {
         if (error instanceof IngestBatchError) {
-          return jsonResponse(
-            { error: error.message, details: error.errors },
-            400,
-            corsHeaders,
-          );
+          return jsonResponse({ error: error.message, details: error.errors }, 400, corsHeaders);
         }
         if (error instanceof NormalizationError) {
-          return jsonResponse(
-            { error: error.message, code: error.code },
-            400,
-            corsHeaders,
-          );
+          return jsonResponse({ error: error.message, code: error.code }, 400, corsHeaders);
         }
         return jsonResponse(
           { error: error instanceof Error ? error.message : String(error) },
@@ -598,7 +582,7 @@ export async function startIngestServer(
       return;
     }
     stopped = true;
-    server.stop(true);
+    await server.stop(true);
     await pendingWrite;
     db.close();
   };

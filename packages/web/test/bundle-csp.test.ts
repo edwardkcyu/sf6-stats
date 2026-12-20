@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { buildWebApp } from "../build";
 
 const WEB_ROOT = dirname(dirname(Bun.fileURLToPath(import.meta.url)));
 const SRC_ROOT = join(WEB_ROOT, "src");
@@ -37,5 +40,32 @@ describe("web bundle CSP compliance", () => {
     // Catch indirect `const F = Function` while allowing `Function.prototype.toString` / `.bind`
     expect(bundleText).not.toMatch(/=\s*Function\b(?!\s*\.)/);
     expect(bundleText).not.toMatch(/\ballowsEval\b|\bjitless\b/);
+  });
+
+  test("buildWebApp bundles index.html natively, inlines env defines, and stays CSP-clean", async () => {
+    const outDir = mkdtempSync(join(tmpdir(), "sf6-web-build-"));
+    const testExtId = "ponmlkjihgfedcbaponmlkjihgfedcba";
+    try {
+      const built = await buildWebApp({
+        outDir,
+        apiBaseUrl: "",
+        extensionId: testExtId,
+      });
+
+      expect(built.files.some((file) => file.endsWith(".html"))).toBe(true);
+      expect(built.files.some((file) => file.endsWith(".css"))).toBe(true);
+      const jsPath = built.files.find((file) => file.endsWith(".js"));
+      expect(jsPath).toBeDefined();
+
+      const bundleText = await Bun.file(jsPath!).text();
+      expect(bundleText).toContain(testExtId);
+      expect(bundleText).not.toContain("import.meta.env");
+      expect(bundleText).not.toMatch(/\beval\s*\(/);
+      expect(bundleText).not.toMatch(/\bnew\s+Function\s*\(/);
+      expect(bundleText).not.toMatch(/=\s*Function\b(?!\s*\.)/);
+      expect(bundleText).not.toMatch(/\ballowsEval\b|\bjitless\b/);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
   });
 });

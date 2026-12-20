@@ -89,7 +89,10 @@ function formatForbiddenError(label: string, matches: readonly string[]): string
   return `ERROR: Forbidden private or runtime file ${label}:\n${matches.join("\n")}`;
 }
 
-function resolveCiBaseRef(explicitBaseRef: string | null, cwd: string): { ref: string | null; error?: string } {
+function resolveCiBaseRef(
+  explicitBaseRef: string | null,
+  cwd: string,
+): { ref: string | null; error?: string } {
   if (explicitBaseRef !== null) {
     const verify = runGit(["rev-parse", "--verify", "--quiet", explicitBaseRef], cwd);
     if (verify.exitCode !== 0) {
@@ -109,7 +112,11 @@ function resolveCiBaseRef(explicitBaseRef: string | null, cwd: string): { ref: s
   if (runGit(["rev-parse", "--verify", "--quiet", "origin/main"], cwd).exitCode === 0) {
     const headSha = runGit(["rev-parse", "HEAD"], cwd);
     const originMainSha = runGit(["rev-parse", "origin/main"], cwd);
-    if (headSha.exitCode === 0 && originMainSha.exitCode === 0 && headSha.stdout.trim() !== originMainSha.stdout.trim()) {
+    if (
+      headSha.exitCode === 0 &&
+      originMainSha.exitCode === 0 &&
+      headSha.stdout.trim() !== originMainSha.stdout.trim()
+    ) {
       return { ref: "origin/main" };
     }
   }
@@ -124,14 +131,25 @@ export function runPublicSafetyCheck(
   if (options.ci) {
     const trackedRes = runGit(["ls-files", "-z"], cwd);
     if (trackedRes.exitCode !== 0) {
-      return { exitCode: 1, stdout: "", stderr: `ERROR: git ls-files failed with exit code ${trackedRes.exitCode}.` };
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `ERROR: git ls-files failed with exit code ${trackedRes.exitCode}.`,
+      };
     }
     const trackedForbidden = findForbiddenPaths(parseNullSeparatedPaths(trackedRes.stdout));
     if (trackedForbidden.length > 0) {
-      return { exitCode: 1, stdout: formatForbiddenError("tracked in repository", trackedForbidden), stderr: "" };
+      return {
+        exitCode: 1,
+        stdout: formatForbiddenError("tracked in repository", trackedForbidden),
+        stderr: "",
+      };
     }
 
-    const grepRes = runGit(["grep", "-E", "-I", SECRET_PATTERN_SOURCE, "--", `:(exclude)${SELF_PATH}`], cwd);
+    const grepRes = runGit(
+      ["grep", "-E", "-I", SECRET_PATTERN_SOURCE, "--", `:(exclude)${SELF_PATH}`],
+      cwd,
+    );
     if (grepRes.exitCode === 0) {
       return {
         exitCode: 1,
@@ -140,7 +158,11 @@ export function runPublicSafetyCheck(
       };
     }
     if (grepRes.exitCode !== 1) {
-      return { exitCode: 1, stdout: "", stderr: `ERROR: git grep failed with exit code ${grepRes.exitCode}.` };
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `ERROR: git grep failed with exit code ${grepRes.exitCode}.`,
+      };
     }
 
     const baseResult = resolveCiBaseRef(options.baseRef, cwd);
@@ -152,11 +174,19 @@ export function runPublicSafetyCheck(
       const range = `${baseResult.ref}...HEAD`;
       const diffNamesRes = runGit(["diff", "--name-only", "--diff-filter=d", "-z", range], cwd);
       if (diffNamesRes.exitCode !== 0) {
-        return { exitCode: 1, stdout: "", stderr: `ERROR: git diff --name-only failed for ${range}.` };
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: `ERROR: git diff --name-only failed for ${range}.`,
+        };
       }
       const diffForbidden = findForbiddenPaths(parseNullSeparatedPaths(diffNamesRes.stdout));
       if (diffForbidden.length > 0) {
-        return { exitCode: 1, stdout: formatForbiddenError(`changed in ${range}`, diffForbidden), stderr: "" };
+        return {
+          exitCode: 1,
+          stdout: formatForbiddenError(`changed in ${range}`, diffForbidden),
+          stderr: "",
+        };
       }
 
       const diffContentRes = runGit(["diff", range, "--", `:(exclude)${SELF_PATH}`], cwd);
@@ -203,7 +233,11 @@ export function runPublicSafetyCheck(
 
   const stagedForbidden = findForbiddenPaths(stagedFiles);
   if (stagedForbidden.length > 0) {
-    return { exitCode: 1, stdout: formatForbiddenError("staged for public commit", stagedForbidden), stderr: "" };
+    return {
+      exitCode: 1,
+      stdout: formatForbiddenError("staged for public commit", stagedForbidden),
+      stderr: "",
+    };
   }
 
   const stagedDiffRes = runGit(["diff", "--cached", "--", `:(exclude)${SELF_PATH}`], cwd);
@@ -231,12 +265,17 @@ export function runPublicSafetyCheck(
   ) {
     return {
       exitCode: 1,
-      stdout: "ERROR: Staged diff contains the machine's global git email (must use edwardkcyu@gmail.com only)!",
+      stdout:
+        "ERROR: Staged diff contains the machine's global git email (must use edwardkcyu@gmail.com only)!",
       stderr: "",
     };
   }
 
-  return { exitCode: 0, stdout: "Public-repo safety check passed for edwardkcyu <edwardkcyu@gmail.com>.", stderr: "" };
+  return {
+    exitCode: 0,
+    stdout: "Public-repo safety check passed for edwardkcyu <edwardkcyu@gmail.com>.",
+    stderr: "",
+  };
 }
 
 if (import.meta.main) {

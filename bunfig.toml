@@ -1,8 +1,24 @@
 [lint]
+typeAware = true
 ignorePatterns = [
   "**/dist/**",
   "**/node_modules/**",
   "**/.worktrees/**",
   "**/.wrangler/**",
   "data/**",
+]
+
+[[lint.overrides]]
+files = ["packages/*/test/**"]
+rules = { "@typescript-eslint/require-await" = "off", "@typescript-eslint/no-base-to-string" = "off" }
+
+[fmt]
+printWidth = 100
+ignorePatterns = [
+  "**/dist/**",
+  "**/node_modules/**",
+  "**/.worktrees/**",
+  "**/.wrangler/**",
+  "data/**",
+  "**/*.md",
 ]

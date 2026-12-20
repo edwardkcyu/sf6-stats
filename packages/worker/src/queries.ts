@@ -91,7 +91,9 @@ function parseCommonFilters(url: URL, config: WorkerConfig): ParsedCommonFilters
     } else {
       const parsed = Number(trimmed);
       if (!Number.isInteger(parsed) || parsed < 0) {
-        throw new QueryParamError("Query parameter 'phase' must be 'all' or a non-negative integer");
+        throw new QueryParamError(
+          "Query parameter 'phase' must be 'all' or a non-negative integer",
+        );
       }
       phaseId = parsed;
     }
@@ -251,9 +253,7 @@ async function loadFilterOptions(db: D1DatabaseLike) {
 /** Handles `GET /api/health`. */
 export async function handleHealth(db: D1DatabaseLike, config: WorkerConfig) {
   const [countRow, matchStats, snapStats] = await Promise.all([
-    db
-      .prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats")
-      .first<{ c: number }>(),
+    db.prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats").first<{ c: number }>(),
     db
       .prepare("SELECT MAX(ingested_at) AS max_ingested_at FROM matches")
       .first<{ max_ingested_at: number | null }>(),
@@ -536,9 +536,9 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
 
     const linkedToLatestMatch = Boolean(
       newestMatchForSnap &&
-        newestMatchForSnap.my_mr_after === latestSnap.master_rating &&
-        newestMatchForSnap.phase_id === latestSnap.phase_id &&
-        latestSnap.captured_at >= newestMatchForSnap.played_at,
+      newestMatchForSnap.my_mr_after === latestSnap.master_rating &&
+      newestMatchForSnap.phase_id === latestSnap.phase_id &&
+      latestSnap.captured_at >= newestMatchForSnap.played_at,
     );
 
     latestProfileMr = {
@@ -717,9 +717,7 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
   const searchQuery = url.searchParams.get("q")?.trim() ?? "";
 
   const baseWhere = buildMatchFilterWhere(filters, resolvedPhaseId, "m");
-  const clauses = baseWhere.whereSql
-    ? [baseWhere.whereSql.replace(/^WHERE\s+/, "")]
-    : [];
+  const clauses = baseWhere.whereSql ? [baseWhere.whereSql.replace(/^WHERE\s+/, "")] : [];
   const filterParams: Array<string | number> = [...baseWhere.params];
 
   if (resultFilter === "win") {
@@ -792,9 +790,7 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
         GROUP BY m2.opp_cfn_id
       )`;
 
-    const oppCteBindings = hasCharScope
-      ? [...oppLifetimeParams, ...oppLifetimeParams]
-      : [];
+    const oppCteBindings = hasCharScope ? [...oppLifetimeParams, ...oppLifetimeParams] : [];
 
     summaryPromise = db
       .prepare(
@@ -872,9 +868,7 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
 
     const pagedOppScope = hasCharScope ? "AND m2.my_char_id = ?" : "";
     const pagedLatestScope = hasCharScope ? "AND my_char_id = ?" : "";
-    const pagedOppBindings = hasCharScope
-      ? [...oppLifetimeParams, ...oppLifetimeParams]
-      : [];
+    const pagedOppBindings = hasCharScope ? [...oppLifetimeParams, ...oppLifetimeParams] : [];
 
     rowsPromise = db
       .prepare(

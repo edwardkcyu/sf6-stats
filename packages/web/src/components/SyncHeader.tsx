@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
-import {
-  formatCharacterName,
-  formatRelativeTimeAgo,
-  formatUnixDateTime,
-} from "../analytics/math";
+import { formatCharacterName, formatRelativeTimeAgo, formatUnixDateTime } from "../analytics/math";
 import { resolveApiBaseUrl } from "../api/client";
 import {
   clearSavedExtensionId,
@@ -89,8 +85,7 @@ export function SyncHeader({
   const applyCompletedSync = useCallback(
     (lastSync: ExternalLastSync | null | undefined, fallbackError?: string) => {
       if (lastSync?.delivery === "download") {
-        const msg =
-          "Captured matches were saved as a JSON backup (not ingested into Worker).";
+        const msg = "Captured matches were saved as a JSON backup (not ingested into Worker).";
         setNoticeText(msg);
         setLiveStatusMessage(msg);
         return;

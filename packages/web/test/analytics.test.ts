@@ -198,12 +198,8 @@ describe("selectUnlinkedProfileMr", () => {
     expect(
       selectUnlinkedProfileMr({ ...unlinkedSnap, linkedToLatestMatch: true }, baseFilters),
     ).toBeNull();
-    expect(
-      selectUnlinkedProfileMr(unlinkedSnap, { ...baseFilters, charId: "ken" }),
-    ).toBeNull();
-    expect(
-      selectUnlinkedProfileMr(unlinkedSnap, { ...baseFilters, phaseId: 13 }),
-    ).toBeNull();
+    expect(selectUnlinkedProfileMr(unlinkedSnap, { ...baseFilters, charId: "ken" })).toBeNull();
+    expect(selectUnlinkedProfileMr(unlinkedSnap, { ...baseFilters, phaseId: 13 })).toBeNull();
     expect(
       selectUnlinkedProfileMr(unlinkedSnap, { ...baseFilters, oppControlType: "modern" }),
     ).toBeNull();

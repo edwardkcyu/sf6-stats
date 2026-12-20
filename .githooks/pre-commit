@@ -2,4 +2,14 @@
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-exec "$REPO_ROOT/.agents/skills/git-pr-workflow/scripts/check-public-safety.sh"
+"$REPO_ROOT/.agents/skills/git-pr-workflow/scripts/check-public-safety.sh"
+
+if command -v bun >/dev/null 2>&1; then
+  BUN_BIN="bun"
+elif [[ -x "${HOME:-}/.bun/bin/bun" ]]; then
+  BUN_BIN="${HOME}/.bun/bin/bun"
+else
+  echo "ERROR: 'bun' not found on PATH or at \$HOME/.bun/bin/bun." >&2
+  exit 1
+fi
+exec "$BUN_BIN" lint --no-script --staged

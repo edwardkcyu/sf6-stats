@@ -3,12 +3,7 @@
   "name": "SF6 Stats — Buckler Sync",
   "version": "0.2.0",
   "description": "Capture Street Fighter 6 Ranked battlelog matches from your logged-in Buckler session and sync to your Cloudflare Worker or local sf6-stats CLI.",
-  "permissions": [
-    "tabs",
-    "storage",
-    "downloads",
-    "alarms"
-  ],
+  "permissions": ["tabs", "storage", "downloads", "alarms"],
   "host_permissions": [
     "https://www.streetfighter.com/6/buckler/*",
     "https://*.workers.dev/*",
@@ -41,12 +36,8 @@
   },
   "content_scripts": [
     {
-      "matches": [
-        "https://www.streetfighter.com/6/buckler/*"
-      ],
-      "js": [
-        "content.js"
-      ],
+      "matches": ["https://www.streetfighter.com/6/buckler/*"],
+      "js": ["content.js"],
       "run_at": "document_idle"
     }
   ]

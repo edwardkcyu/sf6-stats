@@ -476,10 +476,7 @@ export function DailyPerformance({
                 <tr>
                   {columns.map((col) => {
                     const isSorted = sortKey === col.sortKey;
-                    const thClasses = [
-                      col.align === "right" ? "num-col" : "",
-                      col.className ?? "",
-                    ]
+                    const thClasses = [col.align === "right" ? "num-col" : "", col.className ?? ""]
                       .filter(Boolean)
                       .join(" ");
 
@@ -567,9 +564,7 @@ export function DailyPerformance({
                             <span>{formatWeekdayLocalDate(row.date)}</span>
                           )}
                           {isToday && <span className="daily-badge daily-badge-today">Today</span>}
-                          {row.hasPhaseBoundary && (
-                            <span className="daily-badge">Phase Reset</span>
-                          )}
+                          {row.hasPhaseBoundary && <span className="daily-badge">Phase Reset</span>}
                           {row.hasMultiChar && <span className="daily-badge">Multi-Char</span>}
                         </div>
                         <div className="cfn-sub tabular-nums">{row.date}</div>
@@ -592,7 +587,9 @@ export function DailyPerformance({
                       {!isLpOnly && (
                         <>
                           <td className="num-col tabular-nums">
-                            {row.netMrPerGame !== null ? formatSignedDecimal(row.netMrPerGame) : "—"}
+                            {row.netMrPerGame !== null
+                              ? formatSignedDecimal(row.netMrPerGame)
+                              : "—"}
                           </td>
 
                           <td className="num-col tabular-nums">
@@ -600,7 +597,9 @@ export function DailyPerformance({
                               {formatSignedDecimal(row.eloEdgePct, "%")}
                             </div>
                             {row.expectedWinRatePct !== null && (
-                              <div className="sub-stat">vs {row.expectedWinRatePct.toFixed(1)}% exp</div>
+                              <div className="sub-stat">
+                                vs {row.expectedWinRatePct.toFixed(1)}% exp
+                              </div>
                             )}
                           </td>
 

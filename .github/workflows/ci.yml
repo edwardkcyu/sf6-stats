@@ -33,6 +33,9 @@ jobs:
       - name: Lint workspace
         run: bun run lint
 
+      - name: Check formatting
+        run: bun run fmt:check
+
       - name: Run unit tests
         run: bun test
 

@@ -100,9 +100,16 @@ describe("D1 backfill script", () => {
       adapter.db.exec(sql);
 
       const m1 = await adapter
-        .prepare("SELECT my_mr_before, my_mr_after, mr_delta, opp_name_snapshot FROM matches WHERE replay_id = ?")
+        .prepare(
+          "SELECT my_mr_before, my_mr_after, mr_delta, opp_name_snapshot FROM matches WHERE replay_id = ?",
+        )
         .bind("BF_M1")
-        .first<{ my_mr_before: number; my_mr_after: number; mr_delta: number; opp_name_snapshot: string }>();
+        .first<{
+          my_mr_before: number;
+          my_mr_after: number;
+          mr_delta: number;
+          opp_name_snapshot: string;
+        }>();
       expect(m1?.my_mr_before).toBe(1500);
       expect(m1?.my_mr_after).toBe(1508);
       expect(m1?.mr_delta).toBe(8);
@@ -196,7 +203,12 @@ describe("D1 backfill script", () => {
       snapshots: [],
       fetchImpl: async () =>
         new Response(
-          JSON.stringify({ insertedCount: 2, duplicateCount: 0, snapshotsInserted: 0, totalMatches: 2 }),
+          JSON.stringify({
+            insertedCount: 2,
+            duplicateCount: 0,
+            snapshotsInserted: 0,
+            totalMatches: 2,
+          }),
           { status: 200 },
         ),
     });
@@ -209,7 +221,8 @@ describe("D1 backfill script", () => {
         token: "secret-token",
         matches: SAMPLE_MATCHES,
         snapshots: [],
-        fetchImpl: async () => new Response(null, { status: 302, headers: { Location: "https://evil.example.com" } }),
+        fetchImpl: async () =>
+          new Response(null, { status: 302, headers: { Location: "https://evil.example.com" } }),
       }),
     ).rejects.toThrow(/redirect/i);
   });
@@ -349,9 +362,7 @@ describe("D1 backfill script", () => {
     const adapter = createMigratedTestDb();
     try {
       adapter.db.exec(sql);
-      const row = await adapter
-        .prepare("SELECT COUNT(*) AS c FROM matches")
-        .first<{ c: number }>();
+      const row = await adapter.prepare("SELECT COUNT(*) AS c FROM matches").first<{ c: number }>();
       expect(row?.c).toBe(loaded.matches.length);
     } finally {
       adapter.close();

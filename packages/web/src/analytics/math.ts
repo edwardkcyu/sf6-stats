@@ -266,11 +266,7 @@ export function selectUnlinkedProfileMr(
   if (filters.phaseId !== "all" && filters.phaseId !== latestProfileMr.phaseId) {
     return null;
   }
-  if (
-    filters.oppControlType !== "all" ||
-    filters.dateFrom !== "" ||
-    filters.dateTo !== ""
-  ) {
+  if (filters.oppControlType !== "all" || filters.dateFrom !== "" || filters.dateTo !== "") {
     return null;
   }
   return latestProfileMr;

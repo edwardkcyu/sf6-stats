@@ -745,7 +745,10 @@ export function buildExportSummary(params: {
     if (latestAnyPhaseId === null || m.phase_id > latestAnyPhaseId) {
       latestAnyPhaseId = m.phase_id;
     }
-    if (m.my_char_id === mainChar && (latestMainCharPhaseId === null || m.phase_id > latestMainCharPhaseId)) {
+    if (
+      m.my_char_id === mainChar &&
+      (latestMainCharPhaseId === null || m.phase_id > latestMainCharPhaseId)
+    ) {
       latestMainCharPhaseId = m.phase_id;
     }
 
@@ -836,7 +839,8 @@ export function buildExportSummary(params: {
   const scopedMatches =
     activePhaseScope !== null
       ? matches.filter(
-          (m) => m.phase_id === activePhaseScope.phaseId && m.my_char_id === activePhaseScope.charId,
+          (m) =>
+            m.phase_id === activePhaseScope.phaseId && m.my_char_id === activePhaseScope.charId,
         )
       : [];
 
@@ -1203,9 +1207,9 @@ export function buildExportSummary(params: {
     const newestMrMatch = mrMatchesForCharPhase[mrMatchesForCharPhase.length - 1];
     const linkedToLatestMatch = Boolean(
       newestMrMatch &&
-        newestMrMatch.my_mr_after === preferredSnapshot.master_rating &&
-        newestMrMatch.phase_id === preferredSnapshot.phase_id &&
-        preferredSnapshot.captured_at >= newestMrMatch.played_at,
+      newestMrMatch.my_mr_after === preferredSnapshot.master_rating &&
+      newestMrMatch.phase_id === preferredSnapshot.phase_id &&
+      preferredSnapshot.captured_at >= newestMrMatch.played_at,
     );
 
     latestProfileMr = {

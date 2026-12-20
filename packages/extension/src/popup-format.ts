@@ -27,11 +27,7 @@ export function formatRunTimestamp(
   }).format(new Date(timestampMs));
 }
 
-function formatFullTimestamp(
-  timestampMs: number,
-  locale?: string,
-  timeZone?: string,
-): string {
+function formatFullTimestamp(timestampMs: number, locale?: string, timeZone?: string): string {
   return new Date(timestampMs).toLocaleString(locale, timeZone ? { timeZone } : undefined);
 }
 

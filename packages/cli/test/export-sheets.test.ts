@@ -127,7 +127,9 @@ describe("Google Sheets < 1,000-row summary exporter", () => {
       });
 
       db.query("UPDATE players SET notes = 'PRIVATE_RIVAL_NOTE'").run();
-      db.query("UPDATE sessions SET focus_goal = 'PRIVATE_GOAL', notes = 'PRIVATE_SESS_NOTE'").run();
+      db.query(
+        "UPDATE sessions SET focus_goal = 'PRIVATE_GOAL', notes = 'PRIVATE_SESS_NOTE'",
+      ).run();
       db.query("UPDATE matches SET notes = 'PRIVATE_MATCH_NOTE'").run();
 
       const bundle = buildSheetsSummary(db, { charId: "ryu" });
@@ -189,11 +191,11 @@ describe("Google Sheets < 1,000-row summary exporter", () => {
     const csv = serializeCsv(
       ["name", "delta", "note"],
       [
-        ["=CMD()", -16, "ok, \"quoted\""],
+        ["=CMD()", -16, 'ok, "quoted"'],
         ["+1", 0, "@SUM(A1:A2)"],
       ],
     );
-    expect(csv).toContain("'=CMD(),-16,\"ok, \"\"quoted\"\"\"");
+    expect(csv).toContain('\'=CMD(),-16,"ok, ""quoted"""');
     expect(csv).toContain("'+1,0,'@SUM(A1:A2)");
   });
 
@@ -208,9 +210,13 @@ describe("Google Sheets < 1,000-row summary exporter", () => {
       const bundle = buildSheetsSummary(db, { charId: "ryu" });
       const csvRes = await writeSheetsCsvExport(bundle, dir);
       expect(csvRes.filesWritten).toHaveLength(3);
-      expect(await Bun.file(csvRes.phaseRollupsPath).text()).toContain("phase_id,season,phase_name");
+      expect(await Bun.file(csvRes.phaseRollupsPath).text()).toContain(
+        "phase_id,season,phase_name",
+      );
       expect(await Bun.file(csvRes.dailySummaryPath).text()).toContain("date_utc,phase_id");
-      expect(await Bun.file(csvRes.matchupMatrixPath).text()).toContain("opp_char_id,opp_control_type");
+      expect(await Bun.file(csvRes.matchupMatrixPath).text()).toContain(
+        "opp_char_id,opp_control_type",
+      );
 
       const calls: Array<{ url: string; auth: string | null; body: unknown }> = [];
       const mockFetch: typeof fetch = (async (input, init) => {
@@ -270,7 +276,14 @@ describe("Google Sheets < 1,000-row summary exporter", () => {
       db.close();
     }
 
-    const exitCode = await runExportSheetsCommand(["--db", dbPath, "--out", outDir, "--char", "ryu"]);
+    const exitCode = await runExportSheetsCommand([
+      "--db",
+      dbPath,
+      "--out",
+      outDir,
+      "--char",
+      "ryu",
+    ]);
     expect(exitCode).toBe(0);
     expect(await Bun.file(join(outDir, "phase_rollups.csv")).exists()).toBe(true);
     expect(await runCli(["export:sheets", "--help"])).toBe(0);

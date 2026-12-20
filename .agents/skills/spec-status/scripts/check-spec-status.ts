@@ -9,10 +9,7 @@ export const DOC_STATUSES = [
   "🗄️ Superseded",
 ] as const;
 
-export const ROW_STATUSES = [
-  "⬜ Not Started",
-  "✅ Done",
-] as const;
+export const ROW_STATUSES = ["⬜ Not Started", "✅ Done"] as const;
 
 export type DocStatus = (typeof DOC_STATUSES)[number];
 export type RowStatus = (typeof ROW_STATUSES)[number];
@@ -21,7 +18,7 @@ export interface TrackerRow {
   pr: string;
   scope: string;
   title: string;
-  status: RowStatus | string;
+  status: string;
   branchOrPr: string;
   notes: string;
 }
@@ -352,7 +349,9 @@ function validateRegistryFile(
   const lines = splitLines(readFileSync(readmePath, "utf8"));
 
   // 1. Validate "> **Spec Registry**: ..."
-  const registryBannerMatches = lines.filter((line) => /^>\s*\*\*Spec Registry\*\*:/.test(line.trim()));
+  const registryBannerMatches = lines.filter((line) =>
+    /^>\s*\*\*Spec Registry\*\*:/.test(line.trim()),
+  );
   if (registryBannerMatches.length !== 1) {
     errors.push(
       `spec/README.md: Expected exactly 1 '> **Spec Registry**: ...' line, found ${registryBannerMatches.length}.`,
@@ -423,7 +422,9 @@ function validateRegistryFile(
 
       const sepCells = parseTableCells(tableLines[1] ?? "");
       if (!isSeparatorRow(sepCells)) {
-        errors.push("spec/README.md: Spec Registry table is missing a valid Markdown separator row.");
+        errors.push(
+          "spec/README.md: Spec Registry table is missing a valid Markdown separator row.",
+        );
       }
 
       const seenFiles = new Set<string>();
@@ -679,9 +680,7 @@ async function main(): Promise<void> {
 
   let matchedSpecs = report.specs;
   if (specFilter) {
-    matchedSpecs = report.specs.filter(
-      (s) => s.file.toLowerCase() === specFilter.toLowerCase(),
-    );
+    matchedSpecs = report.specs.filter((s) => s.file.toLowerCase() === specFilter.toLowerCase());
     if (matchedSpecs.length === 0) {
       console.error(`ERROR: Spec '${specFilter}' not found under ${join(report.rootDir, "spec")}.`);
       process.exit(1);

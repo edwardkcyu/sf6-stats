@@ -7,10 +7,7 @@ import { checkSpecs } from "../../../.agents/skills/spec-status/scripts/check-sp
 const WORKTREE_ROOT = new URL("../../../", import.meta.url);
 const WORKTREE_CWD = Bun.fileURLToPath(WORKTREE_ROOT);
 
-function withTempWorkspace(
-  setup: (rootDir: string) => void,
-  fn: (rootDir: string) => void,
-): void {
+function withTempWorkspace(setup: (rootDir: string) => void, fn: (rootDir: string) => void): void {
   const rootDir = mkdtempSync(join(tmpdir(), "sf6-spec-status-"));
   try {
     mkdirSync(join(rootDir, "spec"), { recursive: true });
@@ -122,9 +119,9 @@ describe("spec-status multi-spec validator", () => {
       (rootDir) => {
         const report = checkSpecs({ rootDir });
         expect(report.ok).toBe(false);
-        expect(report.errors.some((e) => e.includes("Missing registry entry for 'spec/EXTRA_PLAN.md'"))).toBe(
-          true,
-        );
+        expect(
+          report.errors.some((e) => e.includes("Missing registry entry for 'spec/EXTRA_PLAN.md'")),
+        ).toBe(true);
       },
     );
   });
@@ -153,7 +150,9 @@ describe("spec-status multi-spec validator", () => {
         const report = checkSpecs({ rootDir });
         expect(report.ok).toBe(false);
         expect(
-          report.errors.some((e) => e.includes("Expected exactly 1 '> **Spec Progress**: ...' line")),
+          report.errors.some((e) =>
+            e.includes("Expected exactly 1 '> **Spec Progress**: ...' line"),
+          ),
         ).toBe(true);
       },
     );
@@ -317,7 +316,8 @@ describe("spec-status multi-spec validator", () => {
       (rootDir) => {
         writeSpecFile(rootDir, "DRAFT_FEATURE.md", {
           statusLine: "> **Spec Status**: 📝 Draft",
-          progressLine: "> **Spec Progress**: 0 / 0 PRs merged (scoping) · Last updated: 2026-12-08",
+          progressLine:
+            "> **Spec Progress**: 0 / 0 PRs merged (scoping) · Last updated: 2026-12-08",
           rows: [
             "<!--",
             "Example PR row when ready to move from 📝 Draft to ⬜ Not Started:",

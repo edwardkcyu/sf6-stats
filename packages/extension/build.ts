@@ -105,10 +105,7 @@ export async function buildExtension(
 
   const minifiedBookmarklet = (await Bun.file(bookmarkletPath).text()).trim();
   const bookmarkletUrlPath = join(outDir, "bookmarklet.url.txt");
-  await Bun.write(
-    bookmarkletUrlPath,
-    `javascript:${encodeURIComponent(minifiedBookmarklet)}\n`,
-  );
+  await Bun.write(bookmarkletUrlPath, `javascript:${encodeURIComponent(minifiedBookmarklet)}\n`);
 
   const staticFiles = ["popup.html", "popup.css"] as const;
   const copiedPaths: string[] = [];
@@ -120,8 +117,7 @@ export async function buildExtension(
 
   const manifestDest = join(outDir, "manifest.json");
   const rawManifest = (await Bun.file(join(PACKAGE_ROOT, "manifest.json")).json()) as ManifestShape;
-  const workerOrigins =
-    options.workerOrigins ?? parseWorkerOrigins(process.env.SF6_WORKER_ORIGIN);
+  const workerOrigins = options.workerOrigins ?? parseWorkerOrigins(process.env.SF6_WORKER_ORIGIN);
   if (workerOrigins.length > 0) {
     const extraPatterns = workerOrigins.map(toManifestMatchPattern);
     const hostPermissions = new Set(rawManifest.host_permissions ?? []);

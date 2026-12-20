@@ -96,7 +96,7 @@ export function buildFt2Sets(
   }
 
   const sets: SetAggregate[] = [];
-  const matchSets: MatchSetAssignment[] = new Array(sortedMatches.length);
+  const matchSets: MatchSetAssignment[] = new Array<MatchSetAssignment>(sortedMatches.length);
   const activeSetByChar = new Map<string, SetAggregate>();
 
   for (let i = 0; i < sortedMatches.length; i += 1) {

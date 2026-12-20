@@ -221,7 +221,7 @@ function makeBattlelogHtml(buildId: string, matches: unknown[], totalPages = 2):
 describe("MV3 service worker controller", () => {
   test("syncs directly without any open Buckler tab, using page-1 HTML + _next/data + /play.json + Bearer ingest", async () => {
     const mock = createMockChromeApi();
-    let clock = 1_700_000_000_000;
+    const clock = 1_700_000_000_000;
     const requests: Array<{ url: string; method: string; auth: string | null }> = [];
 
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -361,7 +361,8 @@ describe("MV3 service worker controller", () => {
     const scenarios = [
       {
         name: "HTTP 401",
-        fetchImpl: (async () => new Response("Unauthorized", { status: 401 })) as unknown as typeof fetch,
+        fetchImpl: (async () =>
+          new Response("Unauthorized", { status: 401 })) as unknown as typeof fetch,
       },
       {
         name: "login redirect",
@@ -690,10 +691,13 @@ describe("MV3 service worker controller", () => {
           seenRedirects.push(init?.redirect);
         }
         if (url.includes("/battlelog/rank") && !url.includes("_next/data")) {
-          const res = new Response(makeBattlelogHtml("b-follow", [makeRawMatch("R_F1", 100, 1600)], 1), {
-            status: 200,
-            headers: { "Content-Type": "text/html" },
-          });
+          const res = new Response(
+            makeBattlelogHtml("b-follow", [makeRawMatch("R_F1", 100, 1600)], 1),
+            {
+              status: 200,
+              headers: { "Content-Type": "text/html" },
+            },
+          );
           Object.defineProperty(res, "url", {
             value: "https://www.streetfighter.com/6/buckler/en/profile/1155748759/battlelog/rank/",
           });
@@ -804,7 +808,11 @@ describe("MV3 service worker controller", () => {
         if (url.includes("page=2")) {
           return new Response(
             JSON.stringify({
-              pageProps: { current_page: 2, total_page: 2, replay_list: [makeRawMatch("R_P2", 100, 1590)] },
+              pageProps: {
+                current_page: 2,
+                total_page: 2,
+                replay_list: [makeRawMatch("R_P2", 100, 1590)],
+              },
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
@@ -1195,7 +1203,11 @@ describe("MV3 service worker controller", () => {
     expect(
       computeNextScheduledSyncAt(
         baseNow,
-        { ...DEFAULT_AUTO_SYNC_STATE, lastSuccessSyncAt: baseNow - 3_600_000, pendingDeliveryRetry: true },
+        {
+          ...DEFAULT_AUTO_SYNC_STATE,
+          lastSuccessSyncAt: baseNow - 3_600_000,
+          pendingDeliveryRetry: true,
+        },
         DEFAULT_SETTINGS,
         nextAlarm,
       ),
@@ -1235,7 +1247,7 @@ describe("MV3 service worker controller", () => {
 
     // 2. Integration with controller.buildStatusSnapshot() + describeRunTimestamps()
     const mock = createMockChromeApi();
-    let clock = baseNow;
+    const clock = baseNow;
     let authed = true;
     const controller = createExtensionController({
       api: mock.api,
@@ -1293,7 +1305,12 @@ describe("MV3 service worker controller", () => {
     const syncedSnap = await controller.buildStatusSnapshot();
     expect(syncedSnap.lastSync?.completedAt).toBe(clock);
     expect(syncedSnap.nextScheduledSyncAt).toBe(
-      computeNextScheduledSyncAt(clock, syncedSnap.autoSync, syncedSnap.settings, syncedSnap.nextAlarmAt),
+      computeNextScheduledSyncAt(
+        clock,
+        syncedSnap.autoSync,
+        syncedSnap.settings,
+        syncedSnap.nextAlarmAt,
+      ),
     );
 
     const syncedView = describeRunTimestamps(syncedSnap, "en-US", "UTC");

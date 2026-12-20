@@ -105,9 +105,7 @@ async function runBookmarklet(): Promise<void> {
     const context =
       win.__NEXT_DATA__ !== undefined
         ? extractNextDataContext(win.__NEXT_DATA__)
-        : extractNextDataFromHtmlText(
-            document.getElementById("__NEXT_DATA__")?.textContent ?? "",
-          );
+        : extractNextDataFromHtmlText(document.getElementById("__NEXT_DATA__")?.textContent ?? "");
 
     const parsedUrl = parseBucklerProfileUrl(window.location.href);
     const cfnId = parsedUrl?.cfnId ?? context.cfnId ?? DEFAULT_CFN_ID;
@@ -164,8 +162,9 @@ async function runBookmarklet(): Promise<void> {
     const delivery = await deliverCaptureBatch(batch, {
       mode: "auto",
       serverUrl: DEFAULT_SERVER_URL,
-      downloadBatch: async (filename, jsonText) => {
+      downloadBatch: (filename, jsonText) => {
         triggerBrowserDownload(filename, jsonText);
+        return Promise.resolve();
       },
     });
 

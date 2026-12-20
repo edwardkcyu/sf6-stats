@@ -10,11 +10,7 @@ import {
   type PrivateNotes,
 } from "@sf6-stats/shared";
 import { runCli } from "../src";
-import {
-  formatSessionRecapCard,
-  getSessionRecap,
-  runRecapCommand,
-} from "../src/commands/recap";
+import { formatSessionRecapCard, getSessionRecap, runRecapCommand } from "../src/commands/recap";
 import {
   formatRivalDetailCard,
   formatRivalsTable,
@@ -47,7 +43,9 @@ afterEach(async () => {
   }
 });
 
-function makeMatch(overrides: Partial<ArchiveMatch> & { replay_id: string; played_at: number }): ArchiveMatch {
+function makeMatch(
+  overrides: Partial<ArchiveMatch> & { replay_id: string; played_at: number },
+): ArchiveMatch {
   return {
     v: 1,
     phase_id: 14,
@@ -76,11 +74,7 @@ function makeMatch(overrides: Partial<ArchiveMatch> & { replay_id: string; playe
   };
 }
 
-async function seedTestDb(
-  dbPath: string,
-  matches: readonly ArchiveMatch[],
-  notes?: PrivateNotes,
-) {
+async function seedTestDb(dbPath: string, matches: readonly ArchiveMatch[], notes?: PrivateNotes) {
   const phases = await loadPhaseDefinitions();
   const db = openDatabase({ path: dbPath, applySchema: true });
   seedPhases(db, phases);
@@ -561,7 +555,9 @@ describe("sf6 rivals", () => {
 
       const card = formatRivalDetailCard(detail!);
       expect(card).toContain("KenMainJP (CFN 2948103741) [RIVAL]");
-      expect(card).toContain("Profile:   https://www.streetfighter.com/6/buckler/en/profile/2948103741");
+      expect(card).toContain(
+        "Profile:   https://www.streetfighter.com/6/buckler/en/profile/2948103741",
+      );
       expect(card).toContain("Aliases:   OldKenAlias");
       expect(card).toContain("Lifetime:  2-3 (40.0%) | 0 MR [5g]");
       expect(card).toContain("Phase 14:  2-1 (66.7%) | +8 MR [3g]");

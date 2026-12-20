@@ -476,7 +476,14 @@ describe("buildBucklerProfileUrl", () => {
   });
 
   test("returns null for non-positive, non-integer, or unsafe CFN IDs", () => {
-    for (const invalid of [0, -1, 12.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+    for (const invalid of [
+      0,
+      -1,
+      12.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
       expect(buildBucklerProfileUrl(invalid)).toBeNull();
     }
   });

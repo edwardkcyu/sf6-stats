@@ -25,8 +25,10 @@ export function FilterBar({
   const dateFromInput = useId();
   const dateToInput = useId();
 
-  const minDate = options.minPlayedAt !== null ? formatLocalDateKey(options.minPlayedAt) : undefined;
-  const maxDate = options.maxPlayedAt !== null ? formatLocalDateKey(options.maxPlayedAt) : undefined;
+  const minDate =
+    options.minPlayedAt !== null ? formatLocalDateKey(options.minPlayedAt) : undefined;
+  const maxDate =
+    options.maxPlayedAt !== null ? formatLocalDateKey(options.maxPlayedAt) : undefined;
 
   const isDirty =
     filters.charId !== defaultFilters.charId ||
