@@ -710,3 +710,282 @@ describe("D1 read optimization (0002_read_stats, query plans, triggers, single-p
     }
   });
 });
+
+function insertBattleStatsRow(
+  db: SqliteD1Adapter,
+  overrides: Partial<{
+    capturedAt: number;
+    phaseId: number;
+    myCfnId: number;
+    seasonId: number | null;
+    cornerTimeSec: number;
+    corneredTimeSec: number;
+    rankCount: number;
+    casualCount: number;
+    hubCount: number;
+    customCount: number;
+  }> = {},
+) {
+  db.db
+    .query(
+      `INSERT INTO battle_stats_snapshots (
+        captured_at, phase_id, my_cfn_id, season_id,
+        corner_time_sec, cornered_time_sec,
+        rank_match_play_count, casual_match_play_count,
+        battle_hub_match_play_count, custom_room_match_play_count,
+        extra_stats_json, raw_source
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 'buckler-play')`,
+    )
+    .run(
+      overrides.capturedAt ?? 1796000100,
+      overrides.phaseId ?? 14,
+      overrides.myCfnId ?? DEFAULT_CFN_ID,
+      overrides.seasonId ?? 14,
+      overrides.cornerTimeSec ?? 4.8,
+      overrides.corneredTimeSec ?? 12.5,
+      overrides.rankCount ?? 3358,
+      overrides.casualCount ?? 3294,
+      overrides.hubCount ?? 111,
+      overrides.customCount ?? 46,
+    );
+}
+
+describe("GET /api/play-stats (Corner Pressure snapshots)", () => {
+  test("returns empty response when no matches or snapshots exist", async () => {
+    const { db, env } = createSeededEnv();
+    try {
+      const res = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/play-stats"),
+        env,
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        scope: { cfnId: number; phaseId: number | "all"; profileWide: boolean };
+        latest: unknown;
+        snapshots: unknown[];
+      };
+      expect(body).toEqual({
+        scope: { cfnId: DEFAULT_CFN_ID, phaseId: "all", profileWide: true },
+        latest: null,
+        snapshots: [],
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  test("resolves default phase via battle_stats_snapshots fallback and match_phase_stats first", async () => {
+    const { db, env } = createSeededEnv();
+    try {
+      insertBattleStatsRow(db, { capturedAt: 1790000100, phaseId: 13 });
+      const fallbackRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/play-stats"),
+        env,
+      );
+      expect(fallbackRes.status).toBe(200);
+      const fallbackBody = (await fallbackRes.json()) as {
+        scope: { phaseId: number | "all" };
+        snapshots: Array<{ phaseId: number }>;
+      };
+      expect(fallbackBody.scope.phaseId).toBe(13);
+      expect(fallbackBody.snapshots).toHaveLength(1);
+
+      insertMatchRow(db, { replayId: "PHASE_PREF_1", phaseId: 14, playedAt: 1796000000 });
+      const matchPrefRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/play-stats"),
+        env,
+      );
+      expect(matchPrefRes.status).toBe(200);
+      const matchPrefBody = (await matchPrefRes.json()) as {
+        scope: { phaseId: number | "all" };
+        snapshots: Array<{ phaseId: number }>;
+      };
+      expect(matchPrefBody.scope.phaseId).toBe(14);
+      expect(matchPrefBody.snapshots).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("filters by phase and date bounds, ignores char/control, and computes boundary deltas", async () => {
+    const { db, env } = createSeededEnv();
+    try {
+      // Phase 13 prior row
+      insertBattleStatsRow(db, {
+        capturedAt: 1790000100,
+        phaseId: 13,
+        cornerTimeSec: 4.5,
+        corneredTimeSec: 13.0,
+        rankCount: 3350,
+        casualCount: 3290,
+        hubCount: 110,
+        customCount: 45,
+      });
+      // Phase 14 first row (excluded when fromTs = 1796000200, used as prior boundary)
+      insertBattleStatsRow(db, {
+        capturedAt: 1796000100,
+        phaseId: 14,
+        cornerTimeSec: 4.8,
+        corneredTimeSec: 12.5,
+        rankCount: 3358,
+        casualCount: 3294,
+        hubCount: 111,
+        customCount: 46,
+      });
+      // Phase 14 second row
+      insertBattleStatsRow(db, {
+        capturedAt: 1796000200,
+        phaseId: 14,
+        cornerTimeSec: 5.2,
+        corneredTimeSec: 11.8,
+        rankCount: 3360,
+        casualCount: 3298,
+        hubCount: 111,
+        customCount: 46,
+      });
+
+      // char and control are ignored even when set to non-default/unusual values
+      const allRes = await handleWorkerRequest(
+        new Request(
+          "https://sf6-stats.example.workers.dev/api/play-stats?phase=all&char=ken&control=modern",
+        ),
+        env,
+      );
+      expect(allRes.status).toBe(200);
+      const allBody = (await allRes.json()) as {
+        scope: { cfnId: number; phaseId: number | "all"; profileWide: boolean };
+        latest: {
+          cornerDiffSec: number;
+          cornerSharePct: number | null;
+          deltas: {
+            totalDelta: number | null;
+            rankDelta: number | null;
+            casualDelta: number | null;
+          };
+        };
+        snapshots: Array<{
+          cornerDiffSec: number;
+          cornerSharePct: number | null;
+          deltas: {
+            totalDelta: number | null;
+            rankDelta: number | null;
+            casualDelta: number | null;
+            battleHubDelta: number | null;
+            customRoomDelta: number | null;
+            cornerTimeDelta: number | null;
+            corneredTimeDelta: number | null;
+            cornerDiffDelta: number | null;
+          };
+        }>;
+      };
+      expect(allBody.scope).toEqual({ cfnId: DEFAULT_CFN_ID, phaseId: "all", profileWide: true });
+      expect(allBody.snapshots).toHaveLength(3);
+      // First-ever snapshot has null deltas
+      expect(allBody.snapshots[0]!.deltas.totalDelta).toBeNull();
+      // Second snapshot matches calibrated live metrics
+      expect(allBody.snapshots[1]!.cornerDiffSec).toBe(-7.7);
+      expect(allBody.snapshots[1]!.cornerSharePct).toBe(27.7);
+      // Latest snapshot delta vs second
+      expect(allBody.latest.cornerDiffSec).toBe(-6.6);
+      expect(allBody.latest.cornerSharePct).toBe(30.6);
+      expect(allBody.latest.deltas.rankDelta).toBe(2);
+      expect(allBody.latest.deltas.casualDelta).toBe(4);
+      expect(allBody.latest.deltas.totalDelta).toBe(6);
+
+      // Filtered by phase=14 and fromTs=1796000200 still fetches the prior boundary row
+      const filteredRes = await handleWorkerRequest(
+        new Request(
+          "https://sf6-stats.example.workers.dev/api/play-stats?phase=14&fromTs=1796000200",
+        ),
+        env,
+      );
+      expect(filteredRes.status).toBe(200);
+      const filteredBody = (await filteredRes.json()) as {
+        snapshots: Array<{
+          capturedAt: number;
+          deltas: {
+            totalDelta: number | null;
+            rankDelta: number | null;
+            casualDelta: number | null;
+          };
+        }>;
+      };
+      expect(filteredBody.snapshots).toHaveLength(1);
+      expect(filteredBody.snapshots[0]!.capturedAt).toBe(1796000200);
+      expect(filteredBody.snapshots[0]!.deltas.rankDelta).toBe(2);
+      expect(filteredBody.snapshots[0]!.deltas.casualDelta).toBe(4);
+      expect(filteredBody.snapshots[0]!.deltas.totalDelta).toBe(6);
+
+      // Invalid params return 400
+      for (const badUrl of [
+        "https://sf6-stats.example.workers.dev/api/play-stats?phase=-1",
+        "https://sf6-stats.example.workers.dev/api/play-stats?from=2026-12-10&fromTs=1796000000",
+        "https://sf6-stats.example.workers.dev/api/play-stats?fromTs=2000&toTs=1000",
+      ]) {
+        const badRes = await handleWorkerRequest(new Request(badUrl), env);
+        expect(badRes.status).toBe(400);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  test("EXPLAIN QUERY PLAN uses covering indexes for all battle_stats_snapshots queries", () => {
+    const db = createMigratedTestDb();
+    try {
+      const latestPlan = explainQueryPlan(
+        db,
+        `SELECT phase_id, corner_time_sec FROM battle_stats_snapshots
+         WHERE my_cfn_id = ${DEFAULT_CFN_ID}
+         ORDER BY captured_at DESC, snapshot_id DESC
+         LIMIT 1`,
+      ).join(" ");
+      expect(latestPlan).toContain("idx_battle_stats_cfn_time");
+      expect(latestPlan).not.toContain("SCAN battle_stats_snapshots");
+      expect(latestPlan).not.toContain("TEMP B-TREE");
+
+      const phasePlan = explainQueryPlan(
+        db,
+        `SELECT snapshot_id, captured_at FROM battle_stats_snapshots
+         WHERE my_cfn_id = ${DEFAULT_CFN_ID} AND phase_id = 14
+         ORDER BY captured_at ASC, snapshot_id ASC`,
+      ).join(" ");
+      expect(phasePlan).toContain("idx_battle_stats_cfn_phase_time");
+      expect(phasePlan).not.toContain("SCAN battle_stats_snapshots");
+      expect(phasePlan).not.toContain("TEMP B-TREE");
+
+      const allPhasePlan = explainQueryPlan(
+        db,
+        `SELECT snapshot_id, captured_at FROM battle_stats_snapshots
+         WHERE my_cfn_id = ${DEFAULT_CFN_ID}
+         ORDER BY captured_at ASC, snapshot_id ASC`,
+      ).join(" ");
+      expect(allPhasePlan).toContain("idx_battle_stats_cfn_time");
+      expect(allPhasePlan).not.toContain("SCAN battle_stats_snapshots");
+      expect(allPhasePlan).not.toContain("TEMP B-TREE");
+
+      const priorBoundaryPlan = explainQueryPlan(
+        db,
+        `SELECT snapshot_id, captured_at FROM battle_stats_snapshots
+         WHERE my_cfn_id = ${DEFAULT_CFN_ID}
+           AND captured_at <= 1796000200
+           AND (captured_at < 1796000200 OR snapshot_id < 5)
+         ORDER BY captured_at DESC, snapshot_id DESC
+         LIMIT 1`,
+      ).join(" ");
+      expect(priorBoundaryPlan).toContain("idx_battle_stats_cfn_time");
+      expect(priorBoundaryPlan).not.toContain("SCAN battle_stats_snapshots");
+      expect(priorBoundaryPlan).not.toContain("TEMP B-TREE");
+
+      const fallbackPhasePlan = explainQueryPlan(
+        db,
+        `SELECT MAX(phase_id) AS latest_phase FROM battle_stats_snapshots
+         WHERE my_cfn_id = ${DEFAULT_CFN_ID}`,
+      ).join(" ");
+      expect(fallbackPhasePlan).toContain("idx_battle_stats_cfn_phase_time");
+      expect(fallbackPhasePlan).not.toContain("SCAN battle_stats_snapshots");
+    } finally {
+      db.close();
+    }
+  });
+});

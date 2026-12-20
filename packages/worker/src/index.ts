@@ -9,6 +9,7 @@ import {
   handleHealth,
   handleHistory,
   handleKnownReplays,
+  handlePlayStats,
   handleTrajectory,
 } from "./queries";
 
@@ -151,6 +152,14 @@ export async function handleWorkerRequest(
       return jsonResponse(history, 200, publicReadHeaders("sf6-history", cors.headers));
     }
 
+    if (pathname === "/api/play-stats") {
+      if (method !== "GET") {
+        return methodNotAllowed("GET, OPTIONS", cors.headers);
+      }
+      const playStats = await handlePlayStats(env.DB, url, config);
+      return jsonResponse(playStats, 200, publicReadHeaders("sf6-play-stats", cors.headers));
+    }
+
     if (pathname === "/api/known-replays") {
       if (method !== "GET") {
         return methodNotAllowed("GET, OPTIONS", cors.headers);
@@ -205,7 +214,10 @@ export async function handleWorkerRequest(
         primaryCharId: config.primaryCharId,
       });
 
-      const hasMutations = result.insertedCount > 0 || result.snapshotsInserted > 0;
+      const hasMutations =
+        result.insertedCount > 0 ||
+        result.snapshotsInserted > 0 ||
+        result.battleStatsSnapshotsInserted > 0;
       const shouldPurge = purgeMode === "force" || (purgeMode === "auto" && hasMutations);
       let cachePurged = false;
       if (shouldPurge && ctx?.cache) {
@@ -242,6 +254,8 @@ export async function handleWorkerRequest(
         duplicateCount: result.duplicateCount,
         snapshotsReceived: result.snapshotsReceived,
         snapshotsInserted: result.snapshotsInserted,
+        battleStatsSnapshotsReceived: result.battleStatsSnapshotsReceived,
+        battleStatsSnapshotsInserted: result.battleStatsSnapshotsInserted,
         tailSettlementsCount: result.tailSettlements.length,
         cachePurged,
       });

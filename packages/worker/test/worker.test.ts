@@ -1,5 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { ArchiveMatchSchema, DEFAULT_CFN_ID, RatingSnapshotSchema } from "@sf6-stats/shared";
+import {
+  ArchiveMatchSchema,
+  BATTLE_STATS_EXTRA_KEYS,
+  BattleStatsSnapshotSchema,
+  DEFAULT_CFN_ID,
+  RatingSnapshotSchema,
+  type BattleStatsExtra,
+} from "@sf6-stats/shared";
 import type {
   ExecutionContextLike,
   WorkerCachePurgeOptions,
@@ -981,6 +988,7 @@ describe("Cloudflare Worker API", () => {
         { path: "/api/health", tag: "sf6-read, sf6-health" },
         { path: "/api/trajectory", tag: "sf6-read, sf6-trajectory" },
         { path: "/api/history", tag: "sf6-read, sf6-history" },
+        { path: "/api/play-stats", tag: "sf6-read, sf6-play-stats" },
       ];
 
       for (const ep of publicEndpoints) {
@@ -1324,6 +1332,383 @@ describe("Cloudflare Worker API", () => {
     } finally {
       logSpy.mockRestore();
       warnSpy.mockRestore();
+      db.close();
+    }
+  });
+});
+
+function makeBattleStatsExtra(overrides: Partial<BattleStatsExtra> = {}): BattleStatsExtra {
+  const base = {} as BattleStatsExtra;
+  for (const key of BATTLE_STATS_EXTRA_KEYS) {
+    base[key] = 1;
+  }
+  return { ...base, ...overrides };
+}
+
+function makeBattleStatsPayload(
+  overrides: Partial<{
+    corner_time_sec: number;
+    cornered_time_sec: number;
+    rank_match_play_count: number;
+    casual_match_play_count: number;
+    battle_hub_match_play_count: number;
+    custom_room_match_play_count: number;
+    extra: BattleStatsExtra;
+  }> = {},
+) {
+  return {
+    corner_time_sec: overrides.corner_time_sec ?? 4.8,
+    cornered_time_sec: overrides.cornered_time_sec ?? 12.5,
+    rank_match_play_count: overrides.rank_match_play_count ?? 3358,
+    casual_match_play_count: overrides.casual_match_play_count ?? 3294,
+    battle_hub_match_play_count: overrides.battle_hub_match_play_count ?? 111,
+    custom_room_match_play_count: overrides.custom_room_match_play_count ?? 46,
+    extra: overrides.extra ?? makeBattleStatsExtra(),
+  };
+}
+
+describe("Cloudflare Worker battle_stats ingest, cache purge & export", () => {
+  test("change-gated battle_stats dedup inserts on change, skips identical, and purges cache on Casual-only session", async () => {
+    const { db, env } = createTestEnv();
+    const purgeCalls: WorkerCachePurgeOptions[] = [];
+    const ctx: ExecutionContextLike = {
+      waitUntil() {},
+      passThroughOnException() {},
+      cache: {
+        async purge(options): Promise<WorkerCachePurgeResult> {
+          purgeCalls.push(options);
+          return { success: true, errors: [] };
+        },
+      },
+    };
+
+    try {
+      const firstPayload = {
+        playSnapshot: {
+          capturedAt: 1796000100,
+          cfnId: DEFAULT_CFN_ID,
+          seasonId: 14,
+          characters: [],
+          battleStats: makeBattleStatsPayload(),
+        },
+      };
+
+      const res1 = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(firstPayload),
+        }),
+        env,
+        ctx,
+      );
+      expect(res1.status).toBe(200);
+      const body1 = (await res1.json()) as {
+        insertedCount: number;
+        snapshotsInserted: number;
+        battleStatsSnapshotsReceived: number;
+        battleStatsSnapshotsInserted: number;
+      };
+      expect(body1.insertedCount).toBe(0);
+      expect(body1.snapshotsInserted).toBe(0);
+      expect(body1.battleStatsSnapshotsReceived).toBe(1);
+      expect(body1.battleStatsSnapshotsInserted).toBe(1);
+      expect(purgeCalls).toEqual([{ tags: ["sf6-read"] }]);
+
+      // Identical values with a newer capturedAt must skip insert and NOT purge cache.
+      const resDup = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            playSnapshot: {
+              capturedAt: 1796000200,
+              cfnId: DEFAULT_CFN_ID,
+              seasonId: 14,
+              characters: [],
+              battleStats: makeBattleStatsPayload(),
+            },
+          }),
+        }),
+        env,
+        ctx,
+      );
+      expect(resDup.status).toBe(200);
+      const bodyDup = (await resDup.json()) as {
+        battleStatsSnapshotsReceived: number;
+        battleStatsSnapshotsInserted: number;
+      };
+      expect(bodyDup.battleStatsSnapshotsReceived).toBe(1);
+      expect(bodyDup.battleStatsSnapshotsInserted).toBe(0);
+      expect(purgeCalls).toHaveLength(1);
+
+      // Casual-only increment inserts 1 row and purges sf6-read.
+      const resCasual = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            playSnapshot: {
+              capturedAt: 1796000300,
+              cfnId: DEFAULT_CFN_ID,
+              seasonId: 14,
+              characters: [],
+              battleStats: makeBattleStatsPayload({
+                casual_match_play_count: 3298,
+                corner_time_sec: 5.2,
+              }),
+            },
+          }),
+        }),
+        env,
+        ctx,
+      );
+      expect(resCasual.status).toBe(200);
+      const bodyCasual = (await resCasual.json()) as { battleStatsSnapshotsInserted: number };
+      expect(bodyCasual.battleStatsSnapshotsInserted).toBe(1);
+      expect(purgeCalls).toHaveLength(2);
+
+      // Single extra field change inserts 1 row and purges sf6-read.
+      const resExtra = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            playSnapshot: {
+              capturedAt: 1796000400,
+              cfnId: DEFAULT_CFN_ID,
+              seasonId: 14,
+              characters: [],
+              battleStats: makeBattleStatsPayload({
+                casual_match_play_count: 3298,
+                corner_time_sec: 5.2,
+                extra: makeBattleStatsExtra({ just_parry: 7 }),
+              }),
+            },
+          }),
+        }),
+        env,
+        ctx,
+      );
+      expect(resExtra.status).toBe(200);
+      const bodyExtra = (await resExtra.json()) as { battleStatsSnapshotsInserted: number };
+      expect(bodyExtra.battleStatsSnapshotsInserted).toBe(1);
+      expect(purgeCalls).toHaveLength(3);
+
+      // Phase change inserts 1 row even with identical stats.
+      const resPhase = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            playSnapshot: {
+              capturedAt: 1790000100, // Phase 13
+              cfnId: DEFAULT_CFN_ID,
+              seasonId: 13,
+              characters: [],
+              battleStats: makeBattleStatsPayload({
+                casual_match_play_count: 3298,
+                corner_time_sec: 5.2,
+                extra: makeBattleStatsExtra({ just_parry: 7 }),
+              }),
+            },
+          }),
+        }),
+        env,
+        ctx,
+      );
+      expect(resPhase.status).toBe(200);
+      const bodyPhase = (await resPhase.json()) as { battleStatsSnapshotsInserted: number };
+      expect(bodyPhase.battleStatsSnapshotsInserted).toBe(1);
+      expect(purgeCalls).toHaveLength(4);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("rejects invalid/unknown battleStats fields and mismatched pre-normalized CFN ID", async () => {
+    const { db, env } = createTestEnv();
+    try {
+      const badUnknownRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            playSnapshot: {
+              capturedAt: 1796000100,
+              cfnId: DEFAULT_CFN_ID,
+              characters: [],
+              battleStats: {
+                ...makeBattleStatsPayload(),
+                rival_ai_highest_league_rank_txt: "Master",
+              },
+            },
+          }),
+        }),
+        env,
+      );
+      expect(badUnknownRes.status).toBe(400);
+
+      const okPreNormRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            archiveMatches: [],
+            battleStatsSnapshots: [
+              {
+                v: 1,
+                captured_at: 1796000100,
+                phase_id: 14,
+                my_cfn_id: DEFAULT_CFN_ID,
+                season_id: 14,
+                ...makeBattleStatsPayload(),
+                raw_source: "buckler-play",
+              },
+            ],
+          }),
+        }),
+        env,
+      );
+      expect(okPreNormRes.status).toBe(200);
+      const okBody = (await okPreNormRes.json()) as { battleStatsSnapshotsInserted: number };
+      expect(okBody.battleStatsSnapshotsInserted).toBe(1);
+
+      const wrongCfnRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            archiveMatches: [],
+            battleStatsSnapshots: [
+              {
+                v: 1,
+                captured_at: 1796000200,
+                phase_id: 14,
+                my_cfn_id: 999999999,
+                ...makeBattleStatsPayload({ casual_match_play_count: 3295 }),
+                raw_source: "buckler-play",
+              },
+            ],
+          }),
+        }),
+        env,
+      );
+      expect(wrongCfnRes.status).toBe(400);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("serves auth-guarded keyset-paginated GET /api/export.jsonl?type=play_stats and rejects invalid type", async () => {
+    const { db, env } = createTestEnv({
+      ALLOWED_EXTENSION_IDS: "abcdefghijklmnopabcdefghijklmnop",
+    });
+    try {
+      const unauthRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/export.jsonl?type=play_stats"),
+        env,
+      );
+      expect(unauthRes.status).toBe(401);
+
+      const badOriginRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/export.jsonl?type=play_stats", {
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            Origin: "https://evil.example.com",
+          },
+        }),
+        env,
+      );
+      expect(badOriginRes.status).toBe(403);
+
+      const badTypeRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/export.jsonl?type=unknown", {
+          headers: { Authorization: `Bearer ${VALID_TOKEN}` },
+        }),
+        env,
+      );
+      expect(badTypeRes.status).toBe(400);
+
+      // Insert 5 rows including tied captured_at timestamps.
+      const rows = [
+        { captured_at: 1796000100, casual: 3294 },
+        { captured_at: 1796000100, casual: 3295 },
+        { captured_at: 1796000200, casual: 3296 },
+        { captured_at: 1796000200, casual: 3297 },
+        { captured_at: 1796000300, casual: 3298 },
+      ];
+      const ingestRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            archiveMatches: [],
+            battleStatsSnapshots: rows.map((r) => ({
+              v: 1,
+              captured_at: r.captured_at,
+              phase_id: 14,
+              my_cfn_id: DEFAULT_CFN_ID,
+              season_id: 14,
+              ...makeBattleStatsPayload({ casual_match_play_count: r.casual }),
+              raw_source: "buckler-play",
+            })),
+          }),
+        }),
+        env,
+      );
+      expect(ingestRes.status).toBe(200);
+      const ingestBody = (await ingestRes.json()) as { battleStatsSnapshotsInserted: number };
+      expect(ingestBody.battleStatsSnapshotsInserted).toBe(5);
+
+      const stream = handleExportJsonl(
+        db,
+        new URL("https://sf6-stats.example.workers.dev/api/export.jsonl?type=play_stats"),
+        2,
+      );
+      const text = await new Response(stream).text();
+      const lines = text.trim().split("\n");
+      expect(lines).toHaveLength(5);
+      const parsed = lines.map((line) => BattleStatsSnapshotSchema.parse(JSON.parse(line)));
+      expect(parsed.map((p) => p.casual_match_play_count)).toEqual([3294, 3295, 3296, 3297, 3298]);
+
+      const httpRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/export.jsonl?type=play_stats", {
+          headers: { Authorization: `Bearer ${VALID_TOKEN}` },
+        }),
+        env,
+      );
+      expect(httpRes.status).toBe(200);
+      expect(httpRes.headers.get("Content-Type")).toBe("application/x-ndjson; charset=utf-8");
+      expect(httpRes.headers.get("Cache-Control")).toBe("no-store");
+    } finally {
       db.close();
     }
   });

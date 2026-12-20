@@ -1,14 +1,17 @@
 import {
   ArchiveMatchSchema,
+  BattleStatsSnapshotSchema,
   DEFAULT_CFN_ID,
   DEFAULT_MAIN_CHAR,
   RatingSnapshotSchema,
+  canonicalizeBattleStatsExtra,
   computeMatchRatings,
   extractPlaySnapshotFromPayload,
   normalizeBucklerPayload,
   normalizePlaySnapshot,
   sortMatchesChronologically,
   type ArchiveMatch,
+  type BattleStatsSnapshot,
   type MatchRatingDelta,
   type MatchResult,
   type NormalizationItemError,
@@ -87,6 +90,17 @@ export interface D1SnapshotRow {
   raw_source: RatingSnapshot["raw_source"];
 }
 
+export interface D1BattleStatsRow {
+  phase_id: number;
+  corner_time_sec: number;
+  cornered_time_sec: number;
+  rank_match_play_count: number;
+  casual_match_play_count: number;
+  battle_hub_match_play_count: number;
+  custom_room_match_play_count: number;
+  extra_stats_json: string;
+}
+
 export interface IngestD1Options {
   phases: readonly PhaseDefinition[];
   trackedCfnId?: number;
@@ -110,6 +124,8 @@ export interface IngestD1Result {
   snapshotsReceived: number;
   snapshotsInserted: number;
   snapshotsArchived: number;
+  battleStatsSnapshotsReceived: number;
+  battleStatsSnapshotsInserted: number;
   tailSettlements: TailSettlementDiagnostic[];
 }
 
@@ -197,6 +213,7 @@ interface ParsedIngestPayload {
   receivedCount: number;
   matches: ArchiveMatch[];
   snapshots: RatingSnapshot[];
+  battleStatsSnapshots: BattleStatsSnapshot[];
   skippedNonRanked: number;
   skippedOtherPlayer: number;
 }
@@ -220,7 +237,11 @@ export function parseIngestPayload(
     !Array.isArray(payload) &&
     "archiveMatches" in payload
   ) {
-    const record = payload as { archiveMatches?: unknown; ratingSnapshots?: unknown };
+    const record = payload as {
+      archiveMatches?: unknown;
+      ratingSnapshots?: unknown;
+      battleStatsSnapshots?: unknown;
+    };
     if (!Array.isArray(record.archiveMatches)) {
       throw new IngestValidationError("archiveMatches must be an array");
     }
@@ -291,10 +312,46 @@ export function parseIngestPayload(
       return parsedSnapshot;
     });
 
+    const rawBattleStatsSnapshots = record.battleStatsSnapshots ?? [];
+    if (!Array.isArray(rawBattleStatsSnapshots)) {
+      throw new IngestValidationError("battleStatsSnapshots must be an array");
+    }
+    const battleStatsSnapshots = rawBattleStatsSnapshots.map((item, idx) => {
+      let parsedBattleStats: BattleStatsSnapshot;
+      try {
+        parsedBattleStats = BattleStatsSnapshotSchema.parse(item);
+      } catch (error) {
+        throw new IngestValidationError(
+          `Invalid battleStatsSnapshots[${idx}]: ${error instanceof Error ? error.message : String(error)}`,
+          [
+            {
+              index: idx,
+              code: "schema_validation",
+              message: error instanceof Error ? error.message : String(error),
+            },
+          ],
+        );
+      }
+      if (parsedBattleStats.my_cfn_id !== trackedCfnId) {
+        throw new IngestValidationError(
+          `battleStatsSnapshots[${idx}] my_cfn_id=${parsedBattleStats.my_cfn_id} does not match tracked CFN ID ${trackedCfnId}`,
+          [
+            {
+              index: idx,
+              code: "player_not_found",
+              message: `Expected my_cfn_id=${trackedCfnId}, got ${parsedBattleStats.my_cfn_id}`,
+            },
+          ],
+        );
+      }
+      return parsedBattleStats;
+    });
+
     return {
       receivedCount: matches.length,
       matches,
       snapshots,
+      battleStatsSnapshots,
       skippedNonRanked: 0,
       skippedOtherPlayer: 0,
     };
@@ -339,6 +396,9 @@ export function parseIngestPayload(
     receivedCount: normalized.receivedCount,
     matches: normalized.matches,
     snapshots: normalizedPlay?.snapshots ?? [],
+    battleStatsSnapshots: normalizedPlay?.battleStatsSnapshot
+      ? [normalizedPlay.battleStatsSnapshot]
+      : [],
     skippedNonRanked: normalized.skippedNonRanked,
     skippedOtherPlayer: normalized.skippedOtherPlayer,
   };
@@ -501,6 +561,81 @@ export async function ingestIntoD1(
     }
   }
 
+  for (const bs of parsed.battleStatsSnapshots) {
+    if (!phaseById.has(bs.phase_id)) {
+      throw new IngestValidationError(
+        `Battle stats snapshot at ${bs.captured_at} references unknown phase_id=${bs.phase_id}`,
+      );
+    }
+  }
+
+  // Change-gated deduplication for battle_stats_snapshots (1 index seek per unique CFN ID).
+  const newBattleStatsSnapshots: Array<{ snapshot: BattleStatsSnapshot; extraStatsJson: string }> =
+    [];
+  if (parsed.battleStatsSnapshots.length > 0) {
+    const sortedBattleStats = [...parsed.battleStatsSnapshots].sort(
+      (a, b) => a.captured_at - b.captured_at,
+    );
+    const uniqueCfnIds = new Set<number>(sortedBattleStats.map((bs) => bs.my_cfn_id));
+    const latestBattleStatsByCfn = new Map<number, D1BattleStatsRow | null>();
+
+    for (const cfnId of uniqueCfnIds) {
+      const latestRow = await db
+        .prepare(
+          `SELECT phase_id, corner_time_sec, cornered_time_sec,
+                  rank_match_play_count, casual_match_play_count,
+                  battle_hub_match_play_count, custom_room_match_play_count,
+                  extra_stats_json
+           FROM battle_stats_snapshots
+           WHERE my_cfn_id = ?
+           ORDER BY captured_at DESC, snapshot_id DESC
+           LIMIT 1`,
+        )
+        .bind(cfnId)
+        .first<D1BattleStatsRow>();
+      latestBattleStatsByCfn.set(cfnId, latestRow);
+    }
+
+    for (const item of sortedBattleStats) {
+      const cornerTimeSec = Object.is(item.corner_time_sec, -0) ? 0 : item.corner_time_sec;
+      const corneredTimeSec = Object.is(item.cornered_time_sec, -0) ? 0 : item.cornered_time_sec;
+      const extraStatsJson = canonicalizeBattleStatsExtra(item.extra);
+      const prev = latestBattleStatsByCfn.get(item.my_cfn_id) ?? null;
+
+      const isIdentical =
+        prev !== null &&
+        prev.phase_id === item.phase_id &&
+        prev.corner_time_sec === cornerTimeSec &&
+        prev.cornered_time_sec === corneredTimeSec &&
+        prev.rank_match_play_count === item.rank_match_play_count &&
+        prev.casual_match_play_count === item.casual_match_play_count &&
+        prev.battle_hub_match_play_count === item.battle_hub_match_play_count &&
+        prev.custom_room_match_play_count === item.custom_room_match_play_count &&
+        prev.extra_stats_json === extraStatsJson;
+
+      if (isIdentical) {
+        continue;
+      }
+
+      const normalizedItem: BattleStatsSnapshot = {
+        ...item,
+        corner_time_sec: cornerTimeSec,
+        cornered_time_sec: corneredTimeSec,
+      };
+      newBattleStatsSnapshots.push({ snapshot: normalizedItem, extraStatsJson });
+      latestBattleStatsByCfn.set(item.my_cfn_id, {
+        phase_id: normalizedItem.phase_id,
+        corner_time_sec: normalizedItem.corner_time_sec,
+        cornered_time_sec: normalizedItem.cornered_time_sec,
+        rank_match_play_count: normalizedItem.rank_match_play_count,
+        casual_match_play_count: normalizedItem.casual_match_play_count,
+        battle_hub_match_play_count: normalizedItem.battle_hub_match_play_count,
+        custom_room_match_play_count: normalizedItem.custom_room_match_play_count,
+        extra_stats_json: extraStatsJson,
+      });
+    }
+  }
+
   const existingReplayIds = await fetchExistingReplayIds(
     db,
     uniqueIncomingMatches.map((m) => m.replay_id),
@@ -656,7 +791,11 @@ export async function ingestIntoD1(
     newSnapshots.push(item);
   }
 
-  if (newMatches.length === 0 && newSnapshots.length === 0) {
+  if (
+    newMatches.length === 0 &&
+    newSnapshots.length === 0 &&
+    newBattleStatsSnapshots.length === 0
+  ) {
     const totalRow = await db
       .prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats")
       .first<{ c: number }>();
@@ -675,6 +814,8 @@ export async function ingestIntoD1(
       snapshotsReceived: parsed.snapshots.length,
       snapshotsInserted: 0,
       snapshotsArchived: 0,
+      battleStatsSnapshotsReceived: parsed.battleStatsSnapshots.length,
+      battleStatsSnapshotsInserted: 0,
       tailSettlements: [],
     };
   }
@@ -848,6 +989,7 @@ export async function ingestIntoD1(
   const referencedPhaseIds = new Set<number>();
   for (const m of newMatches) referencedPhaseIds.add(m.phase_id);
   for (const s of newSnapshots) referencedPhaseIds.add(s.phase_id);
+  for (const { snapshot } of newBattleStatsSnapshots) referencedPhaseIds.add(snapshot.phase_id);
 
   for (const phaseId of referencedPhaseIds) {
     const phase = phaseById.get(phaseId);
@@ -1000,6 +1142,35 @@ export async function ingestIntoD1(
     );
   }
 
+  for (const { snapshot, extraStatsJson } of newBattleStatsSnapshots) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO battle_stats_snapshots (
+            captured_at, phase_id, my_cfn_id, season_id,
+            corner_time_sec, cornered_time_sec,
+            rank_match_play_count, casual_match_play_count,
+            battle_hub_match_play_count, custom_room_match_play_count,
+            extra_stats_json, raw_source
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          snapshot.captured_at,
+          snapshot.phase_id,
+          snapshot.my_cfn_id,
+          snapshot.season_id ?? null,
+          snapshot.corner_time_sec,
+          snapshot.cornered_time_sec,
+          snapshot.rank_match_play_count,
+          snapshot.casual_match_play_count,
+          snapshot.battle_hub_match_play_count,
+          snapshot.custom_room_match_play_count,
+          extraStatsJson,
+          snapshot.raw_source,
+        ),
+    );
+  }
+
   await executeSingleAtomicBatch(db, statements);
 
   const totalRow = await db
@@ -1021,6 +1192,8 @@ export async function ingestIntoD1(
     snapshotsReceived: parsed.snapshots.length,
     snapshotsInserted: newSnapshots.length,
     snapshotsArchived: newSnapshots.length,
+    battleStatsSnapshotsReceived: parsed.battleStatsSnapshots.length,
+    battleStatsSnapshotsInserted: newBattleStatsSnapshots.length,
     tailSettlements,
   };
 }
