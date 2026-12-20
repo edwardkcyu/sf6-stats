@@ -14,6 +14,7 @@
 | `/api/health` | `GET` | Public | `200`, `Cache-Control: public, max-age=0, must-revalidate`, `CDN-Cache-Control: public, max-age=3600`, `Cache-Tag: sf6-read, sf6-health`, `Vary: Origin`, `X-Content-Type-Options: nosniff` |
 | `/api/trajectory` | `GET` | Public | Same public read headers with `Cache-Tag: sf6-read, sf6-trajectory` |
 | `/api/history` | `GET` | Public | Same public read headers with `Cache-Tag: sf6-read, sf6-history` |
+| `/api/play-stats` | `GET` | Public | Same public read headers with `Cache-Tag: sf6-read, sf6-play-stats` |
 | `/api/known-replays` | `GET` | Bearer `INGEST_TOKEN` | `401` missing/bad token, `503` if token unset, `403` untrusted `Origin`, `Cache-Control: no-store` |
 | `/api/ingest` | `POST` | Bearer `INGEST_TOKEN` | `401`/`503`/`403` guards; supports `?purge=true|false|force`; idempotent on `replay_id` `PRIMARY KEY`; `Cache-Control: no-store` |
 | `/api/export.jsonl` | `GET` | Bearer `INGEST_TOKEN` | `application/x-ndjson; charset=utf-8`, `Cache-Control: no-store` |
@@ -26,6 +27,7 @@
    curl -i -s http://127.0.0.1:8787/api/health
    curl -i -s http://127.0.0.1:8787/api/trajectory | head -n 20
    curl -i -s http://127.0.0.1:8787/api/history | head -n 20
+   curl -i -s http://127.0.0.1:8787/api/play-stats | head -n 20
    ```
    Confirm `200` and exact `Cache-Tag`, `CDN-Cache-Control`, `Cache-Control`, `Vary: Origin`, and `X-Content-Type-Options: nosniff` headers.
 2. **SPA fallback**:

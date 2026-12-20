@@ -4,6 +4,7 @@ import type {
   GameHistoryQueryOptions,
   HealthResponse,
   HistoryResponse,
+  PlayStatsResponse,
   TrajectoryResponse,
 } from "../types";
 
@@ -11,6 +12,9 @@ import type {
 export interface ApiFilterQuery extends Omit<DashboardFilters, "phaseId"> {
   phaseId: number | "all" | null;
 }
+
+/** Profile-wide filter parameters accepted by `GET /api/play-stats` (ignores `char` and `control`). */
+export type PlayStatsFilterQuery = Pick<ApiFilterQuery, "phaseId" | "dateFrom" | "dateTo">;
 
 export interface ApiRequestOptions {
   signal?: AbortSignal;
@@ -226,6 +230,28 @@ export function fetchTrajectory(
   );
 }
 
+/** Builds the `GET /api/play-stats` URL with only `phase`, `fromTs`, and `toTs`. */
+export function buildPlayStatsUrl(
+  filters: PlayStatsFilterQuery,
+  baseUrl?: string,
+  timeZone?: string,
+): string {
+  const params = new URLSearchParams();
+  if (filters.phaseId !== null) {
+    params.set("phase", String(filters.phaseId));
+  }
+  const { fromTs, toTs } = resolveEpochDateBounds(filters.dateFrom, filters.dateTo, null, timeZone);
+  if (fromTs !== null) {
+    params.set("fromTs", String(fromTs));
+  }
+  if (toTs !== null) {
+    params.set("toTs", String(toTs));
+  }
+  const qs = params.toString();
+  const base = resolveApiBaseUrl(baseUrl);
+  return `${base}/api/play-stats${qs.length > 0 ? `?${qs}` : ""}`;
+}
+
 /** Fetches paginated match history and rival summary from `GET /api/history`. */
 export function fetchHistory(
   filters: ApiFilterQuery,
@@ -234,6 +260,17 @@ export function fetchHistory(
 ): Promise<HistoryResponse> {
   return fetchJson<HistoryResponse>(
     buildHistoryUrl(filters, query, options.baseUrl, options.timeZone),
+    options,
+  );
+}
+
+/** Fetches profile-wide rolling 100-match Corner Pressure snapshots from `GET /api/play-stats`. */
+export function fetchPlayStats(
+  filters: PlayStatsFilterQuery,
+  options: ApiRequestOptions = {},
+): Promise<PlayStatsResponse> {
+  return fetchJson<PlayStatsResponse>(
+    buildPlayStatsUrl(filters, options.baseUrl, options.timeZone),
     options,
   );
 }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   ArchiveMatchSchema,
+  BattleStatsSnapshotSchema,
   DEFAULT_CFN_ID,
   RatingSnapshotSchema,
   computeDailyPerformance,
@@ -26,6 +27,11 @@ describe("local D1 fixture seeder", () => {
     expect(datasetA).toEqual(datasetB);
     expect(datasetA.matches.length).toBeGreaterThanOrEqual(36);
     expect(datasetA.snapshots.length).toBe(1);
+    expect(datasetA.battleStatsSnapshots.length).toBe(6);
+
+    for (const bs of datasetA.battleStatsSnapshots) {
+      expect(() => BattleStatsSnapshotSchema.parse(bs)).not.toThrow();
+    }
 
     for (const match of datasetA.matches) {
       expect(() => ArchiveMatchSchema.parse(match)).not.toThrow();
@@ -135,6 +141,11 @@ describe("local D1 fixture seeder", () => {
         .first<{ c: number }>();
       expect(snapCount?.c).toBe(dataset.snapshots.length);
 
+      const battleStatsCount = await adapter
+        .prepare("SELECT COUNT(*) AS c FROM battle_stats_snapshots")
+        .first<{ c: number }>();
+      expect(battleStatsCount?.c).toBe(dataset.battleStatsSnapshots.length);
+
       const expectedRyu = dataset.matches.filter((m) => m.my_char_id === "ryu").length;
       const expectedKen = dataset.matches.filter((m) => m.my_char_id === "ken").length;
       const ryuStat = await adapter
@@ -224,6 +235,34 @@ describe("local D1 fixture seeder", () => {
       };
       expect(paged.pagination.totalMatches).toBe(26);
       expect(paged.pagination.totalPages).toBe(2);
+
+      const playStatsRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.local/api/play-stats"),
+        env,
+      );
+      expect(playStatsRes.status).toBe(200);
+      expect(playStatsRes.headers.get("Cache-Tag")).toBe("sf6-read, sf6-play-stats");
+      const playStats = (await playStatsRes.json()) as {
+        scope: { phaseId: number; profileWide: boolean };
+        latest: { cornerDiffSec: number; cornerSharePct: number };
+        snapshots: Array<{ deltas: { totalDelta: number | null; rankDelta: number | null } }>;
+      };
+      expect(playStats.scope.phaseId).toBe(14);
+      expect(playStats.scope.profileWide).toBe(true);
+      expect(playStats.snapshots.length).toBe(5);
+      expect(playStats.latest.cornerDiffSec).toBe(-7.7);
+      expect(playStats.latest.cornerSharePct).toBe(27.7);
+      // Prior-boundary delta against Phase 13 snapshot on snapshots[0].
+      expect(playStats.snapshots[0]?.deltas.rankDelta).toBe(8);
+      expect(playStats.snapshots[0]?.deltas.totalDelta).toBeGreaterThan(0);
+
+      const p13PlayStatsRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.local/api/play-stats?phase=13"),
+        env,
+      );
+      expect(p13PlayStatsRes.status).toBe(200);
+      const p13PlayStats = (await p13PlayStatsRes.json()) as { snapshots: unknown[] };
+      expect(p13PlayStats.snapshots.length).toBe(1);
     } finally {
       db.close();
     }

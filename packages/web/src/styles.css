@@ -346,7 +346,7 @@ body {
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
   gap: 0.875rem;
 }
 
@@ -397,6 +397,8 @@ body {
 }
 
 .kpi-day-btn {
+  display: inline-block;
+  min-block-size: 1.5rem;
   appearance: none;
   border: 0;
   padding: 0;
@@ -767,6 +769,75 @@ input:disabled {
 .daily-table-footer {
   display: flex;
   justify-content: flex-end;
+}
+
+#corner-pressure {
+  scroll-margin-block-start: 1rem;
+}
+
+#corner-pressure h2:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.corner-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.scope-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.corner-summary-pills {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.65rem;
+}
+
+.corner-pill {
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: grid;
+  gap: 0.15rem;
+}
+
+.corner-pill-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.corner-pill-value {
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.corner-pill-sub {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.corner-single-note {
+  margin: 0;
+  padding-inline: 0.25rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  text-align: center;
 }
 
 .result-pill {
