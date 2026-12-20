@@ -45,7 +45,6 @@ const SECRET_DIFF_RE = new RegExp(
     "gh[opsu]_[A-Za-z0-9_]{10,}",
     "github_pat_[A-Za-z0-9_]{10,}",
     "BEGIN (OPENSSH|RSA|EC) PRIVATE KEY",
-    `whakaata${"maori"}`,
   ].join("|"),
 );
 

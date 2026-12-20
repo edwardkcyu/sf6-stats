@@ -1,7 +1,7 @@
 # AI Workflow, Alignment & Self-Verification — Design, Spec & Implementation Plan
 
-> **Spec Status**: ⬜ Not Started  
-> **Spec Progress**: 0 / 3 PRs merged (PR A–C pending) · Last updated: 2026-12-20  
+> **Spec Status**: 🚧 In Progress  
+> **Spec Progress**: 1 / 3 PRs merged (PR A done; PR B–C pending) · Last updated: 2026-12-20  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [PLAN.md](./PLAN.md), [AUTOMATED_SYNC_PLAN.md](./AUTOMATED_SYNC_PLAN.md), [WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md](./WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md)
 
 ---
@@ -39,7 +39,7 @@ The repository already applies parts of the Inverse Trust Pyramid well:
 
 ### Measurable Goals
 
-- **Guardrails**: Every commit and CI run deterministically enforces public-repo safety, `workerd` runtime import hygiene, pure Bun stack invariants, and fast linting (`oxlint`).
+- **Guardrails**: Every commit and CI run deterministically enforces public-repo safety, `workerd` runtime import hygiene, pure Bun stack invariants, and fast linting (native `bun lint` in Bun 1.5.0).
 - **Upstream Alignment**: Every new feature spec can flow through `reframe` -> `/grill-me` -> `spec-authoring` with recorded `## Decisions & Non-Goals`.
 - **Self-Verification**: Agents can bootstrap a seeded, zero-PII local `wrangler dev --local` + D1 stack in one command sequence and capture real `workerd` HTTP + Chrome DevTools browser proof before requesting review.
 - **Reviewer Focus**: Trim mechanical checks out of `review-rubric.md` once enforced in CI, freeing `pr-review` tokens for subtle SF6 domain logic, D1 performance, UX regressions, and spec adherence.
@@ -63,7 +63,7 @@ flowchart LR
 
 ### Inverse Trust Pyramid Layering
 
-1. **Bottom (Widest, Deterministic)**: Git pre-commit hook (`.githooks/pre-commit`), CI safety scan (`check-public-safety.sh --ci`), zero-dependency Bun invariant tests (`workerd-invariants.test.ts`, `stack-invariants.test.ts`), `EXPLAIN QUERY PLAN` tests, `bundle-csp.test.ts`, `oxlint`, `bun run typecheck`, and `check-spec-status.sh --ci`.
+1. **Bottom (Widest, Deterministic)**: Git pre-commit hook (`.githooks/pre-commit`), CI safety scan (`check-public-safety.sh --ci`), zero-dependency Bun invariant tests (`workerd-invariants.test.ts`, `stack-invariants.test.ts`), `EXPLAIN QUERY PLAN` tests, `bundle-csp.test.ts`, native `bun lint`, `bun run typecheck`, and `check-spec-status.sh --ci`.
 2. **Middle (Runtime Proof)**: `verify-sf6-stats` skill backed by `seed-local.ts` (zero-PII local D1 fixtures), `wrangler dev --local` (`workerd` + Static Assets), HTTP/auth/cache assertions, Chrome DevTools MCP DOM/canvas/console checks, and feature maps.
 3. **Top (Narrowest, Human Judgment)**: Concise `AGENTS.md`, `spec-authoring` Step 0 (`/grill-me`), `reframe`, and `pr-review` rubric focused strictly on correctness, domain semantics, UX, and architecture.
 
@@ -74,7 +74,7 @@ flowchart LR
 ### Decisions
 
 - **Versioned `.githooks/pre-commit` with `core.hooksPath`**: Wire `git config --local core.hooksPath .githooks` inside [`ensure-git-identity.sh`](../.agents/skills/git-pr-workflow/scripts/ensure-git-identity.sh) instead of adding `husky` or `lefthook`.
-- **Zero-dependency Bun invariant tests + `oxlint`**: Encode `workerd` import rules, banned lockfiles/dependencies, and cross-package boundaries as native `bun test` suites; pin `oxlint` in root `devDependencies` with a non-breaking baseline so existing `useEffect` calls do not block PR A while preventing new lint/hooks regressions.
+- **Zero-dependency Bun invariant tests + native `bun lint` (Bun 1.5.0)**: Encode `workerd` import rules, banned lockfiles/dependencies, and cross-package boundaries as native `bun test` suites; upgrade to Bun `1.5.0` and configure native `bun lint` via `bunfig.toml` with zero external linter dependencies so existing `useEffect` calls do not block PR A while preventing new lint regressions.
 - **Deterministic zero-PII local D1 seeder**: Add `packages/worker/src/scripts/seed-local.ts` using synthetic matches and rating snapshots rather than real `data/` match archives.
 - **Chrome DevTools MCP against `wrangler dev --local`**: Reuse the already-available `chrome-devtools` skill against the real local Worker serving `packages/web/dist` via `ASSETS`, avoiding heavy Playwright/Chromium binaries in CI.
 
@@ -107,10 +107,10 @@ flowchart LR
      - Assert none of `package-lock.json`, `pnpm-lock.yaml`, or `yarn.lock` exist in the repository root or workspaces.
      - Assert no workspace `package.json` depends on `better-sqlite3` or `express`.
      - Assert `packages/web/src` and `packages/extension/src` never import `@sf6-stats/cli` or `@sf6-stats/worker`.
-5. **Fast Linter (`oxlint`)**:
-   - Add `oxlint` to root `devDependencies`, add a minimal `.oxlintrc.json` tuned for TypeScript + React 19 (non-breaking baseline for existing `useEffect` usage), add `"lint": "oxlint"` to root `package.json`, and run `bun run lint` in `.github/workflows/ci.yml`.
+5. **Fast Native Linter (`bun lint`, Bun 1.5.0)**:
+   - Upgrade Bun to `1.5.0` (`@types/bun` and `bun-version` in CI/deploy workflows), configure minimal `ignorePatterns` in root `bunfig.toml`, add `"lint": "bun lint --no-script"` to root `package.json`, and run `bun run lint` in `.github/workflows/ci.yml`.
 6. **Rubric Tightening**:
-   - Update [`.agents/skills/pr-review/references/review-rubric.md`](../.agents/skills/pr-review/references/review-rubric.md) to mark which mechanical checks are now CI-enforced by `check-public-safety.sh --ci`, invariant tests, and `oxlint`, keeping reviewer attention on subtle domain logic, D1 efficiency, and security semantics.
+   - Update [`.agents/skills/pr-review/references/review-rubric.md`](../.agents/skills/pr-review/references/review-rubric.md) to mark which mechanical checks are now CI-enforced by `check-public-safety.sh --ci`, invariant tests, and `bun lint`, keeping reviewer attention on subtle domain logic, D1 efficiency, and security semantics.
 
 ### PR B — Upstream Alignment Skills (`reframe` + `grill-me`)
 
@@ -165,7 +165,7 @@ flowchart LR
 ## 5. Domain, Privacy & Stack Invariants
 
 - **Public-Repo Privacy**: Zero secrets, cookies, `INGEST_TOKEN`, `.env*`, `.dev.vars*`, `.wrangler/`, `data/`, or local `.db*` files committed or logged. The PR C seeder uses strictly synthetic, zero-PII records.
-- **Pure Bun & `workerd` Stack**: Uses Bun built-ins (`bun:sqlite`, `bun test`, `bun build`, `bun.lock`) and `oxlint` only; no `npm`, `pnpm`, `yarn`, `better-sqlite3`, `express`, `husky`, or `lefthook`. `packages/worker/src/**` (excluding `src/scripts/**`) remains strictly Web Standard `workerd` APIs.
+- **Pure Bun & `workerd` Stack**: Uses Bun 1.5.0 built-ins exclusively (`bun:sqlite`, `bun test`, `bun build`, `bun check`, `bun lint`, `bun.lock`); no `npm`, `pnpm`, `yarn`, `better-sqlite3`, `express`, `husky`, `lefthook`, or external linter packages. `packages/worker/src/**` (excluding `src/scripts/**`) remains strictly Web Standard `workerd` APIs.
 - **SF6 Domain Rules**: `replay_id` `PRIMARY KEY` idempotency, intra-`phase_id` `mr_delta` isolation, LP vs. MR separation, and user-authenticated Buckler capture remain untouched and are explicitly covered by PR C's synthetic fixture scenarios.
 
 ---
@@ -174,10 +174,10 @@ flowchart LR
 
 - **`.githooks/`**: `pre-commit` (PR A).
 - **`.github/workflows/`**: `ci.yml` — add `check-public-safety.sh --ci` and `bun run lint` steps (PR A).
-- **Root**: `package.json`, `bun.lock`, `.oxlintrc.json` (PR A); `AGENTS.md` (PR C).
+- **Root**: `package.json`, `bun.lock`, `bunfig.toml` (PR A); `AGENTS.md` (PR C).
 - **`packages/worker/`**: `test/workerd-invariants.test.ts` (PR A); `src/scripts/seed-local.ts`, `test/seed-local.test.ts`, `package.json` (PR C).
 - **`packages/cli/`**: `test/stack-invariants.test.ts` (PR A).
-- **`.agents/skills/git-pr-workflow/scripts/`**: `ensure-git-identity.sh`, `check-public-safety.sh` (PR A).
+- **`.agents/skills/git-pr-workflow/scripts/`**: `ensure-git-identity.sh`, `check-public-safety.sh`, `check-public-safety.ts` (PR A).
 - **`.agents/skills/reframe/`**: `SKILL.md` (PR B).
 - **`.agents/skills/spec-authoring/`**: `SKILL.md`, `resources/spec-template.md` (PR B).
 - **`.agents/skills/verify-sf6-stats/`**: `SKILL.md`, `features/{README,dashboard-filters,daily-performance,game-history-rivals,worker-api-cache}.md` (PR C).
@@ -192,7 +192,7 @@ flowchart LR
 
 | PR | Scope | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| PR A | Guardrails + CI + Tests | `chore(guardrails): enforce pre-commit safety, CI privacy scan, linter, and architecture invariant tests` | ⬜ Not Started | — | Pending implementation. |
+| PR A | Guardrails + CI + Tests | `chore(guardrails): enforce pre-commit safety, CI privacy scan, linter, and architecture invariant tests` | ✅ Done | `pr-a-trust-pyramid-guardrails` | Upgraded to Bun 1.5.0 with native `bun lint` (`bunfig.toml`), added `.githooks/pre-commit`, `check-public-safety.sh` → `check-public-safety.ts` (`--ci`), `workerd`/stack invariant tests (plus removed unused `BucklerAuthError` import in `worker-core.ts`), and tightened `review-rubric.md`. |
 | PR B | Skills (`reframe` + `spec-authoring`) | `docs(skills): add reframe skill and wire grill-me into spec-authoring` | ⬜ Not Started | — | Pending implementation. |
 | PR C | Worker Seed + `verify-sf6-stats` + Feature Maps | `feat(verify): add local D1 fixture seeder, verify-sf6-stats skill, and feature maps` | ⬜ Not Started | — | Pending implementation. |
 
@@ -203,7 +203,7 @@ flowchart LR
      - `.githooks/pre-commit` executes cleanly inside both the main checkout and git worktrees, and `ensure-git-identity.sh` configures `core.hooksPath .githooks`.
      - `check-public-safety.sh --ci` passes in GitHub Actions without needing local git identity config.
      - `workerd-invariants.test.ts` and `stack-invariants.test.ts` fail on deliberate boundary violations and pass on `main`.
-     - `bun run lint` (`oxlint`) passes cleanly in CI without requiring a refactor of existing `useEffect` calls.
+     - `bun run lint` (native `bun lint` in Bun 1.5.0) passes cleanly in CI without requiring a refactor of existing `useEffect` calls.
      - `review-rubric.md` reflects which mechanical checks are now CI-enforced.
 2. **PR B — `docs(skills): add reframe skill and wire grill-me into spec-authoring`**
    - Acceptance criteria:

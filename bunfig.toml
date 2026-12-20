@@ -1,0 +1,8 @@
+[lint]
+ignorePatterns = [
+  "**/dist/**",
+  "**/node_modules/**",
+  "**/.worktrees/**",
+  "**/.wrangler/**",
+  "data/**",
+]
