@@ -35,7 +35,7 @@ The repository already applies parts of the Inverse Trust Pyramid well:
      - `.git/hooks/` contains only `.sample` files, so [`check-public-safety.sh`](../.agents/skills/git-pr-workflow/scripts/check-public-safety.sh) is not enforced by a versioned pre-commit hook or by [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
      - `pr-review` LLM reviewers are asked to manually catch `node:*` / `bun:*` imports inside `packages/worker/src/**/*.ts`, cross-package import violations, and banned lockfiles or dependencies (`npm`, `pnpm`, `yarn`, `better-sqlite3`, `express`).
      - No fast linter runs in root `package.json` or `.github/workflows/ci.yml`.
-     - `packages/web/src` currently contains **17 `useEffect` calls** (including 5 in [`App.tsx`](../packages/web/src/App.tsx) coordinating fetches, debouncing, URL sync, and scroll).
+     - `packages/web/src` currently contains **13 `useEffect(...)` calls** (5 in [`App.tsx`](../packages/web/src/App.tsx) coordinating fetches, debouncing, URL sync, and scroll; plus 3 in `EChart.tsx`, 3 in `SyncHeader.tsx`, and 2 in `GameHistory.tsx`).
 
 ### Measurable Goals
 
@@ -83,7 +83,7 @@ flowchart LR
 - No production D1 schema migrations or Buckler capture protocol changes.
 - No headless Buckler login scraping or anti-bot/CAPTCHA bypasses.
 - No auto-merging PRs (always stop before merge for final human review).
-- No wholesale rewrite of the 17 existing `useEffect` calls in PR A (keep PR A focused on guardrails; any `App.tsx` effect refactor belongs in a separate scoped PR).
+- No wholesale rewrite of the 13 existing `useEffect(...)` calls in PR A (keep PR A focused on guardrails; any `App.tsx` effect refactor belongs in a separate scoped PR).
 
 ---
 
@@ -146,7 +146,7 @@ flowchart LR
    - Strictly idempotent on repeated runs via `replay_id` `PRIMARY KEY` (`INSERT OR IGNORE`).
    - Covered by `packages/worker/test/seed-local.test.ts` validating idempotency, zero PII, phase/MR/LP coverage, and compatibility with `0001_init.sql` + `0002_read_stats.sql` triggers.
 2. **`.agents/skills/verify-sf6-stats/SKILL.md`**:
-   - **Doctor / Bootstrap**: `bun run --cwd packages/worker migrate:local`, `bun run --cwd packages/worker seed:local`, `bun run build:web`, and starting `wrangler dev --local` (serving both `/api/*` and built `packages/web/dist` via `ASSETS`).
+   - **Doctor / Bootstrap**: `bun run --cwd packages/worker migrate:local`, `bun run --cwd packages/worker seed:local`, `bun run build:web`, provision a synthetic `INGEST_TOKEN` in an uncommitted local `packages/worker/.dev.vars` file (never committed or reused from production), and start `wrangler dev --local` (serving both `/api/*` and built `packages/web/dist` via `ASSETS`).
    - **Live `workerd` API Matrix**: Verify `/api/health`, `/api/trajectory`, `/api/history`, `/api/ingest` Bearer auth rejection & success, CORS `Origin` handling, idempotent duplicate `replay_id` ingest, and `Cache-Tag` / `CDN-Cache-Control` / `Vary: Origin` response headers.
    - **Chrome DevTools MCP Browser Flow**: Verify zero console/page/network errors, ECharts canvas rendering (`MrTrajectory`, `DailyPerformance`), click-to-filter day drill-down, rival pin + `?rival=&day=` URL round-trip, and responsive viewport layout (no horizontal overflow).
    - **Cleanup & Proof Block**: Clean shutdown of temporary `wrangler dev` daemon and a copy-ready `Verification Evidence` Markdown block for PR descriptions / review reports.
