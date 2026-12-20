@@ -1149,9 +1149,14 @@ describe("PR #4 sf6 rebuild command", () => {
         `
           import { Database } from "bun:sqlite";
           const db = new Database(${JSON.stringify(lockFilePath)}, { create: true });
-          db.exec("PRAGMA busy_timeout = 0; PRAGMA journal_mode = DELETE; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
+          db.exec("PRAGMA busy_timeout = 0;");
+          db.exec("PRAGMA journal_mode = DELETE;");
+          db.exec("PRAGMA locking_mode = EXCLUSIVE;");
+          db.exec("BEGIN EXCLUSIVE;");
           console.log("LOCKED");
-          await new Promise(() => {});
+          setInterval(() => {
+            db.query("SELECT 1").get();
+          }, 60_000);
         `,
       ],
       { stdout: "pipe", stderr: "pipe" },

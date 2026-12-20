@@ -79,7 +79,7 @@ function runGit(args: readonly string[], cwd: string): GitResult {
     stderr: "pipe",
   });
   return {
-    exitCode: proc.exitCode,
+    exitCode: proc.exitCode ?? 1,
     stdout: proc.stdout.toString(),
     stderr: proc.stderr.toString(),
   };

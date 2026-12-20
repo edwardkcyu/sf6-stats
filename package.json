@@ -12,12 +12,11 @@
     "dev:web": "bun run --cwd packages/web dev",
     "build:web": "bun run --cwd packages/web build",
     "typecheck": "bun check",
-    "lint": "oxlint",
+    "lint": "bun lint --no-script",
     "test": "bun test",
     "worktree:create": "./.agents/skills/git-pr-workflow/scripts/create-worktree.sh"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
-    "oxlint": "^1.98.0"
+    "@types/bun": "^1.5.0"
   }
 }
