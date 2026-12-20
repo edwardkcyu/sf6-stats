@@ -1,9 +1,14 @@
 import {
   ArchiveMatchSchema,
+  BattleStatsSnapshotSchema,
   RatingSnapshotSchema,
   SF6_STATS_VERSION,
+  computeCornerMetrics,
+  computeSnapshotModeDeltas,
   type ArchiveMatch,
+  type BattleStatsSnapshot,
   type RatingSnapshot,
+  type SnapshotModeDeltas,
 } from "@sf6-stats/shared";
 import type { D1DatabaseLike, WorkerConfig } from "./env";
 
@@ -77,38 +82,23 @@ interface ParsedCommonFilters {
   toSec: number | null;
 }
 
-function parseCommonFilters(url: URL, config: WorkerConfig): ParsedCommonFilters {
-  const rawChar = url.searchParams.get("char");
-  const charId =
-    rawChar === null || rawChar.trim().length === 0 ? config.primaryCharId : rawChar.trim();
-
+function parsePhaseParam(url: URL): number | "all" | null {
   const rawPhase = url.searchParams.get("phase");
-  let phaseId: number | "all" | null = null;
-  if (rawPhase !== null && rawPhase.trim().length > 0) {
-    const trimmed = rawPhase.trim().toLowerCase();
-    if (trimmed === "all") {
-      phaseId = "all";
-    } else {
-      const parsed = Number(trimmed);
-      if (!Number.isInteger(parsed) || parsed < 0) {
-        throw new QueryParamError(
-          "Query parameter 'phase' must be 'all' or a non-negative integer",
-        );
-      }
-      phaseId = parsed;
-    }
+  if (rawPhase === null || rawPhase.trim().length === 0) {
+    return null;
   }
-
-  const rawControl = url.searchParams.get("control");
-  let oppControlType: "all" | "classic" | "modern" = "all";
-  if (rawControl !== null && rawControl.trim().length > 0) {
-    const normalized = rawControl.trim().toLowerCase();
-    if (normalized !== "all" && normalized !== "classic" && normalized !== "modern") {
-      throw new QueryParamError("Query parameter 'control' must be 'all', 'classic', or 'modern'");
-    }
-    oppControlType = normalized;
+  const trimmed = rawPhase.trim().toLowerCase();
+  if (trimmed === "all") {
+    return "all";
   }
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new QueryParamError("Query parameter 'phase' must be 'all' or a non-negative integer");
+  }
+  return parsed;
+}
 
+function parseDateRangeParams(url: URL): { fromSec: number | null; toSec: number | null } {
   const rawFrom = url.searchParams.get("from")?.trim() ?? "";
   const rawFromTs = url.searchParams.get("fromTs")?.trim() ?? "";
   if (rawFrom.length > 0 && rawFromTs.length > 0) {
@@ -136,6 +126,28 @@ function parseCommonFilters(url: URL, config: WorkerConfig): ParsedCommonFilters
   if (fromSec !== null && toSec !== null && fromSec > toSec) {
     throw new QueryParamError("Date range lower bound cannot exceed upper bound");
   }
+
+  return { fromSec, toSec };
+}
+
+function parseCommonFilters(url: URL, config: WorkerConfig): ParsedCommonFilters {
+  const rawChar = url.searchParams.get("char");
+  const charId =
+    rawChar === null || rawChar.trim().length === 0 ? config.primaryCharId : rawChar.trim();
+
+  const phaseId = parsePhaseParam(url);
+
+  const rawControl = url.searchParams.get("control");
+  let oppControlType: "all" | "classic" | "modern" = "all";
+  if (rawControl !== null && rawControl.trim().length > 0) {
+    const normalized = rawControl.trim().toLowerCase();
+    if (normalized !== "all" && normalized !== "classic" && normalized !== "modern") {
+      throw new QueryParamError("Query parameter 'control' must be 'all', 'classic', or 'modern'");
+    }
+    oppControlType = normalized;
+  }
+
+  const { fromSec, toSec } = parseDateRangeParams(url);
 
   return {
     charId,
@@ -1092,7 +1104,164 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
   };
 }
 
+interface PlayStatsSqlRow {
+  snapshot_id: number;
+  captured_at: number;
+  phase_id: number;
+  season_id: number | null;
+  corner_time_sec: number;
+  cornered_time_sec: number;
+  rank_match_play_count: number;
+  casual_match_play_count: number;
+  battle_hub_match_play_count: number;
+  custom_room_match_play_count: number;
+}
+
+export interface PlayStatsPointResponse {
+  snapshotId: number;
+  capturedAt: number;
+  phaseId: number;
+  seasonId: number | null;
+  cornerTimeSec: number;
+  corneredTimeSec: number;
+  cornerDiffSec: number;
+  cornerSharePct: number | null;
+  rankMatchPlayCount: number;
+  casualMatchPlayCount: number;
+  battleHubMatchPlayCount: number;
+  customRoomMatchPlayCount: number;
+  deltas: SnapshotModeDeltas;
+}
+
+/** Handles `GET /api/play-stats` (profile-wide Corner Pressure snapshots, ignoring `char`/`control`). */
+export async function handlePlayStats(db: D1DatabaseLike, url: URL, config: WorkerConfig) {
+  const phaseParam = parsePhaseParam(url);
+  const { fromSec, toSec } = parseDateRangeParams(url);
+
+  let resolvedPhaseId: number | "all";
+  if (phaseParam !== null) {
+    resolvedPhaseId = phaseParam;
+  } else {
+    const matchPhaseRow = await db
+      .prepare("SELECT MAX(phase_id) AS latest_phase FROM match_phase_stats WHERE games > 0")
+      .first<{ latest_phase: number | null }>();
+    if (matchPhaseRow?.latest_phase !== null && matchPhaseRow?.latest_phase !== undefined) {
+      resolvedPhaseId = matchPhaseRow.latest_phase;
+    } else {
+      const snapPhaseRow = await db
+        .prepare(
+          "SELECT MAX(phase_id) AS latest_phase FROM battle_stats_snapshots WHERE my_cfn_id = ?",
+        )
+        .bind(config.trackedCfnId)
+        .first<{ latest_phase: number | null }>();
+      resolvedPhaseId =
+        snapPhaseRow?.latest_phase !== null && snapPhaseRow?.latest_phase !== undefined
+          ? snapPhaseRow.latest_phase
+          : "all";
+    }
+  }
+
+  const clauses: string[] = ["my_cfn_id = ?"];
+  const params: Array<string | number> = [config.trackedCfnId];
+  if (resolvedPhaseId !== "all") {
+    clauses.push("phase_id = ?");
+    params.push(resolvedPhaseId);
+  }
+  if (fromSec !== null) {
+    clauses.push("captured_at >= ?");
+    params.push(fromSec);
+  }
+  if (toSec !== null) {
+    clauses.push("captured_at <= ?");
+    params.push(toSec);
+  }
+
+  const rowsRes = await db
+    .prepare(
+      `SELECT
+         snapshot_id, captured_at, phase_id, season_id,
+         corner_time_sec, cornered_time_sec,
+         rank_match_play_count, casual_match_play_count,
+         battle_hub_match_play_count, custom_room_match_play_count
+       FROM battle_stats_snapshots
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY captured_at ASC, snapshot_id ASC`,
+    )
+    .bind(...params)
+    .all<PlayStatsSqlRow>();
+
+  let priorRow: PlayStatsSqlRow | null = null;
+  if (rowsRes.results.length > 0) {
+    const firstRow = rowsRes.results[0]!;
+    priorRow = await db
+      .prepare(
+        `SELECT
+           snapshot_id, captured_at, phase_id, season_id,
+           corner_time_sec, cornered_time_sec,
+           rank_match_play_count, casual_match_play_count,
+           battle_hub_match_play_count, custom_room_match_play_count
+         FROM battle_stats_snapshots
+         WHERE my_cfn_id = ?
+           AND captured_at <= ?
+           AND (captured_at < ? OR snapshot_id < ?)
+         ORDER BY captured_at DESC, snapshot_id DESC
+         LIMIT 1`,
+      )
+      .bind(config.trackedCfnId, firstRow.captured_at, firstRow.captured_at, firstRow.snapshot_id)
+      .first<PlayStatsSqlRow>();
+  }
+
+  const snapshots: PlayStatsPointResponse[] = [];
+  let prevRow: PlayStatsSqlRow | null = priorRow;
+  for (const row of rowsRes.results) {
+    const metrics = computeCornerMetrics(row.corner_time_sec, row.cornered_time_sec);
+    const deltas = computeSnapshotModeDeltas(row, prevRow);
+    snapshots.push({
+      snapshotId: row.snapshot_id,
+      capturedAt: row.captured_at,
+      phaseId: row.phase_id,
+      seasonId: row.season_id,
+      cornerTimeSec: row.corner_time_sec,
+      corneredTimeSec: row.cornered_time_sec,
+      cornerDiffSec: metrics.cornerDiffSec,
+      cornerSharePct: metrics.cornerSharePct,
+      rankMatchPlayCount: row.rank_match_play_count,
+      casualMatchPlayCount: row.casual_match_play_count,
+      battleHubMatchPlayCount: row.battle_hub_match_play_count,
+      customRoomMatchPlayCount: row.custom_room_match_play_count,
+      deltas,
+    });
+    prevRow = row;
+  }
+
+  return {
+    scope: {
+      cfnId: config.trackedCfnId,
+      phaseId: resolvedPhaseId,
+      profileWide: true as const,
+    },
+    latest: snapshots.length > 0 ? snapshots[snapshots.length - 1]! : null,
+    snapshots,
+  };
+}
+
 const EXPORT_PAGE_SIZE = 500;
+
+interface ExportBattleStatsRow {
+  snapshot_id: number;
+  captured_at: number;
+  phase_id: number;
+  my_cfn_id: number;
+  season_id: number | null;
+  corner_time_sec: number;
+  cornered_time_sec: number;
+  rank_match_play_count: number;
+  casual_match_play_count: number;
+  battle_hub_match_play_count: number;
+  custom_room_match_play_count: number;
+  extra_stats_json: string;
+  raw_source: BattleStatsSnapshot["raw_source"];
+}
 
 interface ExportSnapshotRow {
   snapshot_id: number;
@@ -1135,19 +1304,103 @@ interface ExportMatchRow {
   ingested_at: number;
 }
 
-/** Handles `GET /api/export.jsonl?type=matches|snapshots` via bounded keyset-paginated streaming. */
+/** Handles `GET /api/export.jsonl?type=matches|snapshots|play_stats` via bounded keyset-paginated streaming. */
 export function handleExportJsonl(
   db: D1DatabaseLike,
   url: URL,
   pageSize: number = EXPORT_PAGE_SIZE,
 ): ReadableStream<Uint8Array> {
   const rawType = url.searchParams.get("type")?.trim().toLowerCase() ?? "matches";
-  if (rawType !== "matches" && rawType !== "snapshots") {
-    throw new QueryParamError("Query parameter 'type' must be 'matches' or 'snapshots'");
+  if (rawType !== "matches" && rawType !== "snapshots" && rawType !== "play_stats") {
+    throw new QueryParamError(
+      "Query parameter 'type' must be 'matches', 'snapshots', or 'play_stats'",
+    );
   }
 
   const safePageSize = Math.max(1, Math.min(1000, Math.round(pageSize)));
   const encoder = new TextEncoder();
+
+  if (rawType === "play_stats") {
+    return new ReadableStream<Uint8Array>({
+      async start(controller) {
+        try {
+          let cursorCapturedAt: number | null = null;
+          let cursorSnapshotId = 0;
+
+          while (true) {
+            const res: { results: ExportBattleStatsRow[] } =
+              cursorCapturedAt === null
+                ? await db
+                    .prepare(
+                      `SELECT snapshot_id, captured_at, phase_id, my_cfn_id, season_id,
+                              corner_time_sec, cornered_time_sec,
+                              rank_match_play_count, casual_match_play_count,
+                              battle_hub_match_play_count, custom_room_match_play_count,
+                              extra_stats_json, raw_source
+                       FROM battle_stats_snapshots
+                       ORDER BY captured_at ASC, snapshot_id ASC
+                       LIMIT ?`,
+                    )
+                    .bind(safePageSize)
+                    .all<ExportBattleStatsRow>()
+                : await db
+                    .prepare(
+                      `SELECT snapshot_id, captured_at, phase_id, my_cfn_id, season_id,
+                              corner_time_sec, cornered_time_sec,
+                              rank_match_play_count, casual_match_play_count,
+                              battle_hub_match_play_count, custom_room_match_play_count,
+                              extra_stats_json, raw_source
+                       FROM battle_stats_snapshots
+                       WHERE captured_at > ? OR (captured_at = ? AND snapshot_id > ?)
+                       ORDER BY captured_at ASC, snapshot_id ASC
+                       LIMIT ?`,
+                    )
+                    .bind(cursorCapturedAt, cursorCapturedAt, cursorSnapshotId, safePageSize)
+                    .all<ExportBattleStatsRow>();
+
+            if (res.results.length === 0) {
+              break;
+            }
+
+            let chunkText = "";
+            for (const row of res.results) {
+              const line = JSON.stringify(
+                BattleStatsSnapshotSchema.parse({
+                  v: 1,
+                  captured_at: row.captured_at,
+                  phase_id: row.phase_id,
+                  my_cfn_id: row.my_cfn_id,
+                  ...(row.season_id !== null ? { season_id: row.season_id } : {}),
+                  corner_time_sec: row.corner_time_sec,
+                  cornered_time_sec: row.cornered_time_sec,
+                  rank_match_play_count: row.rank_match_play_count,
+                  casual_match_play_count: row.casual_match_play_count,
+                  battle_hub_match_play_count: row.battle_hub_match_play_count,
+                  custom_room_match_play_count: row.custom_room_match_play_count,
+                  extra: JSON.parse(row.extra_stats_json) as unknown,
+                  raw_source: row.raw_source,
+                }),
+              );
+              chunkText += `${line}\n`;
+            }
+            controller.enqueue(encoder.encode(chunkText));
+
+            const last = res.results[res.results.length - 1]!;
+            cursorCapturedAt = last.captured_at;
+            cursorSnapshotId = last.snapshot_id;
+
+            if (res.results.length < safePageSize) {
+              break;
+            }
+          }
+
+          controller.close();
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+    });
+  }
 
   if (rawType === "snapshots") {
     return new ReadableStream<Uint8Array>({

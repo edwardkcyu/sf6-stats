@@ -1,7 +1,7 @@
 # Corner Pressure Tracking (Buckler `/play` Battle Stats) — Design, Spec & Implementation Plan
 
 > **Spec Status**: 🚧 In Progress  
-> **Spec Progress**: 1 / 3 PRs merged (PR A complete; PR B, PR C pending) · Last updated: 2026-12-20  
+> **Spec Progress**: 2 / 3 PRs merged (PR A, PR B complete; PR C pending) · Last updated: 2026-12-20  
 > **Spec Index**: [spec/README.md](./README.md) · **Related Specs**: [PLAY_STATS_MR_PLAN.md](./PLAY_STATS_MR_PLAN.md), [AUTOMATED_SYNC_PLAN.md](./AUTOMATED_SYNC_PLAN.md), [DAILY_PERFORMANCE_PLAN.md](./DAILY_PERFORMANCE_PLAN.md), [WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md](./WORKER_CACHE_AND_D1_OPTIMIZATION_PLAN.md)
 
 > **Target Profile**: CFN `1155748759` · Primary Character: `ryu` (`character_id: 1`)
@@ -243,7 +243,7 @@ CREATE INDEX IF NOT EXISTS idx_battle_stats_cfn_time
 | PR | Scope | Title | Status | Branch / PR | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | PR A | Shared + Extension | `feat(shared,extension): parse & validate Buckler /play battle_stats snapshots` | ✅ Done | `pr-a-corner-pressure-capture` | Typed corner metrics + strict Zod schemas + piggybacked `/play.json` extraction. |
-| PR B | Worker + D1 | `feat(worker): persist battle_stats snapshots & serve GET /api/play-stats` | ⬜ Not Started | — | Migration 0003, change-gated ingest dedup, `Cache-Tag` purge, `/api/play-stats`, and `/api/export.jsonl?type=play_stats`. |
+| PR B | Worker + D1 | `feat(worker): persist battle_stats snapshots & serve GET /api/play-stats` | ✅ Done | `pr-b-corner-pressure-worker` | Migration 0003, change-gated ingest dedup, `Cache-Tag` purge, `/api/play-stats`, and `/api/export.jsonl?type=play_stats`. |
 | PR C | Web + Verification | `feat(web): add Corner Pressure KPI card, trend chart & runtime verification map` | ⬜ Not Started | — | `KpiStrip` card, `CornerPressure` ECharts section, `seed-local.ts` synthetic snapshots, and `verify-sf6-stats` feature map. |
 
 ### PR Scope Breakdown
