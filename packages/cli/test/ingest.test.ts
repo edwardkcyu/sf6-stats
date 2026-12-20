@@ -16,6 +16,7 @@ import { rebuildDatabase } from "../src/commands/rebuild";
 import {
   MAX_INGEST_BODY_BYTES,
   NormalizationError,
+  createIngestHandler,
   decodeRoundResults,
   extractBucklerRawMatches,
   extractPlaySnapshotFromPayload,
@@ -417,9 +418,9 @@ describe("Bun.serve() ingest HTTP server", () => {
       startIngestServer({ host: "0.0.0.0", port: 0, dbPath, archiveDir, notesPath }),
     ).rejects.toThrow();
 
-    const server = await startIngestServer({
+    const handler = await createIngestHandler({
       host: "127.0.0.1",
-      port: 0,
+      port: 47654,
       dbPath,
       archiveDir,
       notesPath,
@@ -427,9 +428,11 @@ describe("Bun.serve() ingest HTTP server", () => {
     });
 
     try {
-      const healthRes = await fetch(`${server.url}/health`, {
-        headers: { Origin: "https://www.streetfighter.com" },
-      });
+      const healthRes = await handler.fetch(
+        new Request(`${handler.url}/health`, {
+          headers: { Origin: "https://www.streetfighter.com" },
+        }),
+      );
       expect(healthRes.status).toBe(200);
       expect(healthRes.headers.get("access-control-allow-origin")).toBe(
         "https://www.streetfighter.com",
@@ -440,71 +443,87 @@ describe("Bun.serve() ingest HTTP server", () => {
       expect(healthBody.cfnId).toBe(DEFAULT_CFN_ID);
 
       // Untrusted origin rejected
-      const evilRes = await fetch(`${server.url}/health`, {
-        headers: { Origin: "https://evil.example" },
-      });
+      const evilRes = await handler.fetch(
+        new Request(`${handler.url}/health`, {
+          headers: { Origin: "https://evil.example" },
+        }),
+      );
       expect(evilRes.status).toBe(403);
 
       // Valid chrome-extension origin preflight
       const extOrigin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-      const optRes = await fetch(`${server.url}/ingest`, {
-        method: "OPTIONS",
-        headers: { Origin: extOrigin },
-      });
+      const optRes = await handler.fetch(
+        new Request(`${handler.url}/ingest`, {
+          method: "OPTIONS",
+          headers: { Origin: extOrigin },
+        }),
+      );
       expect(optRes.status).toBe(204);
       expect(optRes.headers.get("access-control-allow-origin")).toBe(extOrigin);
 
       // Wrong Content-Type -> 415
-      const wrongCt = await fetch(`${server.url}/ingest`, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain" },
-        body: "{}",
-      });
+      const wrongCt = await handler.fetch(
+        new Request(`${handler.url}/ingest`, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: "{}",
+        }),
+      );
       expect(wrongCt.status).toBe(415);
 
       // Oversized body -> 413
-      const hugeRes = await fetch(`${server.url}/ingest`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: "x".repeat(MAX_INGEST_BODY_BYTES + 1),
-      });
+      const hugeRes = await handler.fetch(
+        new Request(`${handler.url}/ingest`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: "x".repeat(MAX_INGEST_BODY_BYTES + 1),
+        }),
+      );
       expect(hugeRes.status).toBe(413);
 
       // Wrong method / unknown path / bad query limit
-      expect((await fetch(`${server.url}/ingest`, { method: "GET" })).status).toBe(405);
-      expect((await fetch(`${server.url}/unknown`)).status).toBe(404);
-      expect((await fetch(`${server.url}/known-replays?limit=0`)).status).toBe(400);
+      expect(
+        (await handler.fetch(new Request(`${handler.url}/ingest`, { method: "GET" }))).status,
+      ).toBe(405);
+      expect((await handler.fetch(new Request(`${handler.url}/unknown`))).status).toBe(404);
+      expect(
+        (await handler.fetch(new Request(`${handler.url}/known-replays?limit=0`))).status,
+      ).toBe(400);
 
       // Concurrent POST /ingest requests serialize cleanly
       const [resA, resB] = await Promise.all([
-        fetch(`${server.url}/ingest`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify([
-            makeRawBucklerMatch({ replay_id: "HTTP_1", uploaded_at: 1795730400 }),
-          ]),
-        }),
-        fetch(`${server.url}/ingest`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify([
-            makeRawBucklerMatch({ replay_id: "HTTP_1", uploaded_at: 1795730400 }),
-            makeRawBucklerMatch({ replay_id: "HTTP_2", uploaded_at: 1795730500 }),
-          ]),
-        }),
+        handler.fetch(
+          new Request(`${handler.url}/ingest`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify([
+              makeRawBucklerMatch({ replay_id: "HTTP_1", uploaded_at: 1795730400 }),
+            ]),
+          }),
+        ),
+        handler.fetch(
+          new Request(`${handler.url}/ingest`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify([
+              makeRawBucklerMatch({ replay_id: "HTTP_1", uploaded_at: 1795730400 }),
+              makeRawBucklerMatch({ replay_id: "HTTP_2", uploaded_at: 1795730500 }),
+            ]),
+          }),
+        ),
       ]);
       expect(resA.status).toBe(200);
       expect(resB.status).toBe(200);
 
-      const knownRes = await fetch(`${server.url}/known-replays?limit=1`);
+      const knownRes = await handler.fetch(new Request(`${handler.url}/known-replays?limit=1`));
       expect(knownRes.status).toBe(200);
       const knownBody = (await knownRes.json()) as { count: number; replayIds: string[] };
       expect(knownBody.count).toBe(2);
       expect(knownBody.replayIds).toEqual(["HTTP_2"]);
     } finally {
-      await server.stop();
+      await handler.close();
     }
   });
 });
@@ -825,8 +844,8 @@ describe("Buckler /play snapshot normalization, ingest, and rebuild", () => {
     const notesPath = join(dir, "notes.json");
     await Bun.write(phasesPath, JSON.stringify(TEST_PHASES));
 
-    const server = await startIngestServer({
-      port: 0,
+    const handler = await createIngestHandler({
+      port: 47654,
       dbPath,
       archiveDir,
       phasesConfigPath: phasesPath,
@@ -835,69 +854,73 @@ describe("Buckler /play snapshot normalization, ingest, and rebuild", () => {
 
     try {
       // 1. Ingest a pre-match win (1244 vs 1302 Jamie -> expected +9)
-      const matchRes = await fetch(`${server.url}/ingest`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          matches: [
-            {
-              replay_id: "SJSCX8Y6B",
-              replay_battle_type: 1,
-              uploaded_at: 1796545862,
-              player1_info: {
-                player: { short_id: DEFAULT_CFN_ID, fighter_id: "EdRyu" },
-                character_id: 1,
-                character_tool_name: "ryu",
-                battle_input_type: 0,
-                master_rating: 1244,
-                master_rating_ranking: 0,
-                league_point: 34500,
-                league_rank: 36,
-                round_results: [1, 1],
-              },
-              player2_info: {
-                player: { short_id: 2147146972, fighter_id: "JamieOpp" },
-                character_id: 21,
-                character_tool_name: "jamie",
-                battle_input_type: 0,
-                master_rating: 1302,
-                master_rating_ranking: 0,
-                league_point: 59000,
-                league_rank: 36,
-                round_results: [0, 0],
-              },
-            },
-          ],
-        }),
-      });
-      expect(matchRes.status).toBe(200);
-
-      // 2. Follow up with a playSnapshot-only POST (matches: [])
-      const snapRes = await fetch(`${server.url}/ingest`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          matches: [],
-          playSnapshot: {
-            capturedAt: 1796545900,
-            cfnId: DEFAULT_CFN_ID,
-            seasonId: 4,
-            characters: [
+      const matchRes = await handler.fetch(
+        new Request(`${handler.url}/ingest`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            matches: [
               {
-                character_id: 1,
-                character_tool_name: "ryu",
-                league_info: {
-                  league_point: 35172,
+                replay_id: "SJSCX8Y6B",
+                replay_battle_type: 1,
+                uploaded_at: 1796545862,
+                player1_info: {
+                  player: { short_id: DEFAULT_CFN_ID, fighter_id: "EdRyu" },
+                  character_id: 1,
+                  character_tool_name: "ryu",
+                  battle_input_type: 0,
+                  master_rating: 1244,
+                  master_rating_ranking: 0,
+                  league_point: 34500,
                   league_rank: 36,
-                  master_league: 36,
-                  master_rating: 1253,
-                  master_rating_ranking: 531524,
+                  round_results: [1, 1],
+                },
+                player2_info: {
+                  player: { short_id: 2147146972, fighter_id: "JamieOpp" },
+                  character_id: 21,
+                  character_tool_name: "jamie",
+                  battle_input_type: 0,
+                  master_rating: 1302,
+                  master_rating_ranking: 0,
+                  league_point: 59000,
+                  league_rank: 36,
+                  round_results: [0, 0],
                 },
               },
             ],
-          },
+          }),
         }),
-      });
+      );
+      expect(matchRes.status).toBe(200);
+
+      // 2. Follow up with a playSnapshot-only POST (matches: [])
+      const snapRes = await handler.fetch(
+        new Request(`${handler.url}/ingest`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            matches: [],
+            playSnapshot: {
+              capturedAt: 1796545900,
+              cfnId: DEFAULT_CFN_ID,
+              seasonId: 4,
+              characters: [
+                {
+                  character_id: 1,
+                  character_tool_name: "ryu",
+                  league_info: {
+                    league_point: 35172,
+                    league_rank: 36,
+                    master_league: 36,
+                    master_rating: 1253,
+                    master_rating_ranking: 531524,
+                  },
+                },
+              ],
+            },
+          }),
+        }),
+      );
       expect(snapRes.status).toBe(200);
       const snapBody = (await snapRes.json()) as {
         snapshotsArchived: number;
@@ -908,7 +931,7 @@ describe("Buckler /play snapshot normalization, ingest, and rebuild", () => {
       expect(snapBody.tailSettlements[0]?.delta).toBe(9);
       expect(await readRatingSnapshots(archiveDir)).toHaveLength(1);
     } finally {
-      await server.stop();
+      await handler.close();
     }
 
     // 3. Rebuild from scratch and verify settled MR survives deterministically
