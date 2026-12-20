@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { buildWebApp } from "../build";
 
 const WEB_ROOT = dirname(dirname(Bun.fileURLToPath(import.meta.url)));
@@ -52,8 +52,20 @@ describe("web bundle CSP compliance", () => {
         extensionId: testExtId,
       });
 
-      expect(built.files.some((file) => file.endsWith(".html"))).toBe(true);
+      const htmlPath = built.files.find((file) => file.endsWith(".html"));
+      expect(htmlPath).toBeDefined();
       expect(built.files.some((file) => file.endsWith(".css"))).toBe(true);
+      const svgPath = built.files.find((file) => file.endsWith(".svg"));
+      expect(svgPath).toBeDefined();
+
+      const htmlText = await Bun.file(htmlPath!).text();
+      expect(htmlText).toContain('<link rel="icon" type="image/svg+xml"');
+      expect(htmlText).toContain(basename(svgPath!));
+
+      const svgText = await Bun.file(svgPath!).text();
+      expect(svgText).toContain("<svg");
+      expect(svgText).not.toContain("<script");
+
       const jsPath = built.files.find((file) => file.endsWith(".js"));
       expect(jsPath).toBeDefined();
 
