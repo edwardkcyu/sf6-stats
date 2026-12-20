@@ -177,7 +177,7 @@ flowchart LR
 - **Root**: `package.json`, `bun.lock`, `.oxlintrc.json` (PR A); `AGENTS.md` (PR C).
 - **`packages/worker/`**: `test/workerd-invariants.test.ts` (PR A); `src/scripts/seed-local.ts`, `test/seed-local.test.ts`, `package.json` (PR C).
 - **`packages/cli/`**: `test/stack-invariants.test.ts` (PR A).
-- **`.agents/skills/git-pr-workflow/scripts/`**: `ensure-git-identity.sh`, `check-public-safety.sh` (PR A).
+- **`.agents/skills/git-pr-workflow/scripts/`**: `ensure-git-identity.sh`, `check-public-safety.sh`, `check-public-safety.ts` (PR A).
 - **`.agents/skills/reframe/`**: `SKILL.md` (PR B).
 - **`.agents/skills/spec-authoring/`**: `SKILL.md`, `resources/spec-template.md` (PR B).
 - **`.agents/skills/verify-sf6-stats/`**: `SKILL.md`, `features/{README,dashboard-filters,daily-performance,game-history-rivals,worker-api-cache}.md` (PR C).

@@ -4,8 +4,8 @@ export const FORBIDDEN_PATHS_RE = new RegExp(
   "(^data/|\\.db(-wal|-shm|-journal)?$|\\.rebuild\\.lock(-journal)?$|\\.rebuild-[^/]+\\.tmp(-wal|-shm|-journal)?$|\\.sqlite3?|cookie|(^|/)\\.DS_Store$|(^|/)\\.env($|\\.[^e])|(^|/)\\.dev\\.vars($|\\.)|(^|/)\\.wrangler/)",
 );
 
-const WORK_EMAIL_DOMAIN = "whakaata" + "maori";
-export const SECRET_PATTERN_SOURCE = `(gh[opsu]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|BEGIN (OPENSSH|RSA|EC) PRIVATE KEY|${WORK_EMAIL_DOMAIN})`;
+export const SECRET_PATTERN_SOURCE =
+  "(gh[opsu]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|BEGIN (OPENSSH|RSA|EC) PRIVATE KEY)";
 export const SECRET_PATTERN_RE = new RegExp(SECRET_PATTERN_SOURCE);
 
 export interface CliOptions {
@@ -135,7 +135,7 @@ export function runPublicSafetyCheck(
     if (grepRes.exitCode === 0) {
       return {
         exitCode: 1,
-        stdout: "ERROR: Tracked files contain a potential secret, private key, or work email domain!",
+        stdout: "ERROR: Tracked files contain a potential secret or private key!",
         stderr: "",
       };
     }
@@ -166,7 +166,7 @@ export function runPublicSafetyCheck(
       if (hasSecretPattern(diffContentRes.stdout)) {
         return {
           exitCode: 1,
-          stdout: `ERROR: Diff ${range} contains a potential secret, private key, or work email domain!`,
+          stdout: `ERROR: Diff ${range} contains a potential secret or private key!`,
           stderr: "",
         };
       }
@@ -217,7 +217,21 @@ export function runPublicSafetyCheck(
   if (hasSecretPattern(stagedDiffRes.stdout)) {
     return {
       exitCode: 1,
-      stdout: "ERROR: Staged diff contains a potential secret, private key, or work email domain!",
+      stdout: "ERROR: Staged diff contains a potential secret or private key!",
+      stderr: "",
+    };
+  }
+
+  const globalEmailRes = runGit(["config", "--global", "user.email"], cwd);
+  const globalEmail = globalEmailRes.exitCode === 0 ? globalEmailRes.stdout.trim() : "";
+  if (
+    globalEmail &&
+    globalEmail.toLowerCase() !== "edwardkcyu@gmail.com" &&
+    stagedDiffRes.stdout.toLowerCase().includes(globalEmail.toLowerCase())
+  ) {
+    return {
+      exitCode: 1,
+      stdout: "ERROR: Staged diff contains the machine's global git email (must use edwardkcyu@gmail.com only)!",
       stderr: "",
     };
   }
