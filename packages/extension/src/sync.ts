@@ -330,11 +330,12 @@ export function buildCaptureBatch(params: {
   };
 }
 
-/** Returns true when a capture batch contains unseen matches or non-empty `/play` character ratings. */
+/** Returns true when a capture batch contains unseen matches, `/play` character ratings, or `battleStats`. */
 export function hasDeliverableCaptureData(batch: BucklerCaptureBatch): boolean {
   return (
     batch.matches.length > 0 ||
-    (batch.playSnapshot !== undefined && batch.playSnapshot.characters.length > 0)
+    (batch.playSnapshot !== undefined &&
+      (batch.playSnapshot.characters.length > 0 || batch.playSnapshot.battleStats !== undefined))
   );
 }
 

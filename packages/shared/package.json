@@ -11,7 +11,8 @@
     "./elo": "./src/elo.ts",
     "./ratings": "./src/ratings.ts",
     "./normalize": "./src/normalize.ts",
-    "./daily": "./src/daily.ts"
+    "./daily": "./src/daily.ts",
+    "./playStats": "./src/playStats.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"
