@@ -26,7 +26,19 @@ Explain how data flows across `packages/shared`, `packages/worker`, `packages/cl
 
 ---
 
-## 3. Domain, Privacy & Stack Invariants
+## 3. Decisions & Non-Goals
+
+### Decisions
+
+- Record resolved `/grill-me` design-tree decisions and trade-offs here.
+
+### Non-Goals
+
+- List explicit out-of-scope items and rejected speculative surface area here.
+
+---
+
+## 4. Domain, Privacy & Stack Invariants
 
 Confirm compliance with `AGENTS.md`:
 - **Public-Repo Privacy**: No secrets, cookies, `INGEST_TOKEN`, `.env*`, `.dev.vars*`, `.wrangler/`, or `data/` / local `.db*` files committed or exported.
@@ -35,7 +47,7 @@ Confirm compliance with `AGENTS.md`:
 
 ---
 
-## 4. Package-by-Package File Changes
+## 5. Package-by-Package File Changes
 
 - **`packages/shared`**: ...
 - **`packages/worker`**: ...
@@ -45,7 +57,7 @@ Confirm compliance with `AGENTS.md`:
 
 ---
 
-## 5. Phased PR Breakdown & Verification Plan
+## 6. Phased PR Breakdown & Verification Plan
 
 ### Implementation Progress Tracker
 
@@ -62,10 +74,19 @@ Example PR row when ready to move from 📝 Draft to ⬜ Not Started:
 1. **PR A — `feat(...): ...`**
    - Scope & acceptance criteria.
 
+### Runtime Verification Plan
+
+- **Local `workerd` / API checks** *(if touching `packages/worker` or API contracts)*: endpoints, auth/CORS, `Cache-Tag` / `CDN-Cache-Control` headers, and D1 query plans.
+- **Browser / DOM / console checks** *(if touching `packages/web` or `packages/extension`)*: rendered views, interactive flows, URL round-trips, and zero console/network errors.
+- **Feature map updates**: feature map file(s) to add or update under `.agents/skills/verify-sf6-stats/features/`.
+
 ### Verification Commands
 
 ```bash
 bun run typecheck
+bun run lint
+bun run fmt:check
 bun test
 ./.agents/skills/spec-status/scripts/check-spec-status.sh --ci
+./.agents/skills/git-pr-workflow/scripts/check-public-safety.sh
 ```
