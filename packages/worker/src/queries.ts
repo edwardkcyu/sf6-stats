@@ -10,7 +10,7 @@ import {
   type RatingSnapshot,
   type SnapshotModeDeltas,
 } from "@sf6-stats/shared";
-import type { D1DatabaseLike, WorkerConfig } from "./env";
+import type { D1DatabaseLike, D1PreparedStatementLike, D1ResultLike, WorkerConfig } from "./env";
 
 const DATE_YYYY_MM_DD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -194,6 +194,25 @@ function buildMatchFilterWhere(
   };
 }
 
+function prepareEffectivePhaseStatement(
+  db: D1DatabaseLike,
+  filters: ParsedCommonFilters,
+): D1PreparedStatementLike {
+  const hasChar = filters.charId !== "all";
+  return hasChar
+    ? db
+        .prepare("SELECT MAX(phase_id) AS latest_phase FROM matches WHERE my_char_id = ?")
+        .bind(filters.charId)
+    : db.prepare("SELECT MAX(phase_id) AS latest_phase FROM match_phase_stats WHERE games > 0");
+}
+
+function parseEffectivePhaseRow(row: { latest_phase: number | null } | undefined): number | "all" {
+  if (row?.latest_phase !== null && row?.latest_phase !== undefined) {
+    return row.latest_phase;
+  }
+  return "all";
+}
+
 async function resolveEffectivePhaseId(
   db: D1DatabaseLike,
   filters: ParsedCommonFilters,
@@ -202,61 +221,62 @@ async function resolveEffectivePhaseId(
     return filters.phaseId;
   }
 
-  const hasChar = filters.charId !== "all";
-  const row = hasChar
-    ? await db
-        .prepare("SELECT MAX(phase_id) AS latest_phase FROM matches WHERE my_char_id = ?")
-        .bind(filters.charId)
-        .first<{ latest_phase: number | null }>()
-    : await db
-        .prepare("SELECT MAX(phase_id) AS latest_phase FROM match_phase_stats WHERE games > 0")
-        .first<{ latest_phase: number | null }>();
-
-  if (row?.latest_phase !== null && row?.latest_phase !== undefined) {
-    return row.latest_phase;
-  }
-  return "all";
+  const row = await prepareEffectivePhaseStatement(db, filters).first<{
+    latest_phase: number | null;
+  }>();
+  return parseEffectivePhaseRow(row ?? undefined);
 }
 
-async function loadFilterOptions(db: D1DatabaseLike) {
-  const [phasesRes, charsRes, minRow, maxRow] = await Promise.all([
-    db
-      .prepare(
-        `SELECT
-           p.phase_id,
-           p.name AS phase_name,
-           p.season
-         FROM match_phase_stats mps
-         JOIN phases p ON p.phase_id = mps.phase_id
-         WHERE mps.games > 0
-         ORDER BY p.phase_id DESC`,
-      )
-      .all<{ phase_id: number; phase_name: string; season: number }>(),
-    db
-      .prepare(
-        `SELECT my_char_id, games
-         FROM match_char_stats
-         WHERE games > 0
-         ORDER BY games DESC, my_char_id ASC`,
-      )
-      .all<{ my_char_id: string; games: number }>(),
-    db
-      .prepare("SELECT MIN(played_at) AS min_played_at FROM matches")
-      .first<{ min_played_at: number | null }>(),
-    db
-      .prepare("SELECT MAX(played_at) AS max_played_at FROM matches")
-      .first<{ max_played_at: number | null }>(),
-  ]);
+function prepareFilterOptionsStatements(db: D1DatabaseLike): D1PreparedStatementLike[] {
+  return [
+    db.prepare(
+      `SELECT
+         p.phase_id,
+         p.name AS phase_name,
+         p.season
+       FROM match_phase_stats mps
+       JOIN phases p ON p.phase_id = mps.phase_id
+       WHERE mps.games > 0
+       ORDER BY p.phase_id DESC`,
+    ),
+    db.prepare(
+      `SELECT my_char_id, games
+       FROM match_char_stats
+       WHERE games > 0
+       ORDER BY games DESC, my_char_id ASC`,
+    ),
+    db.prepare("SELECT MIN(played_at) AS min_played_at FROM matches"),
+    db.prepare("SELECT MAX(played_at) AS max_played_at FROM matches"),
+  ];
+}
 
-  const phases = phasesRes.results.map((r) => ({
-    phaseId: r.phase_id,
-    phaseName: r.phase_name,
-    season: r.season,
-  }));
+function parseFilterOptionsResults(
+  batchResults: readonly D1ResultLike<Record<string, unknown>>[],
+  offset = 0,
+) {
+  const phaseRows = (batchResults[offset]?.results ?? []) as Array<{
+    phase_id: number;
+    phase_name: string;
+    season: number;
+  }>;
+  const charRows = (batchResults[offset + 1]?.results ?? []) as Array<{
+    my_char_id: string;
+    games: number;
+  }>;
+  const minRow = (batchResults[offset + 2]?.results[0] ?? null) as {
+    min_played_at: number | null;
+  } | null;
+  const maxRow = (batchResults[offset + 3]?.results[0] ?? null) as {
+    max_played_at: number | null;
+  } | null;
 
   return {
-    phases,
-    characters: charsRes.results.map((r) => r.my_char_id),
+    phases: phaseRows.map((r) => ({
+      phaseId: r.phase_id,
+      phaseName: r.phase_name,
+      season: r.season,
+    })),
+    characters: charRows.map((r) => r.my_char_id),
     minPlayedAt: minRow?.min_played_at ?? null,
     maxPlayedAt: maxRow?.max_played_at ?? null,
   };
@@ -264,15 +284,19 @@ async function loadFilterOptions(db: D1DatabaseLike) {
 
 /** Handles `GET /api/health`. */
 export async function handleHealth(db: D1DatabaseLike, config: WorkerConfig) {
-  const [countRow, matchStats, snapStats] = await Promise.all([
-    db.prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats").first<{ c: number }>(),
-    db
-      .prepare("SELECT MAX(ingested_at) AS max_ingested_at FROM matches")
-      .first<{ max_ingested_at: number | null }>(),
-    db
-      .prepare("SELECT MAX(captured_at) AS max_captured_at FROM rating_snapshots")
-      .first<{ max_captured_at: number | null }>(),
+  const [countRes, matchStatsRes, snapStatsRes] = await db.batch([
+    db.prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats"),
+    db.prepare("SELECT MAX(ingested_at) AS max_ingested_at FROM matches"),
+    db.prepare("SELECT MAX(captured_at) AS max_captured_at FROM rating_snapshots"),
   ]);
+
+  const countRow = (countRes?.results[0] ?? null) as { c: number } | null;
+  const matchStats = (matchStatsRes?.results[0] ?? null) as {
+    max_ingested_at: number | null;
+  } | null;
+  const snapStats = (snapStatsRes?.results[0] ?? null) as {
+    max_captured_at: number | null;
+  } | null;
 
   const maxIngested = matchStats?.max_ingested_at ?? null;
   const maxCaptured = snapStats?.max_captured_at ?? null;
@@ -304,17 +328,19 @@ export async function handleKnownReplays(db: D1DatabaseLike, url: URL) {
     limit = parsed;
   }
 
-  const [countRow, rowsRes] = await Promise.all([
-    db.prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats").first<{ c: number }>(),
+  const [countRes, rowsRes] = await db.batch([
+    db.prepare("SELECT COALESCE(SUM(games), 0) AS c FROM match_char_stats"),
     db
       .prepare("SELECT replay_id FROM matches ORDER BY played_at DESC, replay_id DESC LIMIT ?")
-      .bind(limit)
-      .all<{ replay_id: string }>(),
+      .bind(limit),
   ]);
+
+  const countRow = (countRes?.results[0] ?? null) as { c: number } | null;
+  const rows = (rowsRes?.results ?? []) as Array<{ replay_id: string }>;
 
   return {
     count: countRow?.c ?? 0,
-    replayIds: rowsRes.results.map((r) => r.replay_id),
+    replayIds: rows.map((r) => r.replay_id),
   };
 }
 
@@ -323,6 +349,7 @@ interface TrajectoryMatchRow {
   played_at: number;
   phase_id: number;
   phase_name: string;
+  my_cfn_id: number;
   my_char_id: string;
   result: number;
   rating_type: "MR" | "LP";
@@ -339,19 +366,27 @@ interface TrajectoryMatchRow {
   opp_lp: number | null;
 }
 
-/** Handles `GET /api/trajectory`. */
-export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: WorkerConfig) {
-  const filters = parseCommonFilters(url, config);
-  const [filterOptions, resolvedPhaseId] = await Promise.all([
-    loadFilterOptions(db),
-    resolveEffectivePhaseId(db, filters),
-  ]);
+interface LatestProfileSnapRow {
+  my_char_id: string;
+  phase_id: number;
+  master_rating: number;
+  master_rating_ranking: number;
+  league_point: number | null;
+  league_rank: number;
+  captured_at: number;
+}
 
+function buildTrajectoryMatchesAndSnapStatements(
+  db: D1DatabaseLike,
+  filters: ParsedCommonFilters,
+  resolvedPhaseId: number | "all",
+  config: WorkerConfig,
+): [D1PreparedStatementLike, D1PreparedStatementLike] {
   const { whereSql, params } = buildMatchFilterWhere(filters, resolvedPhaseId, "m");
 
   // Latest /play profile snapshot for the scoped character (and phase when selected).
   const snapCharId = filters.charId === "all" ? config.primaryCharId : filters.charId;
-  const snapQuery =
+  const snapStmt =
     resolvedPhaseId !== "all"
       ? db
           .prepare(
@@ -374,45 +409,80 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
           )
           .bind(config.trackedCfnId, snapCharId);
 
-  const [matchesRes, latestSnap] = await Promise.all([
-    db
-      .prepare(
-        `SELECT
-           m.replay_id,
-           m.played_at,
-           m.phase_id,
-           p.name AS phase_name,
-           m.my_char_id,
-           m.result,
-           m.rating_type,
-           m.my_mr_before,
-           m.my_mr_after,
-           m.mr_delta,
-           m.my_lp_before,
-           m.my_lp_after,
-           m.lp_delta,
-           m.my_rank_code,
-           m.opp_char_id,
-           m.opp_control_type,
-           m.opp_mr,
-           m.opp_lp
-         FROM matches m
-         JOIN phases p ON p.phase_id = m.phase_id
-         ${whereSql}
-         ORDER BY m.played_at ASC, m.replay_id ASC`,
-      )
-      .bind(...params)
-      .all<TrajectoryMatchRow>(),
-    snapQuery.first<{
-      my_char_id: string;
-      phase_id: number;
-      master_rating: number;
-      master_rating_ranking: number;
-      league_point: number | null;
-      league_rank: number;
-      captured_at: number;
-    }>(),
-  ]);
+  const matchesStmt = db
+    .prepare(
+      `SELECT
+         m.replay_id,
+         m.played_at,
+         m.phase_id,
+         p.name AS phase_name,
+         m.my_cfn_id,
+         m.my_char_id,
+         m.result,
+         m.rating_type,
+         m.my_mr_before,
+         m.my_mr_after,
+         m.mr_delta,
+         m.my_lp_before,
+         m.my_lp_after,
+         m.lp_delta,
+         m.my_rank_code,
+         m.opp_char_id,
+         m.opp_control_type,
+         m.opp_mr,
+         m.opp_lp
+       FROM matches m
+       JOIN phases p ON p.phase_id = m.phase_id
+       ${whereSql}
+       ORDER BY m.played_at ASC, m.replay_id ASC`,
+    )
+    .bind(...params);
+
+  return [matchesStmt, snapStmt];
+}
+
+/** Handles `GET /api/trajectory`. */
+export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: WorkerConfig) {
+  const filters = parseCommonFilters(url, config);
+  const filterStmts = prepareFilterOptionsStatements(db);
+
+  let resolvedPhaseId: number | "all";
+  let filterOptions: ReturnType<typeof parseFilterOptionsResults>;
+  let matchRows: TrajectoryMatchRow[];
+  let latestSnap: LatestProfileSnapRow | null;
+
+  if (filters.phaseId !== null) {
+    resolvedPhaseId = filters.phaseId;
+    const [matchesStmt, snapStmt] = buildTrajectoryMatchesAndSnapStatements(
+      db,
+      filters,
+      resolvedPhaseId,
+      config,
+    );
+    const batchResults = await db.batch([...filterStmts, matchesStmt, snapStmt]);
+    filterOptions = parseFilterOptionsResults(batchResults, 0);
+    matchRows = (batchResults[4]?.results ?? []) as unknown as TrajectoryMatchRow[];
+    latestSnap = (batchResults[5]?.results[0] ?? null) as unknown as LatestProfileSnapRow | null;
+  } else {
+    const firstBatch = await db.batch([
+      ...filterStmts,
+      prepareEffectivePhaseStatement(db, filters),
+    ]);
+    filterOptions = parseFilterOptionsResults(firstBatch, 0);
+    const phaseRow = (firstBatch[4]?.results[0] ?? undefined) as
+      { latest_phase: number | null } | undefined;
+    resolvedPhaseId = parseEffectivePhaseRow(phaseRow);
+
+    const [matchesStmt, snapStmt] = buildTrajectoryMatchesAndSnapStatements(
+      db,
+      filters,
+      resolvedPhaseId,
+      config,
+    );
+    const secondBatch = await db.batch([matchesStmt, snapStmt]);
+    matchRows = (secondBatch[0]?.results ?? []) as unknown as TrajectoryMatchRow[];
+    latestSnap = (secondBatch[1]?.results[0] ?? null) as unknown as LatestProfileSnapRow | null;
+  }
 
   const points: Array<{
     replayId: string;
@@ -444,7 +514,7 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
     oppLp: number | null;
   }> = [];
 
-  const totalMatches = matchesRes.results.length;
+  const totalMatches = matchRows.length;
   let wins = 0;
   let losses = 0;
   let draws = 0;
@@ -455,7 +525,7 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
   let netMr: number | null = null;
   let lpMatches = 0;
 
-  for (const row of matchesRes.results) {
+  for (const row of matchRows) {
     if (row.result === 1) {
       wins += 1;
     } else if (row.result === 0) {
@@ -520,8 +590,7 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
     }
   }
 
-  const currentRankCode =
-    totalMatches > 0 ? matchesRes.results[totalMatches - 1]!.my_rank_code : null;
+  const currentRankCode = totalMatches > 0 ? matchRows[totalMatches - 1]!.my_rank_code : null;
 
   let latestProfileMr: {
     charId: string;
@@ -535,16 +604,48 @@ export async function handleTrajectory(db: D1DatabaseLike, url: URL, config: Wor
   } | null = null;
 
   if (latestSnap) {
-    const newestMatchForSnap = await db
-      .prepare(
-        `SELECT played_at, my_mr_after, phase_id
-         FROM matches
-         WHERE my_cfn_id = ? AND my_char_id = ? AND phase_id = ? AND rating_type = 'MR'
-         ORDER BY played_at DESC, replay_id DESC
-         LIMIT 1`,
-      )
-      .bind(config.trackedCfnId, latestSnap.my_char_id, latestSnap.phase_id)
-      .first<{ played_at: number; my_mr_after: number | null; phase_id: number }>();
+    const canDeriveNewestMatchFromResults =
+      filters.oppControlType === "all" &&
+      filters.fromSec === null &&
+      filters.toSec === null &&
+      (filters.charId === "all" || filters.charId === latestSnap.my_char_id) &&
+      (resolvedPhaseId === "all" || resolvedPhaseId === latestSnap.phase_id);
+
+    let newestMatchForSnap: {
+      played_at: number;
+      my_mr_after: number | null;
+      phase_id: number;
+    } | null = null;
+
+    if (canDeriveNewestMatchFromResults) {
+      for (let i = matchRows.length - 1; i >= 0; i -= 1) {
+        const row = matchRows[i]!;
+        if (
+          row.my_cfn_id === config.trackedCfnId &&
+          row.my_char_id === latestSnap.my_char_id &&
+          row.phase_id === latestSnap.phase_id &&
+          row.rating_type === "MR"
+        ) {
+          newestMatchForSnap = {
+            played_at: row.played_at,
+            my_mr_after: row.my_mr_after,
+            phase_id: row.phase_id,
+          };
+          break;
+        }
+      }
+    } else {
+      newestMatchForSnap = await db
+        .prepare(
+          `SELECT played_at, my_mr_after, phase_id
+           FROM matches
+           WHERE my_cfn_id = ? AND my_char_id = ? AND phase_id = ? AND rating_type = 'MR'
+           ORDER BY played_at DESC, replay_id DESC
+           LIMIT 1`,
+        )
+        .bind(config.trackedCfnId, latestSnap.my_char_id, latestSnap.phase_id)
+        .first<{ played_at: number; my_mr_after: number | null; phase_id: number }>();
+    }
 
     const linkedToLatestMatch = Boolean(
       newestMatchForSnap &&
@@ -767,14 +868,8 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
 
   const needsFullOppCte = recurringOnly || searchQuery.length > 0;
 
-  let summaryPromise: Promise<{
-    total_matches: number;
-    wins: number;
-    losses: number;
-    draws: number;
-    net_mr: number;
-  } | null>;
-  let rowsPromise: Promise<{ results: HistorySqlRow[] }>;
+  let summaryStmt: D1PreparedStatementLike;
+  let rowsStmt: D1PreparedStatementLike;
 
   if (needsFullOppCte) {
     const oppLifetimeCte = `
@@ -804,7 +899,7 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
 
     const oppCteBindings = hasCharScope ? [...oppLifetimeParams, ...oppLifetimeParams] : [];
 
-    summaryPromise = db
+    summaryStmt = db
       .prepare(
         `WITH ${oppLifetimeCte}
          SELECT
@@ -817,10 +912,9 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
          JOIN opp_lifetime ol ON ol.opp_cfn_id = m.opp_cfn_id
          ${fullWhereSql}`,
       )
-      .bind(...oppCteBindings, ...filterParams)
-      .first();
+      .bind(...oppCteBindings, ...filterParams);
 
-    rowsPromise = db
+    rowsStmt = db
       .prepare(
         `WITH ${oppLifetimeCte}
          SELECT
@@ -861,10 +955,9 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
          ORDER BY ${innerOrderBy}
          LIMIT ? OFFSET ?`,
       )
-      .bind(...oppCteBindings, ...filterParams, pageSize, offset)
-      .all<HistorySqlRow>();
+      .bind(...oppCteBindings, ...filterParams, pageSize, offset);
   } else {
-    summaryPromise = db
+    summaryStmt = db
       .prepare(
         `SELECT
            COUNT(*) AS total_matches,
@@ -875,14 +968,13 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
          FROM matches m
          ${fullWhereSql}`,
       )
-      .bind(...filterParams)
-      .first();
+      .bind(...filterParams);
 
     const pagedOppScope = hasCharScope ? "AND m2.my_char_id = ?" : "";
     const pagedLatestScope = hasCharScope ? "AND my_char_id = ?" : "";
     const pagedOppBindings = hasCharScope ? [...oppLifetimeParams, ...oppLifetimeParams] : [];
 
-    rowsPromise = db
+    rowsStmt = db
       .prepare(
         `WITH paged_matches AS (
            SELECT
@@ -975,8 +1067,7 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
          JOIN opp_lifetime ol ON ol.opp_cfn_id = pm.opp_cfn_id
          ORDER BY ${outerOrderBy}`,
       )
-      .bind(...filterParams, pageSize, offset, ...pagedOppBindings)
-      .all<HistorySqlRow>();
+      .bind(...filterParams, pageSize, offset, ...pagedOppBindings);
   }
 
   const pinnedCharClause = hasCharScope ? "AND my_char_id = ?" : "";
@@ -984,56 +1075,67 @@ export async function handleHistory(db: D1DatabaseLike, url: URL, config: Worker
     ? [rivalCfnId, filters.charId, rivalCfnId, filters.charId]
     : [rivalCfnId, rivalCfnId];
 
-  const pinnedPromise =
-    rivalCfnId !== null
-      ? db
-          .prepare(
-            `WITH opp_latest AS (
-               SELECT
-                 opp_cfn_id,
-                 opp_name_snapshot AS opp_latest_name,
-                 opp_char_id AS opp_primary_char_id,
-                 opp_control_type AS opp_primary_control_type,
-                 ROW_NUMBER() OVER (ORDER BY played_at DESC, replay_id DESC) AS rn
-               FROM matches
-               WHERE opp_cfn_id = ?
-               ${pinnedCharClause}
-             )
+  const batchStmts: D1PreparedStatementLike[] = [summaryStmt, rowsStmt];
+  if (rivalCfnId !== null) {
+    batchStmts.push(
+      db
+        .prepare(
+          `WITH opp_latest AS (
              SELECT
-               m2.opp_cfn_id,
-               MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_latest_name END) AS opp_latest_name,
-               MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_primary_char_id END) AS opp_primary_char_id,
-               MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_primary_control_type END) AS opp_primary_control_type,
-               COUNT(*) AS opp_life_games,
-               COALESCE(SUM(CASE WHEN m2.result = 1 THEN 1 ELSE 0 END), 0) AS opp_life_wins,
-               COALESCE(SUM(CASE WHEN m2.result = 0 THEN 1 ELSE 0 END), 0) AS opp_life_losses,
-               COALESCE(SUM(CASE WHEN m2.result = 2 THEN 1 ELSE 0 END), 0) AS opp_life_draws,
-               COALESCE(SUM(m2.mr_delta), 0) AS opp_life_net_mr
-             FROM matches m2
-             JOIN opp_latest ol2 ON ol2.opp_cfn_id = m2.opp_cfn_id AND ol2.rn = 1
-             WHERE m2.opp_cfn_id = ?
+               opp_cfn_id,
+               opp_name_snapshot AS opp_latest_name,
+               opp_char_id AS opp_primary_char_id,
+               opp_control_type AS opp_primary_control_type,
+               ROW_NUMBER() OVER (ORDER BY played_at DESC, replay_id DESC) AS rn
+             FROM matches
+             WHERE opp_cfn_id = ?
              ${pinnedCharClause}
-             GROUP BY m2.opp_cfn_id`,
-          )
-          .bind(...pinnedBindings)
-          .first<{
-            opp_cfn_id: number;
-            opp_latest_name: string;
-            opp_primary_char_id: string;
-            opp_primary_control_type: string;
-            opp_life_games: number;
-            opp_life_wins: number;
-            opp_life_losses: number;
-            opp_life_draws: number;
-            opp_life_net_mr: number;
-          }>()
-      : Promise.resolve(null);
+           )
+           SELECT
+             m2.opp_cfn_id,
+             MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_latest_name END) AS opp_latest_name,
+             MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_primary_char_id END) AS opp_primary_char_id,
+             MAX(CASE WHEN ol2.rn = 1 THEN ol2.opp_primary_control_type END) AS opp_primary_control_type,
+             COUNT(*) AS opp_life_games,
+             COALESCE(SUM(CASE WHEN m2.result = 1 THEN 1 ELSE 0 END), 0) AS opp_life_wins,
+             COALESCE(SUM(CASE WHEN m2.result = 0 THEN 1 ELSE 0 END), 0) AS opp_life_losses,
+             COALESCE(SUM(CASE WHEN m2.result = 2 THEN 1 ELSE 0 END), 0) AS opp_life_draws,
+             COALESCE(SUM(m2.mr_delta), 0) AS opp_life_net_mr
+           FROM matches m2
+           JOIN opp_latest ol2 ON ol2.opp_cfn_id = m2.opp_cfn_id AND ol2.rn = 1
+           WHERE m2.opp_cfn_id = ?
+           ${pinnedCharClause}
+           GROUP BY m2.opp_cfn_id`,
+        )
+        .bind(...pinnedBindings),
+    );
+  }
 
-  const [summaryRow, rowsRes, pinnedRow] = await Promise.all([
-    summaryPromise,
-    rowsPromise,
-    pinnedPromise,
-  ]);
+  const batchResults = await db.batch(batchStmts);
+  const summaryRow = (batchResults[0]?.results[0] ?? null) as {
+    total_matches: number;
+    wins: number;
+    losses: number;
+    draws: number;
+    net_mr: number;
+  } | null;
+  const rowsRes = {
+    results: (batchResults[1]?.results ?? []) as unknown as HistorySqlRow[],
+  };
+  const pinnedRow =
+    rivalCfnId !== null
+      ? ((batchResults[2]?.results[0] ?? null) as {
+          opp_cfn_id: number;
+          opp_latest_name: string;
+          opp_primary_char_id: string;
+          opp_primary_control_type: string;
+          opp_life_games: number;
+          opp_life_wins: number;
+          opp_life_losses: number;
+          opp_life_draws: number;
+          opp_life_net_mr: number;
+        } | null)
+      : null;
 
   const totalMatches = summaryRow?.total_matches ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalMatches / pageSize));
@@ -1142,22 +1244,26 @@ export async function handlePlayStats(db: D1DatabaseLike, url: URL, config: Work
   if (phaseParam !== null) {
     resolvedPhaseId = phaseParam;
   } else {
-    const matchPhaseRow = await db
-      .prepare("SELECT MAX(phase_id) AS latest_phase FROM match_phase_stats WHERE games > 0")
-      .first<{ latest_phase: number | null }>();
-    if (matchPhaseRow?.latest_phase !== null && matchPhaseRow?.latest_phase !== undefined) {
-      resolvedPhaseId = matchPhaseRow.latest_phase;
-    } else {
-      const snapPhaseRow = await db
+    const [matchPhaseRes, snapPhaseRes] = await db.batch([
+      db.prepare("SELECT MAX(phase_id) AS latest_phase FROM match_phase_stats WHERE games > 0"),
+      db
         .prepare(
           "SELECT MAX(phase_id) AS latest_phase FROM battle_stats_snapshots WHERE my_cfn_id = ?",
         )
-        .bind(config.trackedCfnId)
-        .first<{ latest_phase: number | null }>();
-      resolvedPhaseId =
-        snapPhaseRow?.latest_phase !== null && snapPhaseRow?.latest_phase !== undefined
-          ? snapPhaseRow.latest_phase
-          : "all";
+        .bind(config.trackedCfnId),
+    ]);
+    const matchPhaseRow = (matchPhaseRes?.results[0] ?? null) as {
+      latest_phase: number | null;
+    } | null;
+    const snapPhaseRow = (snapPhaseRes?.results[0] ?? null) as {
+      latest_phase: number | null;
+    } | null;
+    if (matchPhaseRow?.latest_phase !== null && matchPhaseRow?.latest_phase !== undefined) {
+      resolvedPhaseId = matchPhaseRow.latest_phase;
+    } else if (snapPhaseRow?.latest_phase !== null && snapPhaseRow?.latest_phase !== undefined) {
+      resolvedPhaseId = snapPhaseRow.latest_phase;
+    } else {
+      resolvedPhaseId = "all";
     }
   }
 

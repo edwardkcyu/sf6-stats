@@ -3,7 +3,10 @@ import {
   DEFAULT_CFN_ID,
   LEGEND_MAX_RANKING,
   MATCH_RESULT,
+  MAX_RANK_CODE,
+  MIN_RANK_CODE,
   RANK_CODE,
+  RAW_SOURCES,
   controlTypeFromBucklerInput,
   isMasterRankCode,
   isSyntheticBucklerCharacterId,
@@ -18,11 +21,8 @@ import {
 import { resolvePhaseForTimestamp, type PhaseDefinition } from "./phases";
 import { parseRawBucklerBattleStats } from "./playStats";
 import {
-  ArchiveMatchSchema,
-  BattleStatsSnapshotSchema,
   BucklerRawMatchSchema,
   PlaySnapshotPayloadSchema,
-  RatingSnapshotSchema,
   type ArchiveMatch,
   type BattleStatsSnapshot,
   type BucklerPlayerInfo,
@@ -47,6 +47,30 @@ function formatValidationError(error: unknown): string {
     return issues.map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`).join("; ");
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+const CHAR_SLUG_RE = /^[a-z0-9_-]+$/;
+const RAW_SOURCE_SET: ReadonlySet<string> = new Set(RAW_SOURCES);
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function isRankCodeInRange(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= MIN_RANK_CODE &&
+    value <= MAX_RANK_CODE
+  );
+}
+
+function validationError(prefix: string, path: string, message: string): NormalizationError {
+  return new NormalizationError("schema_validation", `${prefix}: ${path}: ${message}`);
 }
 
 /** Buckler `replay_battle_type` integer for Ranked Matches. */
@@ -276,42 +300,105 @@ export function normalizeBucklerMatch(
   const oppRankCode =
     oppInfo.league_rank ?? (oppMr !== null ? resolveMasterRankCode(oppMr, oppIsLegend) : null);
 
-  try {
-    return ArchiveMatchSchema.parse({
-      v: 1,
-      replay_id: raw.replay_id,
-      played_at: raw.uploaded_at,
-      phase_id: phase.phaseId,
-      my_cfn_id: trackedCfnId,
-      my_char_id: myCharId,
-      my_control_type: myControlType,
-      my_side: mySide,
-      result,
-      rounds_won: roundsWon,
-      rounds_lost: roundsLost,
-      round_finishes: roundFinishes,
-      rating_type: ratingType,
-      my_mr_reported: myMrReported,
-      my_lp_reported: myLpReported,
-      my_rank_code: myRankCode,
-      opp_cfn_id: oppInfo.player.short_id,
-      opp_name: oppInfo.player.fighter_id,
-      opp_char_id: oppCharId,
-      opp_control_type: oppControlType,
-      opp_mr: oppMr,
-      opp_lp: oppLp,
-      opp_rank_code: oppRankCode,
-      raw_source: rawSource,
-      ingested_at: ingestedAt,
-    });
-  } catch (error) {
-    const message = formatValidationError(error);
-    throw new NormalizationError(
-      "schema_validation",
-      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation: ${message}`,
-      { cause: error },
+  const oppName = oppInfo.player.fighter_id;
+  if (oppName.length > 64) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "opp_name",
+      "expected length <= 64",
     );
   }
+  if (roundsWon < 0 || roundsWon > 5 || roundsLost < 0 || roundsLost > 5) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "rounds",
+      "expected rounds_won and rounds_lost in [0, 5]",
+    );
+  }
+  if (!isPositiveInt(trackedCfnId)) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "my_cfn_id",
+      "expected positive integer",
+    );
+  }
+  if (!isNonNegativeInt(phase.phaseId)) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "phase_id",
+      "expected non-negative integer",
+    );
+  }
+  if (!isNonNegativeInt(ingestedAt)) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "ingested_at",
+      "expected non-negative integer",
+    );
+  }
+  if (!RAW_SOURCE_SET.has(rawSource)) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "raw_source",
+      "invalid raw_source",
+    );
+  }
+  if (!isRankCodeInRange(myRankCode)) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "my_rank_code",
+      `expected integer in [${MIN_RANK_CODE}, ${MAX_RANK_CODE}]`,
+    );
+  }
+  if (oppRankCode !== null && !isRankCodeInRange(oppRankCode)) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "opp_rank_code",
+      `expected integer in [${MIN_RANK_CODE}, ${MAX_RANK_CODE}] or null`,
+    );
+  }
+  if (!CHAR_SLUG_RE.test(myCharId) || !CHAR_SLUG_RE.test(oppCharId)) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "char_id",
+      "expected slug matching /^[a-z0-9_-]+$/",
+    );
+  }
+  if (ratingType === "MR" && (myMrReported === null || myMrReported <= 0)) {
+    throw validationError(
+      `Normalized match ${raw.replay_id} failed ArchiveMatchSchema validation`,
+      "my_mr_reported",
+      "my_mr_reported must be a positive integer when rating_type is MR",
+    );
+  }
+
+  return {
+    v: 1,
+    replay_id: raw.replay_id,
+    played_at: raw.uploaded_at,
+    phase_id: phase.phaseId,
+    my_cfn_id: trackedCfnId,
+    my_char_id: myCharId,
+    my_control_type: myControlType,
+    my_side: mySide,
+    result,
+    rounds_won: roundsWon,
+    rounds_lost: roundsLost,
+    round_finishes: roundFinishes,
+    rating_type: ratingType,
+    my_mr_reported: myMrReported,
+    my_lp_reported: myLpReported,
+    my_rank_code: myRankCode,
+    opp_cfn_id: oppInfo.player.short_id,
+    opp_name: oppName,
+    opp_char_id: oppCharId,
+    opp_control_type: oppControlType,
+    opp_mr: oppMr,
+    opp_lp: oppLp,
+    opp_rank_code: oppRankCode,
+    raw_source: rawSource,
+    ingested_at: ingestedAt,
+  };
 }
 
 /**
@@ -567,6 +654,12 @@ export function normalizePlaySnapshot(
   }
 
   const myCfnId = parsed.cfnId ?? options.trackedCfnId ?? DEFAULT_CFN_ID;
+  if (!isPositiveInt(myCfnId)) {
+    throw validationError("Invalid playSnapshot", "cfnId", "expected positive integer");
+  }
+  if (!isNonNegativeInt(phase.phaseId)) {
+    throw validationError("Invalid playSnapshot", "phase_id", "expected non-negative integer");
+  }
   const snapshots: RatingSnapshot[] = [];
   let skippedUnranked = 0;
   let skippedSynthetic = 0;
@@ -584,6 +677,13 @@ export function normalizePlaySnapshot(
     }
 
     const myCharId = resolveCharacterSlug(item.character_id, item.character_tool_name);
+    if (!CHAR_SLUG_RE.test(myCharId)) {
+      throw validationError(
+        "Invalid playSnapshot",
+        "my_char_id",
+        "expected slug matching /^[a-z0-9_-]+$/",
+      );
+    }
     const ranking = info.master_rating_ranking ?? 0;
     const isLegend =
       (ranking > 0 && ranking <= LEGEND_MAX_RANKING) || info.master_league === RANK_CODE.LEGEND;
@@ -602,30 +702,36 @@ export function normalizePlaySnapshot(
         info.league_rank === BUCKLER_UNRANKED_LEAGUE_RANK ? RANK_CODE.UNRANKED : info.league_rank;
     }
 
+    if (!isRankCodeInRange(leagueRank)) {
+      throw validationError(
+        "Invalid playSnapshot",
+        "league_rank",
+        `expected integer in [${MIN_RANK_CODE}, ${MAX_RANK_CODE}]`,
+      );
+    }
+
     const leaguePoint = info.league_point >= 0 ? info.league_point : null;
 
-    snapshots.push(
-      RatingSnapshotSchema.parse({
-        v: 1,
-        captured_at: capturedAt,
-        phase_id: phase.phaseId,
-        my_cfn_id: myCfnId,
-        my_char_id: myCharId,
-        master_rating: info.master_rating,
-        master_rating_ranking: ranking,
-        league_point: leaguePoint,
-        league_rank: leagueRank,
-        ...(parsed.seasonId !== undefined && parsed.seasonId !== null
-          ? { season_id: parsed.seasonId }
-          : {}),
-        raw_source: "buckler-play",
-      }),
-    );
+    snapshots.push({
+      v: 1,
+      captured_at: capturedAt,
+      phase_id: phase.phaseId,
+      my_cfn_id: myCfnId,
+      my_char_id: myCharId,
+      master_rating: info.master_rating,
+      master_rating_ranking: ranking,
+      league_point: leaguePoint,
+      league_rank: leagueRank,
+      ...(parsed.seasonId !== undefined && parsed.seasonId !== null
+        ? { season_id: parsed.seasonId }
+        : {}),
+      raw_source: "buckler-play",
+    });
   }
 
   const battleStatsSnapshot: BattleStatsSnapshot | null =
     parsed.battleStats !== undefined
-      ? BattleStatsSnapshotSchema.parse({
+      ? {
           v: 1,
           captured_at: capturedAt,
           phase_id: phase.phaseId,
@@ -641,7 +747,7 @@ export function normalizePlaySnapshot(
           custom_room_match_play_count: parsed.battleStats.custom_room_match_play_count,
           extra: parsed.battleStats.extra,
           raw_source: "buckler-play",
-        })
+        }
       : null;
 
   return {
