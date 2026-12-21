@@ -646,8 +646,8 @@ describe("D1 read optimization (0002_read_stats, query plans, triggers, single-p
         env,
       );
       expect(mixRes.status).toBe(200);
-      // 4 loadFilterOptions queries + 2 (matchesRes + snapQuery) = 6 (aggRow & latestRow removed)
-      expect(db.queryCount).toBe(6);
+      // 4 loadFilterOptions queries + 2 (matchesRes + snapQuery) batched into 1 D1 RPC.
+      expect(db.queryCount).toBe(1);
 
       const mixBody = (await mixRes.json()) as {
         filterOptions: {
@@ -984,6 +984,124 @@ describe("GET /api/play-stats (Corner Pressure snapshots)", () => {
       ).join(" ");
       expect(fallbackPhasePlan).toContain("idx_battle_stats_cfn_phase_time");
       expect(fallbackPhasePlan).not.toContain("SCAN battle_stats_snapshots");
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("D1 read batching & trajectory Round-trip 3 elimination", () => {
+  test("batches /api/health, /api/known-replays, /api/history, /api/play-stats, and /api/trajectory", async () => {
+    const { db, env } = createSeededEnv();
+    try {
+      await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${VALID_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            matches: [
+              makeMatch("BAT_1", 1796000100, true, 1500),
+              makeMatch("BAT_2", 1796000200, true, 1508),
+            ],
+            playSnapshot: {
+              capturedAt: 1796000300,
+              cfnId: DEFAULT_CFN_ID,
+              seasonId: 14,
+              characters: [
+                {
+                  character_id: 1,
+                  character_tool_name: "ryu",
+                  league_info: {
+                    league_point: 35000,
+                    league_rank: 36,
+                    master_rating: 1516,
+                    master_rating_ranking: 0,
+                  },
+                },
+              ],
+            },
+          }),
+        }),
+        env,
+      );
+
+      db.queryCount = 0;
+      const healthRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/health"),
+        env,
+      );
+      expect(healthRes.status).toBe(200);
+      expect(db.queryCount).toBe(1);
+
+      db.queryCount = 0;
+      const knownRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/known-replays?limit=10", {
+          headers: { Authorization: `Bearer ${VALID_TOKEN}` },
+        }),
+        env,
+      );
+      expect(knownRes.status).toBe(200);
+      expect(db.queryCount).toBe(1);
+
+      db.queryCount = 0;
+      const histDefaultRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/history?char=ryu"),
+        env,
+      );
+      expect(histDefaultRes.status).toBe(200);
+      expect(db.queryCount).toBe(2);
+
+      db.queryCount = 0;
+      const histExplicitPhaseRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/history?char=ryu&phase=14"),
+        env,
+      );
+      expect(histExplicitPhaseRes.status).toBe(200);
+      expect(db.queryCount).toBe(1);
+
+      db.queryCount = 0;
+      const playStatsEmptyRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/play-stats"),
+        env,
+      );
+      expect(playStatsEmptyRes.status).toBe(200);
+      expect(db.queryCount).toBe(2);
+
+      // Default unfiltered /api/trajectory with rating_snapshot eliminates Round-trip 3:
+      // Batch 1 (filterOptions + resolveEffectivePhase) + Batch 2 (matches + latestSnap) = 2 RPCs.
+      db.queryCount = 0;
+      const trajDefaultRes = await handleWorkerRequest(
+        new Request("https://sf6-stats.example.workers.dev/api/trajectory"),
+        env,
+      );
+      expect(trajDefaultRes.status).toBe(200);
+      expect(db.queryCount).toBe(2);
+      const trajDefault = (await trajDefaultRes.json()) as {
+        latestProfileMr: { masterRating: number; linkedToLatestMatch: boolean } | null;
+      };
+      expect(trajDefault.latestProfileMr?.masterRating).toBe(1516);
+      expect(trajDefault.latestProfileMr?.linkedToLatestMatch).toBe(true);
+
+      // Filtered /api/trajectory (control=modern) excludes BAT_2 (classic), so it falls back
+      // to SQL for newestMatchForSnap and still reports linkedToLatestMatch: true.
+      db.queryCount = 0;
+      const trajFilteredRes = await handleWorkerRequest(
+        new Request(
+          "https://sf6-stats.example.workers.dev/api/trajectory?char=ryu&phase=14&control=modern",
+        ),
+        env,
+      );
+      expect(trajFilteredRes.status).toBe(200);
+      expect(db.queryCount).toBe(2);
+      const trajFiltered = (await trajFilteredRes.json()) as {
+        kpis: { matches: number };
+        latestProfileMr: { masterRating: number; linkedToLatestMatch: boolean } | null;
+      };
+      expect(trajFiltered.kpis.matches).toBe(0);
+      expect(trajFiltered.latestProfileMr?.linkedToLatestMatch).toBe(true);
     } finally {
       db.close();
     }

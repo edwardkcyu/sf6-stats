@@ -1713,3 +1713,251 @@ describe("Cloudflare Worker battle_stats ingest, cache purge & export", () => {
     }
   });
 });
+
+describe("Append-only tail-slice ingest optimization", () => {
+  const postIngest = (env: WorkerEnv, body: unknown) =>
+    handleWorkerRequest(
+      new Request("https://sf6-stats.example.workers.dev/api/ingest", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${VALID_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      }),
+      env,
+    );
+
+  test("append-only MR ingest, snapshot-only settle, and out-of-order MR backfill stay exact", async () => {
+    const { db, env } = createTestEnv();
+    try {
+      // Initial seed: 2 MR matches.
+      await postIngest(env, {
+        matches: [
+          makeRawMatch({
+            replayId: "AO_1",
+            uploadedAt: 1796000100,
+            myMr: 1500,
+            oppMr: 1500,
+            win: true,
+          }),
+          makeRawMatch({
+            replayId: "AO_2",
+            uploadedAt: 1796000300,
+            myMr: 1508,
+            oppMr: 1500,
+            win: true,
+          }),
+        ],
+      });
+
+      // Append-only MR ingest onto tail (must settle AO_2 -> 1516, +8).
+      db.queryCount = 0;
+      const appendRes = await postIngest(env, {
+        matches: [
+          makeRawMatch({
+            replayId: "AO_3",
+            uploadedAt: 1796000500,
+            myMr: 1516,
+            oppMr: 1500,
+            win: true,
+          }),
+        ],
+      });
+      expect(appendRes.status).toBe(200);
+      expect(db.queryCount).toBeLessThanOrEqual(8);
+
+      // Snapshot-only /play ingest settles AO_3 -> 1524, +8.
+      db.queryCount = 0;
+      const snapRes = await postIngest(env, {
+        playSnapshot: {
+          capturedAt: 1796000600,
+          cfnId: DEFAULT_CFN_ID,
+          seasonId: 14,
+          characters: [
+            {
+              character_id: 1,
+              character_tool_name: "ryu",
+              league_info: {
+                league_point: 35000,
+                league_rank: 36,
+                master_rating: 1524,
+                master_rating_ranking: 0,
+              },
+            },
+          ],
+        },
+      });
+      expect(snapRes.status).toBe(200);
+      expect(db.queryCount).toBeLessThanOrEqual(8);
+
+      let rows = db.db
+        .query<
+          {
+            replay_id: string;
+            my_mr_before: number | null;
+            my_mr_after: number | null;
+            mr_delta: number | null;
+          },
+          []
+        >(
+          "SELECT replay_id, my_mr_before, my_mr_after, mr_delta FROM matches ORDER BY played_at ASC",
+        )
+        .all();
+      expect(rows).toEqual([
+        { replay_id: "AO_1", my_mr_before: 1500, my_mr_after: 1508, mr_delta: 8 },
+        { replay_id: "AO_2", my_mr_before: 1508, my_mr_after: 1516, mr_delta: 8 },
+        { replay_id: "AO_3", my_mr_before: 1516, my_mr_after: 1524, mr_delta: 8 },
+      ]);
+
+      // Out-of-order historical backfill between AO_1 and AO_2 triggers full-phase fallback.
+      const backfillRes = await postIngest(env, {
+        matches: [
+          makeRawMatch({
+            replayId: "AO_MID",
+            uploadedAt: 1796000200,
+            myMr: 1504,
+            oppMr: 1500,
+            win: true,
+          }),
+        ],
+      });
+      expect(backfillRes.status).toBe(200);
+
+      rows = db.db
+        .query<
+          {
+            replay_id: string;
+            my_mr_before: number | null;
+            my_mr_after: number | null;
+            mr_delta: number | null;
+          },
+          []
+        >(
+          "SELECT replay_id, my_mr_before, my_mr_after, mr_delta FROM matches ORDER BY played_at ASC",
+        )
+        .all();
+      expect(rows).toEqual([
+        { replay_id: "AO_1", my_mr_before: 1500, my_mr_after: 1504, mr_delta: 4 },
+        { replay_id: "AO_MID", my_mr_before: 1504, my_mr_after: 1508, mr_delta: 4 },
+        { replay_id: "AO_2", my_mr_before: 1508, my_mr_after: 1516, mr_delta: 8 },
+        { replay_id: "AO_3", my_mr_before: 1516, my_mr_after: 1524, mr_delta: 8 },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("handles mixed MR -> LP -> MR append-only sequence and out-of-order LP backfill", async () => {
+    const { db, env } = createTestEnv();
+    try {
+      await postIngest(env, {
+        matches: [
+          makeRawMatch({
+            replayId: "MIX_MR_1",
+            uploadedAt: 1796000100,
+            myMr: 1500,
+            myLp: 35000,
+            oppMr: 1500,
+            win: true,
+          }),
+          makeRawMatch({
+            replayId: "MIX_LP_1",
+            uploadedAt: 1796000200,
+            myMr: 0,
+            myLp: 25000,
+            myRankCode: 31,
+            oppMr: 0,
+            oppLp: 25000,
+            win: true,
+          }),
+        ],
+      });
+
+      // Append MR after LP: must fetch latest MR row (MIX_MR_1) and settle it to 1508 (+8).
+      await postIngest(env, {
+        matches: [
+          makeRawMatch({
+            replayId: "MIX_MR_2",
+            uploadedAt: 1796000400,
+            myMr: 1508,
+            myLp: 35000,
+            oppMr: 1500,
+            win: true,
+          }),
+        ],
+      });
+
+      const mrRows = db.db
+        .query<
+          {
+            replay_id: string;
+            my_mr_before: number | null;
+            my_mr_after: number | null;
+            mr_delta: number | null;
+          },
+          []
+        >(
+          "SELECT replay_id, my_mr_before, my_mr_after, mr_delta FROM matches WHERE rating_type = 'MR' ORDER BY played_at ASC",
+        )
+        .all();
+      expect(mrRows).toEqual([
+        { replay_id: "MIX_MR_1", my_mr_before: 1500, my_mr_after: 1508, mr_delta: 8 },
+        { replay_id: "MIX_MR_2", my_mr_before: 1508, my_mr_after: null, mr_delta: null },
+      ]);
+
+      // Append LP match after MIX_LP_1: settles MIX_LP_1 -> 25050 (+50).
+      await postIngest(env, {
+        matches: [
+          makeRawMatch({
+            replayId: "MIX_LP_2",
+            uploadedAt: 1796000500,
+            myMr: 0,
+            myLp: 25050,
+            myRankCode: 31,
+            oppMr: 0,
+            oppLp: 25000,
+            win: true,
+          }),
+        ],
+      });
+
+      // Out-of-order LP backfill between MIX_LP_1 and MIX_LP_2.
+      await postIngest(env, {
+        matches: [
+          makeRawMatch({
+            replayId: "MIX_LP_MID",
+            uploadedAt: 1796000300,
+            myMr: 0,
+            myLp: 25020,
+            myRankCode: 31,
+            oppMr: 0,
+            oppLp: 25000,
+            win: true,
+          }),
+        ],
+      });
+
+      const lpRows = db.db
+        .query<
+          {
+            replay_id: string;
+            my_lp_before: number | null;
+            my_lp_after: number | null;
+            lp_delta: number | null;
+          },
+          []
+        >(
+          "SELECT replay_id, my_lp_before, my_lp_after, lp_delta FROM matches WHERE rating_type = 'LP' ORDER BY played_at ASC",
+        )
+        .all();
+      expect(lpRows).toEqual([
+        { replay_id: "MIX_LP_1", my_lp_before: 25000, my_lp_after: 25020, lp_delta: 20 },
+        { replay_id: "MIX_LP_MID", my_lp_before: 25020, my_lp_after: 25050, lp_delta: 30 },
+        { replay_id: "MIX_LP_2", my_lp_before: 25050, my_lp_after: null, lp_delta: null },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+});

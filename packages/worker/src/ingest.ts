@@ -5,6 +5,7 @@ import {
   DEFAULT_MAIN_CHAR,
   RatingSnapshotSchema,
   canonicalizeBattleStatsExtra,
+  compareReplayIds,
   computeMatchRatings,
   extractPlaySnapshotFromPayload,
   normalizeBucklerPayload,
@@ -32,6 +33,13 @@ export const MAX_D1_BATCH_STATEMENTS = 500;
 
 const REPLAY_ID_QUERY_CHUNK_SIZE = 80;
 const CHAR_ID_QUERY_CHUNK_SIZE = 80;
+const TAIL_READ_BATCH_CHUNK_SIZE = 80;
+
+const RATING_ROW_SELECT_COLUMNS = `replay_id, played_at, phase_id, my_cfn_id, my_char_id,
+                result, rating_type,
+                my_mr_reported, my_mr_before, my_mr_after, mr_delta,
+                my_lp_reported, my_lp_before, my_lp_after, lp_delta,
+                opp_mr`;
 
 /** Thrown when one or more items in an ingest batch fail normalization or schema validation. */
 export class IngestValidationError extends Error {
@@ -75,6 +83,26 @@ export interface D1MatchRow {
   opp_rank_code: number | null;
   raw_source: RawSource;
   ingested_at: number;
+}
+
+/** Lean projection of `matches` containing only columns needed by `computeMatchRatings()`. */
+export interface D1RatingRow {
+  replay_id: string;
+  played_at: number;
+  phase_id: number;
+  my_cfn_id: number;
+  my_char_id: string;
+  result: MatchResult;
+  rating_type: "MR" | "LP";
+  my_mr_reported: number | null;
+  my_mr_before: number | null;
+  my_mr_after: number | null;
+  mr_delta: number | null;
+  my_lp_reported: number | null;
+  my_lp_before: number | null;
+  my_lp_after: number | null;
+  lp_delta: number | null;
+  opp_mr: number | null;
 }
 
 export interface D1SnapshotRow {
@@ -404,7 +432,7 @@ export function parseIngestPayload(
   };
 }
 
-function dbMatchRowToArchiveMatch(row: D1MatchRow): ArchiveMatch {
+function dbRatingRowToArchiveMatch(row: D1RatingRow): ArchiveMatch {
   return {
     v: 1,
     replay_id: row.replay_id,
@@ -412,26 +440,67 @@ function dbMatchRowToArchiveMatch(row: D1MatchRow): ArchiveMatch {
     phase_id: row.phase_id,
     my_cfn_id: row.my_cfn_id,
     my_char_id: row.my_char_id,
-    my_control_type: row.my_control_type,
-    my_side: row.my_side,
+    my_control_type: "classic",
+    my_side: null,
     result: row.result,
-    rounds_won: row.rounds_won,
-    rounds_lost: row.rounds_lost,
-    round_finishes: row.round_finishes ? (JSON.parse(row.round_finishes) as string[]) : null,
+    rounds_won: 0,
+    rounds_lost: 0,
+    round_finishes: null,
     rating_type: row.rating_type,
     my_mr_reported: row.my_mr_reported,
     my_lp_reported: row.my_lp_reported,
-    my_rank_code: row.my_rank_code,
-    opp_cfn_id: row.opp_cfn_id,
-    opp_name: row.opp_name_snapshot,
-    opp_char_id: row.opp_char_id,
-    opp_control_type: row.opp_control_type,
+    my_rank_code: 0,
+    opp_cfn_id: 0,
+    opp_name: "",
+    opp_char_id: "",
+    opp_control_type: "classic",
     opp_mr: row.opp_mr,
-    opp_lp: row.opp_lp,
-    opp_rank_code: row.opp_rank_code,
-    raw_source: row.raw_source,
-    ingested_at: row.ingested_at,
+    opp_lp: null,
+    opp_rank_code: null,
+    raw_source: "buckler-ext",
+    ingested_at: 0,
   };
+}
+
+function isStrictlyAfter(
+  a: { played_at: number; replay_id: string },
+  b: { played_at: number; replay_id: string },
+): boolean {
+  return (
+    a.played_at > b.played_at ||
+    (a.played_at === b.played_at && compareReplayIds(a.replay_id, b.replay_id) > 0)
+  );
+}
+
+function findEarliestMatch<T extends { played_at: number; replay_id: string }>(
+  matches: readonly T[],
+): T | null {
+  if (matches.length === 0) {
+    return null;
+  }
+  let earliest = matches[0]!;
+  for (let i = 1; i < matches.length; i += 1) {
+    const candidate = matches[i]!;
+    if (isStrictlyAfter(earliest, candidate)) {
+      earliest = candidate;
+    }
+  }
+  return earliest;
+}
+
+async function runBatchedFirstQueries<T>(
+  db: D1DatabaseLike,
+  statements: readonly D1PreparedStatementLike[],
+): Promise<Array<T | null>> {
+  const out: Array<T | null> = [];
+  for (let i = 0; i < statements.length; i += TAIL_READ_BATCH_CHUNK_SIZE) {
+    const chunk = statements.slice(i, i + TAIL_READ_BATCH_CHUNK_SIZE);
+    const batchResults = await db.batch<T>(chunk);
+    for (const res of batchResults) {
+      out.push(res.results[0] ?? null);
+    }
+  }
+  return out;
 }
 
 function dbSnapshotRowToRatingSnapshot(row: D1SnapshotRow): RatingSnapshot {
@@ -693,7 +762,7 @@ export async function ingestIntoD1(
     for (let i = 0; i < group.charIds.length; i += CHAR_ID_QUERY_CHUNK_SIZE) {
       const charChunk = group.charIds.slice(i, i + CHAR_ID_QUERY_CHUNK_SIZE);
       const placeholders = charChunk.map(() => "?").join(", ");
-      const [snapRes, maxMatchRes] = await Promise.all([
+      const [snapRes, maxMatchRes] = await db.batch([
         db
           .prepare(
             `SELECT captured_at, phase_id, my_cfn_id, my_char_id, master_rating,
@@ -702,8 +771,7 @@ export async function ingestIntoD1(
              WHERE my_cfn_id = ? AND phase_id = ? AND my_char_id IN (${placeholders})
              ORDER BY captured_at ASC`,
           )
-          .bind(group.myCfnId, group.phaseId, ...charChunk)
-          .all<D1SnapshotRow>(),
+          .bind(group.myCfnId, group.phaseId, ...charChunk),
         db
           .prepare(
             `SELECT my_char_id, MAX(played_at) AS max_played_at
@@ -711,11 +779,10 @@ export async function ingestIntoD1(
              WHERE my_cfn_id = ? AND phase_id = ? AND my_char_id IN (${placeholders})
              GROUP BY my_char_id`,
           )
-          .bind(group.myCfnId, group.phaseId, ...charChunk)
-          .all<{ my_char_id: string; max_played_at: number | null }>(),
+          .bind(group.myCfnId, group.phaseId, ...charChunk),
       ]);
 
-      for (const row of snapRes.results) {
+      for (const row of (snapRes?.results ?? []) as unknown as D1SnapshotRow[]) {
         const sk = `${row.my_cfn_id}:${row.my_char_id}:${row.phase_id}`;
         const bucket = existingSnapshotsByStream.get(sk);
         const converted = dbSnapshotRowToRatingSnapshot(row);
@@ -726,7 +793,10 @@ export async function ingestIntoD1(
         }
       }
 
-      for (const row of maxMatchRes.results) {
+      for (const row of (maxMatchRes?.results ?? []) as Array<{
+        my_char_id: string;
+        max_played_at: number | null;
+      }>) {
         if (row.max_played_at !== null && row.max_played_at !== undefined) {
           const sk = `${group.myCfnId}:${row.my_char_id}:${group.phaseId}`;
           latestMatchAtByStream.set(sk, row.max_played_at);
@@ -845,65 +915,134 @@ export async function ingestIntoD1(
 
   // Computed ratings keyed by replay_id.
   const computedByReplayId = new Map<string, MatchRatingDelta>();
-  const existingDbRowsByReplayId = new Map<string, D1MatchRow>();
+  const existingDbRowsByReplayId = new Map<string, D1RatingRow>();
   const tailSettlements: TailSettlementDiagnostic[] = [];
 
   // Only load matches for streams that actually have new matches or new snapshots to apply.
-  const activeStreamMap = new Map<string, StreamKey>();
+  const activeStreamEntries: Array<[string, StreamKey]> = [];
   for (const [streamKey, stream] of streamMap.entries()) {
     if (newMatchesByStream.has(streamKey) || newSnapshotsByStream.has(streamKey)) {
-      activeStreamMap.set(streamKey, stream);
+      activeStreamEntries.push([streamKey, stream]);
     }
   }
 
-  const activeGroupByCfnPhase = new Map<string, PhaseCfnGroup>();
-  for (const stream of activeStreamMap.values()) {
-    const groupKey = `${stream.myCfnId}:${stream.phaseId}`;
-    let group = activeGroupByCfnPhase.get(groupKey);
-    if (!group) {
-      group = { myCfnId: stream.myCfnId, phaseId: stream.phaseId, charIds: [] };
-      activeGroupByCfnPhase.set(groupKey, group);
+  // Fast path: fetch only the single latest existing row per active stream in one batched call.
+  const latestOverallStmts = activeStreamEntries.map(([, stream]) =>
+    db
+      .prepare(
+        `SELECT ${RATING_ROW_SELECT_COLUMNS}
+         FROM matches
+         WHERE my_cfn_id = ? AND my_char_id = ? AND phase_id = ?
+         ORDER BY played_at DESC, replay_id DESC
+         LIMIT 1`,
+      )
+      .bind(stream.myCfnId, stream.myCharId, stream.phaseId),
+  );
+  const latestOverallRows = await runBatchedFirstQueries<D1RatingRow>(db, latestOverallStmts);
+
+  const existingMatchRowsByStream = new Map<string, D1RatingRow[]>();
+  const fallbackStreamKeys: Array<[string, StreamKey]> = [];
+  const needLatestMrStreams: Array<{ streamKey: string; stream: StreamKey }> = [];
+
+  for (let i = 0; i < activeStreamEntries.length; i += 1) {
+    const [streamKey, stream] = activeStreamEntries[i]!;
+    const latestRow = latestOverallRows[i] ?? null;
+    const newForStream = newMatchesByStream.get(streamKey) ?? [];
+    const earliestNew = findEarliestMatch(newForStream);
+
+    const isAppendOnly =
+      earliestNew === null || latestRow === null || isStrictlyAfter(earliestNew, latestRow);
+
+    if (isAppendOnly) {
+      if (latestRow !== null) {
+        existingDbRowsByReplayId.set(latestRow.replay_id, latestRow);
+        existingMatchRowsByStream.set(streamKey, [latestRow]);
+        // If latest overall row is LP and incoming matches include MR, also grab the latest MR row
+        // so the previous MR match's post-match MR / delta gets settled correctly.
+        if (latestRow.rating_type !== "MR" && newForStream.some((m) => m.rating_type === "MR")) {
+          needLatestMrStreams.push({ streamKey, stream });
+        }
+      } else {
+        existingMatchRowsByStream.set(streamKey, []);
+      }
+    } else {
+      fallbackStreamKeys.push([streamKey, stream]);
     }
-    group.charIds.push(stream.myCharId);
   }
 
-  const existingMatchRowsByStream = new Map<string, D1MatchRow[]>();
-  for (const group of activeGroupByCfnPhase.values()) {
-    for (let i = 0; i < group.charIds.length; i += CHAR_ID_QUERY_CHUNK_SIZE) {
-      const charChunk = group.charIds.slice(i, i + CHAR_ID_QUERY_CHUNK_SIZE);
-      const placeholders = charChunk.map(() => "?").join(", ");
-      const existingRowsRes = await db
+  if (needLatestMrStreams.length > 0) {
+    const latestMrStmts = needLatestMrStreams.map(({ stream }) =>
+      db
         .prepare(
-          `SELECT replay_id, played_at, phase_id, my_cfn_id, my_char_id, my_control_type, my_side,
-                  result, rounds_won, rounds_lost, round_finishes, rating_type,
-                  my_mr_reported, my_mr_before, my_mr_after, mr_delta,
-                  my_lp_reported, my_lp_before, my_lp_after, lp_delta,
-                  my_rank_code, opp_cfn_id, opp_name_snapshot, opp_char_id, opp_control_type,
-                  opp_mr, opp_lp, opp_rank_code, raw_source, ingested_at
+          `SELECT ${RATING_ROW_SELECT_COLUMNS}
            FROM matches
-           WHERE my_cfn_id = ? AND phase_id = ? AND my_char_id IN (${placeholders})
-           ORDER BY played_at ASC, replay_id ASC`,
+           WHERE my_cfn_id = ? AND my_char_id = ? AND phase_id = ? AND rating_type = 'MR'
+           ORDER BY played_at DESC, replay_id DESC
+           LIMIT 1`,
         )
-        .bind(group.myCfnId, group.phaseId, ...charChunk)
-        .all<D1MatchRow>();
+        .bind(stream.myCfnId, stream.myCharId, stream.phaseId),
+    );
+    const latestMrRows = await runBatchedFirstQueries<D1RatingRow>(db, latestMrStmts);
+    for (let i = 0; i < needLatestMrStreams.length; i += 1) {
+      const mrRow = latestMrRows[i] ?? null;
+      if (mrRow === null) {
+        continue;
+      }
+      const { streamKey } = needLatestMrStreams[i]!;
+      existingDbRowsByReplayId.set(mrRow.replay_id, mrRow);
+      const bucket = existingMatchRowsByStream.get(streamKey) ?? [];
+      if (!bucket.some((r) => r.replay_id === mrRow.replay_id)) {
+        bucket.push(mrRow);
+        existingMatchRowsByStream.set(streamKey, bucket);
+      }
+    }
+  }
 
-      for (const row of existingRowsRes.results) {
-        existingDbRowsByReplayId.set(row.replay_id, row);
-        const sk = `${row.my_cfn_id}:${row.my_char_id}:${row.phase_id}`;
-        const bucket = existingMatchRowsByStream.get(sk);
-        if (bucket !== undefined) {
-          bucket.push(row);
-        } else {
-          existingMatchRowsByStream.set(sk, [row]);
+  // Fallback path (out-of-order historical backfill): load full phase rows without round_finishes.
+  if (fallbackStreamKeys.length > 0) {
+    const fallbackGroupByCfnPhase = new Map<string, PhaseCfnGroup>();
+    for (const [, stream] of fallbackStreamKeys) {
+      const groupKey = `${stream.myCfnId}:${stream.phaseId}`;
+      let group = fallbackGroupByCfnPhase.get(groupKey);
+      if (!group) {
+        group = { myCfnId: stream.myCfnId, phaseId: stream.phaseId, charIds: [] };
+        fallbackGroupByCfnPhase.set(groupKey, group);
+      }
+      group.charIds.push(stream.myCharId);
+    }
+
+    for (const group of fallbackGroupByCfnPhase.values()) {
+      for (let i = 0; i < group.charIds.length; i += CHAR_ID_QUERY_CHUNK_SIZE) {
+        const charChunk = group.charIds.slice(i, i + CHAR_ID_QUERY_CHUNK_SIZE);
+        const placeholders = charChunk.map(() => "?").join(", ");
+        const existingRowsRes = await db
+          .prepare(
+            `SELECT ${RATING_ROW_SELECT_COLUMNS}
+             FROM matches
+             WHERE my_cfn_id = ? AND phase_id = ? AND my_char_id IN (${placeholders})
+             ORDER BY played_at ASC, replay_id ASC`,
+          )
+          .bind(group.myCfnId, group.phaseId, ...charChunk)
+          .all<D1RatingRow>();
+
+        for (const row of existingRowsRes.results) {
+          existingDbRowsByReplayId.set(row.replay_id, row);
+          const sk = `${row.my_cfn_id}:${row.my_char_id}:${row.phase_id}`;
+          const bucket = existingMatchRowsByStream.get(sk);
+          if (bucket !== undefined) {
+            bucket.push(row);
+          } else {
+            existingMatchRowsByStream.set(sk, [row]);
+          }
         }
       }
     }
   }
 
-  for (const streamKey of activeStreamMap.keys()) {
+  for (const [streamKey] of activeStreamEntries) {
     const existingForStream = existingMatchRowsByStream.get(streamKey) ?? [];
     const streamMatches = sortMatchesChronologically([
-      ...existingForStream.map(dbMatchRowToArchiveMatch),
+      ...existingForStream.map(dbRatingRowToArchiveMatch),
       ...(newMatchesByStream.get(streamKey) ?? []),
     ]);
 
@@ -929,56 +1068,79 @@ export async function ingestIntoD1(
   }
 
   // LP deltas are cumulative across phases per (my_cfn_id, my_char_id).
-  for (const charStream of charStreamsWithLp.values()) {
-    const lpRowsRes = await db
-      .prepare(
-        `SELECT replay_id, played_at, phase_id, my_cfn_id, my_char_id, my_control_type, my_side,
-                result, rounds_won, rounds_lost, round_finishes, rating_type,
-                my_mr_reported, my_mr_before, my_mr_after, mr_delta,
-                my_lp_reported, my_lp_before, my_lp_after, lp_delta,
-                my_rank_code, opp_cfn_id, opp_name_snapshot, opp_char_id, opp_control_type,
-                opp_mr, opp_lp, opp_rank_code, raw_source, ingested_at
-         FROM matches
-         WHERE my_cfn_id = ? AND my_char_id = ? AND rating_type = 'LP'
-         ORDER BY played_at ASC, replay_id ASC`,
-      )
-      .bind(charStream.myCfnId, charStream.myCharId)
-      .all<D1MatchRow>();
-
-    for (const row of lpRowsRes.results) {
-      existingDbRowsByReplayId.set(row.replay_id, row);
-    }
-
-    const incomingLpMatches = newMatches.filter(
-      (m) =>
-        m.my_cfn_id === charStream.myCfnId &&
-        m.my_char_id === charStream.myCharId &&
-        m.rating_type === "LP",
+  const lpCharStreams = Array.from(charStreamsWithLp.values());
+  if (lpCharStreams.length > 0) {
+    const latestLpStmts = lpCharStreams.map((cs) =>
+      db
+        .prepare(
+          `SELECT ${RATING_ROW_SELECT_COLUMNS}
+           FROM matches
+           WHERE my_cfn_id = ? AND my_char_id = ? AND rating_type = 'LP'
+           ORDER BY played_at DESC, replay_id DESC
+           LIMIT 1`,
+        )
+        .bind(cs.myCfnId, cs.myCharId),
     );
+    const latestLpRows = await runBatchedFirstQueries<D1RatingRow>(db, latestLpStmts);
 
-    const combinedLp = sortMatchesChronologically([
-      ...lpRowsRes.results.map(dbMatchRowToArchiveMatch),
-      ...incomingLpMatches,
-    ]);
+    for (let i = 0; i < lpCharStreams.length; i += 1) {
+      const charStream = lpCharStreams[i]!;
+      const latestLpRow = latestLpRows[i] ?? null;
+      const incomingLpMatches = newMatches.filter(
+        (m) =>
+          m.my_cfn_id === charStream.myCfnId &&
+          m.my_char_id === charStream.myCharId &&
+          m.rating_type === "LP",
+      );
 
-    const lpComputed = computeMatchRatings(combinedLp, {
-      trackedCfnId,
-      primaryCharId,
-    });
+      const earliestLp = findEarliestMatch(incomingLpMatches);
+      const isLpAppendOnly =
+        earliestLp === null || latestLpRow === null || isStrictlyAfter(earliestLp, latestLpRow);
 
-    for (let i = 0; i < combinedLp.length; i += 1) {
-      const replayId = combinedLp[i]!.replay_id;
-      const lpDelta = lpComputed.ratings[i]!;
-      const prev = computedByReplayId.get(replayId);
-      if (prev) {
-        computedByReplayId.set(replayId, {
-          ...prev,
-          myLpBefore: lpDelta.myLpBefore,
-          myLpAfter: lpDelta.myLpAfter,
-          lpDelta: lpDelta.lpDelta,
-        });
+      let existingLpRows: D1RatingRow[];
+      if (isLpAppendOnly) {
+        existingLpRows = latestLpRow !== null ? [latestLpRow] : [];
       } else {
-        computedByReplayId.set(replayId, lpDelta);
+        const lpRowsRes = await db
+          .prepare(
+            `SELECT ${RATING_ROW_SELECT_COLUMNS}
+             FROM matches
+             WHERE my_cfn_id = ? AND my_char_id = ? AND rating_type = 'LP'
+             ORDER BY played_at ASC, replay_id ASC`,
+          )
+          .bind(charStream.myCfnId, charStream.myCharId)
+          .all<D1RatingRow>();
+        existingLpRows = lpRowsRes.results;
+      }
+
+      for (const row of existingLpRows) {
+        existingDbRowsByReplayId.set(row.replay_id, row);
+      }
+
+      const combinedLp = sortMatchesChronologically([
+        ...existingLpRows.map(dbRatingRowToArchiveMatch),
+        ...incomingLpMatches,
+      ]);
+
+      const lpComputed = computeMatchRatings(combinedLp, {
+        trackedCfnId,
+        primaryCharId,
+      });
+
+      for (let j = 0; j < combinedLp.length; j += 1) {
+        const replayId = combinedLp[j]!.replay_id;
+        const lpDelta = lpComputed.ratings[j]!;
+        const prev = computedByReplayId.get(replayId);
+        if (prev) {
+          computedByReplayId.set(replayId, {
+            ...prev,
+            myLpBefore: lpDelta.myLpBefore,
+            myLpAfter: lpDelta.myLpAfter,
+            lpDelta: lpDelta.lpDelta,
+          });
+        } else {
+          computedByReplayId.set(replayId, lpDelta);
+        }
       }
     }
   }

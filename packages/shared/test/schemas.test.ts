@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   ArchiveMatchSchema,
+  BATTLE_STATS_EXTRA_KEYS,
   BUCKLER_BASE_URL,
+  BattleStatsSnapshotSchema,
   BucklerRawMatchSchema,
   CHARACTER_DISPLAY_NAMES,
   CHARACTER_ID_TO_SLUG,
@@ -22,10 +24,13 @@ import {
   getCharacterSlugById,
   getRankLabel,
   isMasterRankCode,
+  normalizeBucklerMatch,
   normalizeCharacterSlug,
+  normalizePlaySnapshot,
   resolveCharacterSlug,
   resolveMasterRankCode,
 } from "../src";
+import phasesJson from "../../../config/phases.json";
 
 describe("SF6 constants & domain helpers", () => {
   test("character ID <-> slug maps are bijective and cover display names", () => {
@@ -486,5 +491,131 @@ describe("buildBucklerProfileUrl", () => {
     ]) {
       expect(buildBucklerProfileUrl(invalid)).toBeNull();
     }
+  });
+});
+
+describe("normalizeBucklerMatch & normalizePlaySnapshot hot-path validator parity", () => {
+  const validMatch = () => ({
+    replay_id: "  ABC123  ",
+    replay_battle_type: 1,
+    uploaded_at: 1796000000,
+    player1_info: {
+      player: { short_id: DEFAULT_CFN_ID, fighter_id: "edwardkcyu" },
+      character_id: 1,
+      character_tool_name: "ryu",
+      battle_input_type: 0,
+      master_rating: 1500,
+      master_rating_ranking: 0,
+      league_point: 35000,
+      league_rank: 36,
+      round_results: [1, 1],
+    },
+    player2_info: {
+      player: { short_id: 2000001, fighter_id: "Opponent" },
+      character_id: 10,
+      character_tool_name: "ken",
+      battle_input_type: 0,
+      master_rating: 1500,
+      master_rating_ranking: 0,
+      league_point: 35000,
+      league_rank: 36,
+      round_results: [0, 0],
+    },
+  });
+
+  const makeExtra = (val = 1.5): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const k of BATTLE_STATS_EXTRA_KEYS) out[k] = val;
+    return out;
+  };
+
+  const validPlay = () => ({
+    capturedAt: 1796001000,
+    cfnId: DEFAULT_CFN_ID,
+    seasonId: 14,
+    characters: [
+      {
+        character_id: 1,
+        character_tool_name: "ryu",
+        league_info: {
+          league_point: 35000,
+          league_rank: 36,
+          master_rating: 1510,
+          master_rating_ranking: 0,
+        },
+      },
+    ],
+    battleStats: {
+      corner_time_sec: 120.5,
+      cornered_time_sec: 95.2,
+      rank_match_play_count: 500,
+      casual_match_play_count: 10,
+      battle_hub_match_play_count: 5,
+      custom_room_match_play_count: 2,
+      extra: makeExtra(),
+    },
+  });
+
+  test("trims replay_id and passes ArchiveMatchSchema validation", () => {
+    const normalized = normalizeBucklerMatch(validMatch(), {
+      phases: phasesJson,
+      ingestedAt: 1796000010,
+    });
+    expect(normalized.replay_id).toBe("ABC123");
+    expect(ArchiveMatchSchema.parse(normalized)).toEqual(normalized);
+  });
+
+  test("rejects opp_name > 64, rounds_won > 5, and null on optional fields", () => {
+    const longOpp = validMatch();
+    longOpp.player2_info.player.fighter_id = "x".repeat(65);
+    expect(() => normalizeBucklerMatch(longOpp, { phases: phasesJson })).toThrow(/opp_name/);
+
+    const tooManyRounds = validMatch();
+    tooManyRounds.player1_info.round_results = [1, 1, 1, 1, 1, 1];
+    tooManyRounds.player2_info.round_results = [0, 0, 0, 0, 0, 0];
+    expect(() => normalizeBucklerMatch(tooManyRounds, { phases: phasesJson })).toThrow(/rounds/);
+
+    const nullBattleType = { ...validMatch(), replay_battle_type: null };
+    expect(() => normalizeBucklerMatch(nullBattleType, { phases: phasesJson })).toThrow(
+      /replay_battle_type/,
+    );
+  });
+
+  test("enforces strict battleStats and extra keys and optional vs nullish parity", () => {
+    const ok = normalizePlaySnapshot(validPlay(), { phases: phasesJson });
+    expect(ok.snapshots).toHaveLength(1);
+    expect(RatingSnapshotSchema.parse(ok.snapshots[0])).toEqual(ok.snapshots[0]!);
+    expect(ok.battleStatsSnapshot).not.toBeNull();
+    expect(BattleStatsSnapshotSchema.parse(ok.battleStatsSnapshot)).toEqual(
+      ok.battleStatsSnapshot!,
+    );
+
+    const extraTopKey = validPlay();
+    (extraTopKey.battleStats as Record<string, unknown>).unexpected = 1;
+    expect(() => normalizePlaySnapshot(extraTopKey, { phases: phasesJson })).toThrow(
+      /unrecognized key/,
+    );
+
+    const extraNestedKey = validPlay();
+    extraNestedKey.battleStats.extra.unexpected = 1;
+    expect(() => normalizePlaySnapshot(extraNestedKey, { phases: phasesJson })).toThrow(
+      /exactly 27 keys/,
+    );
+
+    const missingNestedKey = validPlay();
+    delete missingNestedKey.battleStats.extra.stun;
+    expect(() => normalizePlaySnapshot(missingNestedKey, { phases: phasesJson })).toThrow(
+      /exactly 27 keys/,
+    );
+
+    const badNum = validPlay();
+    badNum.battleStats.corner_time_sec = Number.POSITIVE_INFINITY;
+    expect(() => normalizePlaySnapshot(badNum, { phases: phasesJson })).toThrow(/corner_time_sec/);
+
+    const nullCfnId = { ...validPlay(), cfnId: null };
+    expect(() => normalizePlaySnapshot(nullCfnId, { phases: phasesJson })).toThrow(/cfnId/);
+
+    const nullSeasonId = { ...validPlay(), seasonId: null };
+    expect(normalizePlaySnapshot(nullSeasonId, { phases: phasesJson }).snapshots).toHaveLength(1);
   });
 });
