@@ -19,38 +19,38 @@ import {
   type RoundFinishTag,
 } from "./constants";
 import { resolvePhaseForTimestamp, type PhaseDefinition } from "./phases";
+import { parseRawBucklerBattleStats } from "./playStats";
 import {
-  BATTLE_STATS_EXTRA_KEYS,
-  parseRawBucklerBattleStats,
-  type BattleStatsExtra,
-  type BattleStatsPayload,
-} from "./playStats";
-import type {
-  ArchiveMatch,
-  BattleStatsSnapshot,
-  BucklerPlayerInfo,
-  BucklerRawMatch,
-  PlayCharacterLeague,
-  PlayLeagueInfo,
-  PlaySnapshotPayload,
-  RatingSnapshot,
+  BucklerRawMatchSchema,
+  PlaySnapshotPayloadSchema,
+  type ArchiveMatch,
+  type BattleStatsSnapshot,
+  type BucklerPlayerInfo,
+  type BucklerRawMatch,
+  type PlaySnapshotPayload,
+  type RatingSnapshot,
 } from "./schemas";
+
+interface ZodIssueLike {
+  path: Array<string | number>;
+  message: string;
+}
+
+function formatValidationError(error: unknown): string {
+  if (
+    error !== null &&
+    typeof error === "object" &&
+    "issues" in error &&
+    Array.isArray(error.issues)
+  ) {
+    const issues = error.issues as ZodIssueLike[];
+    return issues.map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`).join("; ");
+  }
+  return error instanceof Error ? error.message : String(error);
+}
 
 const CHAR_SLUG_RE = /^[a-z0-9_-]+$/;
 const RAW_SOURCE_SET: ReadonlySet<string> = new Set(RAW_SOURCES);
-const BATTLE_STATS_ALLOWED_KEYS: ReadonlySet<string> = new Set([
-  "corner_time_sec",
-  "cornered_time_sec",
-  "rank_match_play_count",
-  "casual_match_play_count",
-  "battle_hub_match_play_count",
-  "custom_room_match_play_count",
-  "extra",
-]);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isNonNegativeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
@@ -58,10 +58,6 @@ function isNonNegativeInt(value: unknown): value is number {
 
 function isPositiveInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0;
-}
-
-function isNonNegativeFinite(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 function isRankCodeInRange(value: unknown): value is number {
@@ -75,445 +71,6 @@ function isRankCodeInRange(value: unknown): value is number {
 
 function validationError(prefix: string, path: string, message: string): NormalizationError {
   return new NormalizationError("schema_validation", `${prefix}: ${path}: ${message}`);
-}
-
-function parseBucklerPlayerInfo(raw: unknown, prefix: string, path: string): BucklerPlayerInfo {
-  if (!isPlainRecord(raw)) {
-    throw validationError(prefix, path, "expected object");
-  }
-
-  const player = raw.player;
-  if (!isPlainRecord(player)) {
-    throw validationError(prefix, `${path}.player`, "expected object");
-  }
-  const shortId = player.short_id;
-  if (!isPositiveInt(shortId)) {
-    throw validationError(prefix, `${path}.player.short_id`, "expected positive integer");
-  }
-  const fighterId = player.fighter_id;
-  if (typeof fighterId !== "string" || fighterId.length < 1) {
-    throw validationError(prefix, `${path}.player.fighter_id`, "expected non-empty string");
-  }
-
-  const characterId = raw.character_id;
-  if (!isPositiveInt(characterId)) {
-    throw validationError(prefix, `${path}.character_id`, "expected positive integer");
-  }
-
-  const characterName = raw.character_name;
-  if (characterName !== undefined && characterName !== null && typeof characterName !== "string") {
-    throw validationError(prefix, `${path}.character_name`, "expected string, null, or undefined");
-  }
-
-  const characterToolName = raw.character_tool_name;
-  if (
-    characterToolName !== undefined &&
-    characterToolName !== null &&
-    (typeof characterToolName !== "string" || characterToolName.length < 1)
-  ) {
-    throw validationError(
-      prefix,
-      `${path}.character_tool_name`,
-      "expected non-empty string, null, or undefined",
-    );
-  }
-
-  const battleInputType = raw.battle_input_type;
-  if (battleInputType !== 0 && battleInputType !== 1 && battleInputType !== 2) {
-    throw validationError(prefix, `${path}.battle_input_type`, "expected 0, 1, or 2");
-  }
-
-  const masterRating = raw.master_rating;
-  if (!isNonNegativeInt(masterRating)) {
-    throw validationError(prefix, `${path}.master_rating`, "expected non-negative integer");
-  }
-
-  const masterRatingRanking = raw.master_rating_ranking;
-  if (
-    masterRatingRanking !== undefined &&
-    masterRatingRanking !== null &&
-    !isNonNegativeInt(masterRatingRanking)
-  ) {
-    throw validationError(
-      prefix,
-      `${path}.master_rating_ranking`,
-      "expected non-negative integer, null, or undefined",
-    );
-  }
-
-  const leaguePoint = raw.league_point;
-  if (!isNonNegativeInt(leaguePoint)) {
-    throw validationError(prefix, `${path}.league_point`, "expected non-negative integer");
-  }
-
-  const leagueRank = raw.league_rank;
-  if (leagueRank !== undefined && leagueRank !== null && !isRankCodeInRange(leagueRank)) {
-    throw validationError(
-      prefix,
-      `${path}.league_rank`,
-      `expected integer in [${MIN_RANK_CODE}, ${MAX_RANK_CODE}], null, or undefined`,
-    );
-  }
-
-  const roundResults = raw.round_results;
-  if (!Array.isArray(roundResults)) {
-    throw validationError(prefix, `${path}.round_results`, "expected array");
-  }
-  const validatedRounds: number[] = new Array<number>(roundResults.length);
-  for (let i = 0; i < roundResults.length; i += 1) {
-    const code: unknown = roundResults[i];
-    if (!isNonNegativeInt(code)) {
-      throw validationError(prefix, `${path}.round_results.${i}`, "expected non-negative integer");
-    }
-    validatedRounds[i] = code;
-  }
-
-  const parsed: BucklerPlayerInfo = {
-    player: {
-      short_id: shortId,
-      fighter_id: fighterId,
-    },
-    character_id: characterId,
-    battle_input_type: battleInputType,
-    master_rating: masterRating,
-    league_point: leaguePoint,
-    round_results: validatedRounds,
-  };
-  if (characterName !== undefined) {
-    parsed.character_name = characterName;
-  }
-  if (characterToolName !== undefined) {
-    parsed.character_tool_name = characterToolName;
-  }
-  if (masterRatingRanking !== undefined) {
-    parsed.master_rating_ranking = masterRatingRanking;
-  }
-  if (leagueRank !== undefined) {
-    parsed.league_rank = leagueRank;
-  }
-  return parsed;
-}
-
-function parseBucklerRawMatch(input: unknown): BucklerRawMatch {
-  const prefix = "Invalid Buckler match";
-  if (!isPlainRecord(input)) {
-    throw validationError(prefix, "root", "expected object");
-  }
-
-  const rawReplayId = input.replay_id;
-  if (typeof rawReplayId !== "string") {
-    throw validationError(prefix, "replay_id", "expected string");
-  }
-  const replayId = rawReplayId.trim();
-  if (replayId.length < 1 || replayId.length > 64) {
-    throw validationError(prefix, "replay_id", "expected trimmed length between 1 and 64");
-  }
-
-  const replayBattleType = input.replay_battle_type;
-  if (
-    replayBattleType !== undefined &&
-    (typeof replayBattleType !== "number" || !Number.isInteger(replayBattleType))
-  ) {
-    throw validationError(prefix, "replay_battle_type", "expected integer or undefined");
-  }
-
-  const uploadedAt = input.uploaded_at;
-  if (!isPositiveInt(uploadedAt)) {
-    throw validationError(prefix, "uploaded_at", "expected positive integer");
-  }
-
-  const player1Info = parseBucklerPlayerInfo(input.player1_info, prefix, "player1_info");
-  const player2Info = parseBucklerPlayerInfo(input.player2_info, prefix, "player2_info");
-
-  if (player1Info.player.short_id === player2Info.player.short_id) {
-    throw validationError(
-      prefix,
-      "player2_info.player.short_id",
-      "player1_info and player2_info must have distinct short_id values",
-    );
-  }
-
-  const parsed: BucklerRawMatch = {
-    replay_id: replayId,
-    uploaded_at: uploadedAt,
-    player1_info: player1Info,
-    player2_info: player2Info,
-  };
-  if (replayBattleType !== undefined) {
-    parsed.replay_battle_type = replayBattleType;
-  }
-  return parsed;
-}
-
-function parseBattleStatsPayloadStrict(raw: unknown, prefix: string): BattleStatsPayload {
-  if (!isPlainRecord(raw)) {
-    throw validationError(prefix, "battleStats", "expected object");
-  }
-
-  for (const key of Object.keys(raw)) {
-    if (!BATTLE_STATS_ALLOWED_KEYS.has(key)) {
-      throw validationError(prefix, `battleStats.${key}`, "unrecognized key");
-    }
-  }
-
-  const cornerTimeSec = raw.corner_time_sec;
-  if (!isNonNegativeFinite(cornerTimeSec)) {
-    throw validationError(
-      prefix,
-      "battleStats.corner_time_sec",
-      "expected non-negative finite number",
-    );
-  }
-
-  const corneredTimeSec = raw.cornered_time_sec;
-  if (!isNonNegativeFinite(corneredTimeSec)) {
-    throw validationError(
-      prefix,
-      "battleStats.cornered_time_sec",
-      "expected non-negative finite number",
-    );
-  }
-
-  const rankMatchPlayCount = raw.rank_match_play_count;
-  if (!isNonNegativeInt(rankMatchPlayCount)) {
-    throw validationError(
-      prefix,
-      "battleStats.rank_match_play_count",
-      "expected non-negative integer",
-    );
-  }
-
-  const casualMatchPlayCount = raw.casual_match_play_count;
-  if (!isNonNegativeInt(casualMatchPlayCount)) {
-    throw validationError(
-      prefix,
-      "battleStats.casual_match_play_count",
-      "expected non-negative integer",
-    );
-  }
-
-  const battleHubMatchPlayCount = raw.battle_hub_match_play_count;
-  if (!isNonNegativeInt(battleHubMatchPlayCount)) {
-    throw validationError(
-      prefix,
-      "battleStats.battle_hub_match_play_count",
-      "expected non-negative integer",
-    );
-  }
-
-  const customRoomMatchPlayCount = raw.custom_room_match_play_count;
-  if (!isNonNegativeInt(customRoomMatchPlayCount)) {
-    throw validationError(
-      prefix,
-      "battleStats.custom_room_match_play_count",
-      "expected non-negative integer",
-    );
-  }
-
-  const rawExtra = raw.extra;
-  if (!isPlainRecord(rawExtra)) {
-    throw validationError(prefix, "battleStats.extra", "expected object");
-  }
-  const extraKeys = Object.keys(rawExtra);
-  if (extraKeys.length !== BATTLE_STATS_EXTRA_KEYS.length) {
-    throw validationError(
-      prefix,
-      "battleStats.extra",
-      `expected exactly ${BATTLE_STATS_EXTRA_KEYS.length} keys`,
-    );
-  }
-  const extra = {} as BattleStatsExtra;
-  for (const key of BATTLE_STATS_EXTRA_KEYS) {
-    if (!Object.hasOwn(rawExtra, key)) {
-      throw validationError(prefix, `battleStats.extra.${key}`, "missing required key");
-    }
-    const val = rawExtra[key];
-    if (!isNonNegativeFinite(val)) {
-      throw validationError(
-        prefix,
-        `battleStats.extra.${key}`,
-        "expected non-negative finite number",
-      );
-    }
-    extra[key] = val;
-  }
-
-  return {
-    corner_time_sec: cornerTimeSec,
-    cornered_time_sec: corneredTimeSec,
-    rank_match_play_count: rankMatchPlayCount,
-    casual_match_play_count: casualMatchPlayCount,
-    battle_hub_match_play_count: battleHubMatchPlayCount,
-    custom_room_match_play_count: customRoomMatchPlayCount,
-    extra,
-  };
-}
-
-function parsePlaySnapshotPayload(input: unknown): PlaySnapshotPayload {
-  const prefix = "Invalid playSnapshot";
-  if (!isPlainRecord(input)) {
-    throw validationError(prefix, "root", "expected object");
-  }
-
-  const capturedAt = input.capturedAt;
-  if (!(
-    isNonNegativeInt(capturedAt) ||
-    (typeof capturedAt === "string" && capturedAt.length >= 1)
-  )) {
-    throw validationError(
-      prefix,
-      "capturedAt",
-      "expected non-negative integer or non-empty string",
-    );
-  }
-
-  const cfnId = input.cfnId;
-  if (cfnId !== undefined && !isPositiveInt(cfnId)) {
-    throw validationError(prefix, "cfnId", "expected positive integer or undefined");
-  }
-
-  const seasonId = input.seasonId;
-  if (seasonId !== undefined && seasonId !== null && !isNonNegativeInt(seasonId)) {
-    throw validationError(prefix, "seasonId", "expected non-negative integer, null, or undefined");
-  }
-
-  const rawCharacters = input.characters;
-  if (!Array.isArray(rawCharacters)) {
-    throw validationError(prefix, "characters", "expected array");
-  }
-  const characters: PlayCharacterLeague[] = new Array<PlayCharacterLeague>(rawCharacters.length);
-  for (let i = 0; i < rawCharacters.length; i += 1) {
-    const item: unknown = rawCharacters[i];
-    const path = `characters.${i}`;
-    if (!isPlainRecord(item)) {
-      throw validationError(prefix, path, "expected object");
-    }
-
-    const characterId = item.character_id;
-    if (!isPositiveInt(characterId)) {
-      throw validationError(prefix, `${path}.character_id`, "expected positive integer");
-    }
-
-    const characterToolName = item.character_tool_name;
-    if (
-      characterToolName !== undefined &&
-      characterToolName !== null &&
-      (typeof characterToolName !== "string" || characterToolName.length < 1)
-    ) {
-      throw validationError(
-        prefix,
-        `${path}.character_tool_name`,
-        "expected non-empty string, null, or undefined",
-      );
-    }
-
-    const characterName = item.character_name;
-    if (
-      characterName !== undefined &&
-      characterName !== null &&
-      typeof characterName !== "string"
-    ) {
-      throw validationError(
-        prefix,
-        `${path}.character_name`,
-        "expected string, null, or undefined",
-      );
-    }
-
-    const isPlayed = item.is_played;
-    if (isPlayed !== undefined && typeof isPlayed !== "boolean") {
-      throw validationError(prefix, `${path}.is_played`, "expected boolean or undefined");
-    }
-
-    const rawLeague = item.league_info;
-    if (!isPlainRecord(rawLeague)) {
-      throw validationError(prefix, `${path}.league_info`, "expected object");
-    }
-    const leaguePoint = rawLeague.league_point;
-    if (typeof leaguePoint !== "number" || !Number.isInteger(leaguePoint)) {
-      throw validationError(prefix, `${path}.league_info.league_point`, "expected integer");
-    }
-    const leagueRank = rawLeague.league_rank;
-    if (!isRankCodeInRange(leagueRank)) {
-      throw validationError(
-        prefix,
-        `${path}.league_info.league_rank`,
-        `expected integer in [${MIN_RANK_CODE}, ${MAX_RANK_CODE}]`,
-      );
-    }
-    const masterLeague = rawLeague.master_league;
-    if (
-      masterLeague !== undefined &&
-      (typeof masterLeague !== "number" ||
-        !Number.isInteger(masterLeague) ||
-        masterLeague < 0 ||
-        masterLeague > MAX_RANK_CODE)
-    ) {
-      throw validationError(
-        prefix,
-        `${path}.league_info.master_league`,
-        `expected integer in [0, ${MAX_RANK_CODE}] or undefined`,
-      );
-    }
-    const masterRating = rawLeague.master_rating;
-    if (!isNonNegativeInt(masterRating)) {
-      throw validationError(
-        prefix,
-        `${path}.league_info.master_rating`,
-        "expected non-negative integer",
-      );
-    }
-    const masterRatingRanking = rawLeague.master_rating_ranking;
-    if (masterRatingRanking !== undefined && !isNonNegativeInt(masterRatingRanking)) {
-      throw validationError(
-        prefix,
-        `${path}.league_info.master_rating_ranking`,
-        "expected non-negative integer or undefined",
-      );
-    }
-
-    const leagueInfo: PlayLeagueInfo = {
-      league_point: leaguePoint,
-      league_rank: leagueRank,
-      master_rating: masterRating,
-    };
-    if (masterLeague !== undefined) {
-      leagueInfo.master_league = masterLeague;
-    }
-    if (masterRatingRanking !== undefined) {
-      leagueInfo.master_rating_ranking = masterRatingRanking;
-    }
-
-    const charEntry: PlayCharacterLeague = {
-      character_id: characterId,
-      league_info: leagueInfo,
-    };
-    if (characterToolName !== undefined) {
-      charEntry.character_tool_name = characterToolName;
-    }
-    if (characterName !== undefined) {
-      charEntry.character_name = characterName;
-    }
-    if (isPlayed !== undefined) {
-      charEntry.is_played = isPlayed;
-    }
-    characters[i] = charEntry;
-  }
-
-  const parsed: PlaySnapshotPayload = {
-    capturedAt,
-    characters,
-  };
-  if (cfnId !== undefined) {
-    parsed.cfnId = cfnId;
-  }
-  if (seasonId !== undefined) {
-    parsed.seasonId = seasonId;
-  }
-  if (input.battleStats !== undefined) {
-    parsed.battleStats = parseBattleStatsPayloadStrict(input.battleStats, prefix);
-  }
-  return parsed;
 }
 
 /** Buckler `replay_battle_type` integer for Ranked Matches. */
@@ -663,7 +220,15 @@ export function normalizeBucklerMatch(
   rawInput: unknown,
   options: NormalizeBucklerMatchOptions,
 ): ArchiveMatch {
-  const raw = parseBucklerRawMatch(rawInput);
+  let raw: BucklerRawMatch;
+  try {
+    raw = BucklerRawMatchSchema.parse(rawInput);
+  } catch (error) {
+    const message = formatValidationError(error);
+    throw new NormalizationError("schema_validation", `Invalid Buckler match: ${message}`, {
+      cause: error,
+    });
+  }
 
   if (
     raw.replay_battle_type !== undefined &&
@@ -1068,7 +633,15 @@ export function normalizePlaySnapshot(
   rawInput: unknown,
   options: NormalizePlaySnapshotOptions,
 ): NormalizePlaySnapshotResult {
-  const parsed = parsePlaySnapshotPayload(rawInput);
+  let parsed: PlaySnapshotPayload;
+  try {
+    parsed = PlaySnapshotPayloadSchema.parse(rawInput);
+  } catch (error) {
+    const message = formatValidationError(error);
+    throw new NormalizationError("schema_validation", `Invalid playSnapshot: ${message}`, {
+      cause: error,
+    });
+  }
 
   const fallbackSec = options.defaultCapturedAt ?? Math.floor(Date.now() / 1000);
   const capturedAt = parseCapturedAtSeconds(parsed.capturedAt, fallbackSec);

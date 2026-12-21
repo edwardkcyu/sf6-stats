@@ -593,19 +593,19 @@ describe("normalizeBucklerMatch & normalizePlaySnapshot hot-path validator parit
     const extraTopKey = validPlay();
     (extraTopKey.battleStats as Record<string, unknown>).unexpected = 1;
     expect(() => normalizePlaySnapshot(extraTopKey, { phases: phasesJson })).toThrow(
-      /unrecognized key/,
+      /Invalid playSnapshot/,
     );
 
     const extraNestedKey = validPlay();
     extraNestedKey.battleStats.extra.unexpected = 1;
     expect(() => normalizePlaySnapshot(extraNestedKey, { phases: phasesJson })).toThrow(
-      /exactly 27 keys/,
+      /Invalid playSnapshot/,
     );
 
     const missingNestedKey = validPlay();
     delete missingNestedKey.battleStats.extra.stun;
     expect(() => normalizePlaySnapshot(missingNestedKey, { phases: phasesJson })).toThrow(
-      /exactly 27 keys/,
+      /Invalid playSnapshot/,
     );
 
     const badNum = validPlay();
